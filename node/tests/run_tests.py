@@ -141,8 +141,20 @@ def two_macs_join_up_chat(c):
              r.get("error") or r.get("ids"))
         c.ok(r.get("prompt_ids") == prompt_ids("hello swarm") and r.get("completion_tokens") == 40 and r.get("tok_s"),
              "the answer comes with token counts and tokens/s")
+        fr, tm = r.get("frames_per_token") or {}, r.get("timing") or []
+        c.ok(fr.get("1") == [1.0, 1.0] and fr.get("0") == [1.0, 1.0],
+             "exactly one request and one reply per token on each slice's connection (reverse-attached, mutual TLS)", fr)
+        c.ok(len(tm) == 2 and tm[1]["name"] == "mac-b" and all(k in tm[1] for k in ("round_trip_ms", "engine_ms", "link_and_framing_ms")),
+             "the answer comes with the per-slice split: round trip, model, link and framing", tm)
+        p = a.run("chat", "hello swarm", "--temperature", 0, "--max-tokens", 10)
+        saved = re.search(r"numbers saved in (\S+)", p.stderr)
+        blob = open(saved.group(1)).read() if saved else ""
+        c.ok("per token: mac-a (layers 0–6): round trip" in p.stderr and "link and framing" in p.stderr,
+             "`chat` prints the split in one line after the answer", p.stderr)
+        c.ok(saved and '"timing"' in blob and '"tok_s"' in blob and "hello" not in blob and '"ids"' not in blob and '"text"' not in blob,
+             "the result file holds numbers only: no text, no token ids", blob[:300])
         stb = b.status()
-        c.ok(stb.get("serving") and len(stb["nodes"]) == 2, "`status` works from the other Mac too")
+        c.ok(stb.get("serving") and len(stb["nodes"]) == 2 and stb["last"]["timing"], "`status` works from the other Mac too, with the split")
         r = b.chat("x", "--max-tokens", 3)
         c.ok("client role" in r.get("error", ""), "a worker-only Mac may not chat (no client role)", r)
         p = a.run("role", "mac-b", "worker,client")
@@ -598,6 +610,287 @@ def kill_without_spare_replans_and_node_returns(c):
         w.wait_status(a, serving(3, 2), what="mac-b back", timeout=30)
         r = a.chat("after", "--temperature", 0, "--max-tokens", 20)
         c.ok(r.get("ids") == ref_greedy("after", 20), "with the Mac back the swarm still answers correctly", r.get("error"))
+    finally:
+        w.close()
+
+
+# =========================================================================== guard, members, AWDL, model files
+@test(fast=True)
+def guard_backoff_hands_over(c):
+    """The owner guard of a worker Mac backs off mid-answer (the owner's pause switch: weights
+    are unloaded at once): the spare takes over; when the guard lets go the Mac is used again."""
+    w = World(env={"SWARM_TEST_HOP_MS": "4"})
+    try:
+        a, b, cc = three(w)
+        w.wait_status(a, lambda s: serving(3, 2)(s) and layers_of(s, "mac-c", "spare"), what="two slices and a spare")
+        pause = os.path.join(b.home, "guard-pause")
+        r = stream_and(a, 240, 40, lambda: open(pause, "w").close())
+        c.ok(r["err"] is None and r["ids"] == reference_generate(r["prompt"], 240, MODEL),
+             "the answer is complete and == reference although mac-b's guard unloaded it mid-answer", r["err"] or r["notes"])
+        st = w.wait_status(a, lambda s: serving(3, 2)(s) and layers_of(s, "mac-c") == [6, 12], what="mac-c primary")
+        nb = [n for n in st["nodes"] if n["name"] == "mac-b"][0]
+        c.ok(nb["stage"] == 3 and not nb["held"] and any("owner guard" in x and "paused" in x for x in nb["warnings"]),
+             "status shows mac-b unloaded by its guard, and why", nb)
+        c.ok(b.alive() and "guard: unloaded (paused)" in b.output(), "mac-b's node keeps running and its status line says so",
+             b.output()[-600:])
+        os.unlink(pause)
+        st = w.wait_status(a, lambda s: layers_of(s, "mac-b", "spare") == [6, 12], what="mac-b back as the spare", timeout=30)
+        c.ok(True, "when the guard lets go, mac-b becomes the warm spare at an idle moment", st["plan"])
+    finally:
+        w.close()
+
+
+@test(fast=True)
+def revoke_and_awdl(c):
+    """`revoke` drops a Mac for good; AWDL shows on the status line, in `status`, and is
+    explained once."""
+    w = World()
+    try:
+        a = w.found("mac-a", 7000)
+        a.up()
+        b = w.join(a, "mac-b", 7000, SWARM_TEST_AWDL="up")
+        cc = w.join(a, "mac-c", 7000)
+        b.up()
+        cc.up()
+        st = w.wait_status(a, lambda s: serving(3, 2)(s) and layers_of(s, "mac-c", "spare")
+                           and [n for n in s["nodes"] if n["name"] == "mac-b"][0]["awdl"] == "up", what="two slices and a spare")
+        nb = [n for n in st["nodes"] if n["name"] == "mac-b"][0]
+        c.ok(nb["awdl"] == "up" and any("AWDL is up" in x for x in nb["warnings"]) and st["nodes"][0]["awdl"] == "n/a",
+             "status: AWDL up on mac-b, with a warning", nb)
+        out = b.wait_log("AWDL up", 10)
+        c.ok(out.count("AWDL (AirDrop/AirPlay radio) is up on this Mac") == 1 and "./swarm awdl-helper install" in out
+             and "--awdl leave-on" in out, "`up` explains the AWDL speed cost once, with the two fixes", out[-900:])
+        p = a.run("status")
+        c.ok(p.returncode == 0 and "round trip" in p.stdout and "mac-b: AWDL is up" in p.stdout and "Serving" in p.stdout,
+             "`status` prints the table and the warnings", p.stdout)
+        p = a.run("revoke", "mac-c")
+        c.ok(p.returncode == 0 and "Revoked mac-c" in p.stdout, "`revoke mac-c`", p.stdout + p.stderr)
+        st = w.wait_status(a, lambda s: serving(2, 2)(s), what="mac-c dropped", timeout=10)
+        nc = [n for n in st["nodes"] if n["name"] == "mac-c"][0]
+        c.ok(not nc["connected"] and "revoked" in nc["warnings"], "the revoked Mac is dropped within seconds", nc)
+        cc.wait_log("not connected to the coordinator", 15)
+        time.sleep(2.0)
+        c.ok(not [n for n in a.status()["nodes"] if n["name"] == "mac-c" and n["connected"]],
+             "it cannot reconnect (its node keeps trying and is refused)")
+        p = a.run("devices")
+        c.ok("REVOKED" in p.stdout, "`devices` shows it as revoked", p.stdout)
+        r = a.chat("still here", "--temperature", 0, "--max-tokens", 20)
+        c.ok(r.get("ids") == ref_greedy("still here", 20), "the swarm goes on without it", r.get("error"))
+        p = a.run("revoke", "mac-a")
+        c.ok(p.returncode != 0 and "coordinator" in p.stderr, "revoking the coordinator itself is refused", p.stderr)
+        b.stop()
+        b.up("--awdl", "leave-on")
+        w.wait_status(a, serving(2, 2), what="mac-b back")
+        time.sleep(1.0)
+        c.ok("AirDrop/AirPlay radio" not in b.output(), "--awdl leave-on silences the reminder")
+        p = a.run("awdl-helper", "install", "--dry-run")
+        c.ok(p.returncode == 0 and "sudo launchctl bootstrap system" in p.stdout and "nothing was run" in p.stdout,
+             "`awdl-helper install --dry-run` prints the sudo commands and runs nothing", p.stdout)
+        p = a.run("awdl-helper", "status")
+        c.ok(p.returncode == 0 and "Helper installed:" in p.stdout, "`awdl-helper status`", p.stdout)
+    finally:
+        w.close()
+
+
+def write_safetensors(path, tensors, truncate=0):
+    """A real safetensors file: 8-byte header length, JSON header, data.  tensors: name -> nbytes."""
+    import struct
+    hdr, off = {}, 0
+    for name, n in tensors.items():
+        hdr[name] = {"dtype": "U8", "shape": [n], "data_offsets": [off, off + n]}
+        off += n
+    h = json.dumps(hdr).encode()
+    with open(path, "wb") as f:
+        f.write(struct.pack("<Q", len(h)) + h + b"\0" * (off - truncate))
+
+
+def fake_model(root, name, family="plain", truncate=0):
+    fm = os.path.join(vmac.BUNDLE, "prototype", "engines", "fake_mlx")
+    sys.path.insert(0, fm)
+    try:
+        from fake_model import make_fake_model
+    finally:
+        sys.path.remove(fm)
+    d = make_fake_model(os.path.join(root, name), family)
+    n = 6 if family == "plain" else 8
+    t = {"model.embed_tokens.weight": 5000, "model.norm.weight": 100}
+    for i in range(n):
+        t["model.layers.%d.self_attn.q_proj.weight" % i] = 1000 * (i + 1)
+        t["model.layers.%d.mlp.w" % i] = 500
+    if family != "plain":
+        t["lm_head.weight"] = 3000
+    write_safetensors(os.path.join(d, "model.safetensors"), t, truncate)
+    return d
+
+
+def fake_reference(model_dir, ids, n):
+    import subprocess
+    code = ("import sys,json\nfrom swarmchain.engine import reference_generate\nfrom engines.mlx_engine import Engine\n"
+            "print(json.dumps(reference_generate(json.loads(sys.argv[1]), int(sys.argv[2]), sys.argv[3], Engine)))")
+    proto = os.path.join(vmac.BUNDLE, "prototype")
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([os.path.join(proto, "engines", "fake_mlx"), proto]),
+               PYTHONDONTWRITEBYTECODE="1", SWARM_FAKE_MLX="1")
+    p = subprocess.run([sys.executable, "-c", code, json.dumps(ids), str(n), model_dir], env=env, cwd=proto,
+                       capture_output=True, text=True, timeout=120)
+    if p.returncode != 0:
+        raise Failed("reference on the fake MLX failed: " + p.stderr[-1500:])
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+@test(fast=True)
+def model_files_and_layer_sizes(c):
+    """Layer sizes are read from the safetensors headers; a partial download is noticed; a Mac
+    without the complete model gets no layers and is named in the message."""
+    from swarmnode import model as M
+    w = World(env={"SWARM_FAKE_MLX": "1"})
+    os.environ["SWARM_FAKE_MLX"] = "1"
+    try:
+        good = fake_model(w.root, "model-ok")
+        L = M.layout(good)
+        c.ok(L.exact and L.n_layers == 6 and L.layer_bytes == [1500, 2500, 3500, 4500, 5500, 6500] and L.embed == 5000
+             and L.head == 5100, "per-layer bytes, embedding and head come from the safetensors header (tied embeddings counted twice)",
+             L.as_dict())
+        c.ok(M.complete(good) == (True, ""), "a whole file passes the size check")
+        bad = fake_model(w.root, "model-partial", truncate=700)
+        ok, why = M.complete(bad)
+        c.ok(not ok and "incomplete" in why, "a partial weight file is noticed without the marker", why)
+        open(os.path.join(bad, M.MARKER), "w").close()
+        c.ok(M.complete(bad)[0], "the .download-complete marker from get-model is trusted")
+        os.unlink(os.path.join(bad, M.MARKER))
+        a = w.mac("mac-a", 22000)
+        a.enrol_port = vmac.free_port()
+        a.run("init", "--name", "mac-a", "--model", good, "--port", a.port, "--enrol-port", a.enrol_port, check=True)
+        a.up()
+        b = w.mac("mac-b", 22000)
+        p = b.run("join", w.invite(a), "--name", "mac-b", "--port", b.port, "--model", bad)
+        c.ok(p.returncode == 0 and "is not on this Mac yet" in p.stdout and "./swarm get-model" in p.stdout,
+             "join says the model is not complete here and how to get it", p.stdout + p.stderr)
+        b.up()
+        c.ok("is not complete on this Mac" in b.output() and "./swarm get-model" in b.output(),
+             "`up` says so too and does not download anything by itself", b.output())
+        st = w.wait_status(a, lambda s: len(s["nodes"]) == 2 and s["nodes"][1]["connected"] and not s["serving"]
+                           and "mac-b" in (s.get("problem") or ""), what="not serving, mac-b named")
+        c.ok("mac-b: cannot help: model files not complete" in st["problem"] and "is missing" in st["problem"]
+             and not st["nodes"][1]["held"], "no layers go to the Mac without the model; the message names it", st["problem"])
+        b.stop()
+        nb = json.load(open(os.path.join(b.home, "node.json")))
+        nb["model"] = good
+        json.dump(nb, open(os.path.join(b.home, "node.json"), "w"))
+        b.up()
+        st = w.wait_status(a, serving(2, 2), what="serving on two Macs")
+        la, lb = layers_of(st, "mac-a"), layers_of(st, "mac-b")
+        c.ok(la == [0, 4] and lb == [4, 6], "unequal layers are cut by bytes, not by count: 4 small layers + 2 big ones", st["plan"])
+        code, r = a.http("POST", "/v1/chat/completions", dict(messages=[{"role": "user", "content": "fake mlx"}],
+                                                               temperature=0, max_tokens=16, swarm_return_ids=True))
+        ok = code == 200 and r["swarm"]["token_ids"] == fake_reference(good, r["swarm"]["prompt_token_ids"], 16)
+        c.ok(ok, "MLX engine path (numpy fake of mlx): two Macs == one process", (code, r if code != 200 else ""))
+    finally:
+        os.environ.pop("SWARM_FAKE_MLX", None)
+        w.close()
+
+
+@test()
+def fake_mlx_hybrid_multi_turn(c):
+    """The MLX engine path for the hybrid family (recurrent state, snapshots): prefix re-use,
+    rollback after an edit, a worker lost mid-answer; always equal to one process."""
+    w = World(env={"SWARM_FAKE_MLX": "1", "SWARM_TEST_HOP_MS": "3"})
+    os.environ["SWARM_FAKE_MLX"] = "1"
+    try:
+        good = fake_model(w.root, "model-hybrid", "hybrid")
+        a = w.mac("mac-a", 30000)
+        a.enrol_port = vmac.free_port()
+        a.run("init", "--name", "mac-a", "--model", good, "--port", a.port, "--enrol-port", a.enrol_port, check=True)
+        a.up()
+        b = w.mac("mac-b", 30000)
+        b.run("join", w.invite(a), "--name", "mac-b", "--port", b.port, "--model", good, check=True)
+        cc = w.mac("mac-c", 30000)
+        cc.run("join", w.invite(a), "--name", "mac-c", "--port", cc.port, "--model", good, check=True)
+        b.up()
+        cc.up()
+        w.wait_status(a, lambda s: serving(3, 2)(s) and any(h["role"] == "spare" for n in s["nodes"] for h in n["held"]),
+                      what="two slices and a spare")
+        m1 = [{"role": "user", "content": "one"}]
+        r1 = api_chat(a, m1, max_tokens=12)
+        c.ok(r1["swarm"]["token_ids"] == fake_reference(good, r1["swarm"]["prompt_token_ids"], 12), "turn 1 == one process")
+        m2 = m1 + [{"role": "assistant", "content": r1["choices"][0]["message"]["content"]}, {"role": "user", "content": "two"}]
+        r2 = api_chat(a, m2, max_tokens=12)
+        c.ok(r2["usage"]["prompt_tokens_details"]["cached_tokens"] >= len(r1["swarm"]["prompt_token_ids"]) + 11 and
+             r2["swarm"]["token_ids"] == fake_reference(good, r2["swarm"]["prompt_token_ids"], 12),
+             "turn 2 re-uses turn 1 and == one process", (r2["usage"], a.output()))
+        r3 = api_chat(a, [{"role": "user", "content": "other"}], max_tokens=12)
+        c.ok(r3["swarm"]["token_ids"] == fake_reference(good, r3["swarm"]["prompt_token_ids"], 12),
+             "after an edit (rollback) == one process")
+        victim = b if layers_of(a.status(), "mac-b") else cc
+        r = stream_and(a, 60, 15, victim.kill, prompt="long")
+        c.ok(r["err"] is None and r["ids"] == fake_reference(good, r["prompt"], 60),
+             "a worker killed mid-answer: the answer completes and == one process", r["err"] or r["notes"])
+    finally:
+        os.environ.pop("SWARM_FAKE_MLX", None)
+        w.close()
+
+
+@test(fast=True)
+def planner_unit(c):
+    """The planner by itself."""
+    from swarmnode import plan as P
+    from swarmnode.model import Layout
+    L = Layout([1000] * 40, 300, 500)
+    V = P.NodeView
+    p = P.make_plan(L, [V("b", "Mac B", 22000), V("a", "Mac A", 24000, local=True)])
+    c.ok(p.ok and p.cuts() == [("a", 0, 21), ("b", 21, 40)], "two Macs: the coordinator's first, cut in proportion to budgets", p.text())
+    p = P.make_plan(L, [V("a", "Mac A", 60000, local=True), V("b", "Mac B", 60000)])
+    c.ok(p.cuts() == [("a", 0, 40)] and [(e.node, e.slice) for e in p.extras] == [("b", 0)] and "warm spare for Mac A" in p.text(),
+         "one Mac is enough: no network crossing; the other becomes the warm spare", p.text())
+    p = P.make_plan(L, [V("a", "Mac A", 12000, local=True), V("b", "Mac B", 8000), V("c", "Mac C", 99999, has_model=False),
+                        V("d", "Mac D", 50000, stage=3, why="its owner guard says unloaded (on_battery)")])
+    c.ok(not p.ok and p.missing == 42840 - 20000 and "Mac C: cannot help: model files not complete" in p.message
+         and "Mac D: cannot help: its owner guard says unloaded (on_battery)" in p.message and "22.8 kB is missing" in p.message,
+         "not enough memory: the exact shortfall, and why each Mac that cannot help cannot", p.message)
+    p = P.make_plan(L, [V("a", "A", 30000, local=True), V("b", "B", 30000, risk=0.1), V("c", "C", 30000, risk=0.6),
+                        V("d", "D", 40000), V("e", "E", 40000)], redundancy="auto")
+    c.ok(len(p.slices) == 2 and p.nodes() == ["a", "d"] and len(p.extras) == 2 and all(e.kind == "standby" for e in p.extras),
+         "as few Macs in the chain as possible (largest budgets first); more leftover memory becomes standbys", p.text())
+    p2 = P.make_plan(L, [V("a", "A", 30000, local=True), V("d", "D", 40000)], redundancy="none")
+    c.ok(not p2.extras, "--redundancy none")
+    big = Layout([100, 100, 100, 5000, 5000], 0, 0)
+    p = P.make_plan(big, [V("a", "A", 6000, local=True), V("b", "B", 6000)], redundancy="none")
+    c.ok(p.cuts() == [("a", 0, 4), ("b", 4, 5)], "unequal layers: cut where the bytes balance", p.text())
+    p = P.make_plan(big, [V("a", "A", 5500, local=True), V("b", "B", 5500)])
+    c.ok(not p.ok and "no way of cutting" in p.message, "enough in total but no cut fits: said plainly", p.message)
+    cur = P.make_plan(L, [V("a", "A", 24000, local=True), V("b", "B", 22000)])
+    new = P.make_plan(L, [V("a", "A", 23000, local=True), V("b", "B", 22500)], keep=cur)
+    c.ok(new.cuts() == cur.cuts() and not P.better(new, cur, "a"), "a little budget drift moves no layers")
+    new = P.make_plan(L, [V("a", "A", 50000, local=True), V("b", "B", 22500)], keep=cur)
+    c.ok(new.cuts() == [("a", 0, 40)] and P.better(new, cur, "a"), "a real gain (one Mac now suffices) is taken")
+    cur = P.make_plan(L, [V("a", "A", 24000, local=True), V("c", "C", 22000)], redundancy="none")
+    new = P.make_plan(L, [V("a", "A", 24000, local=True), V("b", "B", 30000), V("c", "C", 22000)], keep=cur)
+    c.ok(new.cuts() == cur.cuts() and [(e.node, new.slices[e.slice].node) for e in new.extras] == [("b", "c")],
+         "a Mac that returns does not push a working Mac out: it becomes the spare", new.text())
+
+
+@test()
+def insecure_mode(c):
+    """--insecure (debugging only): plain TCP, loudly labelled, no enrolment."""
+    w = World()
+    try:
+        a = w.mac("mac-a", 8000)
+        a.api_port = vmac.free_port()
+        a.up("--insecure", "--model", MODEL, "--port", a.port, "--name", "mac-a", "--api-port", a.api_port)
+        c.ok("INSECURE MODE: no encryption, no authentication" in a.output(), "the coordinator says INSECURE loudly", a.output())
+        b = w.mac("mac-b", 9000)
+        b.up("--insecure", "--model", MODEL, "--coordinator", "127.0.0.1:%d" % a.port, "--name", "mac-b")
+        end = time.time() + 20
+        st = {}
+        while time.time() < end and not (st.get("serving") and len(st["nodes"]) == 2):
+            time.sleep(0.3)
+            p = a.run("status", "--json", "--insecure", "127.0.0.1:%d" % a.port)
+            st = json.loads(p.stdout) if p.returncode == 0 else {}
+        c.ok(st.get("serving") and st.get("secure") is False and len(st["nodes"]) == 2, "two Macs serve without enrolment", st)
+        p = a.run("chat", "plain", "--json", "--temperature", 0, "--max-tokens", 20, "--insecure", "127.0.0.1:%d" % a.port)
+        r = json.loads(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 else {}
+        c.ok(r.get("ids") == ref_greedy("plain", 20), "chat over plain TCP == reference", p.stderr)
+        p = a.run("status", "--insecure", "127.0.0.1:%d" % a.port)
+        c.ok("INSECURE MODE" in p.stdout, "`status` labels it too", p.stdout)
     finally:
         w.close()
 

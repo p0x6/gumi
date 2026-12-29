@@ -203,6 +203,8 @@ def render_status(d, age=None):
         out.append("Last answer: %.1f tokens/s, %d tokens, first token after %.2f s%s" % (
             last["tok_s"], last.get("tokens") or 0, last.get("first_token_s") or 0,
             ", %d recovery" % last["recoveries"] if last.get("recoveries") else ""))
+        if timing_line(last.get("timing")):
+            out.append("  " + timing_line(last["timing"]))
     if d.get("api"):
         out.append("HTTP endpoint: http://%s/v1" % d["api"])
     out.append("")
@@ -279,6 +281,38 @@ def _stats(res):
     return s + "]"
 
 
+def timing_line(rows):
+    """One line: where a token's time went, per slice (from Coordinator.timing's counters)."""
+    if not rows:
+        return None
+    parts = []
+    for r in rows:
+        t = "%s (layers %d–%d): round trip %.1f ms" % (r.get("name") or r.get("device"), r["layers"][0], r["layers"][1],
+                                                         r["round_trip_ms"])
+        if "engine_ms" in r:
+            t += " = model %.1f + link and framing %.1f + worker software %.1f" % (
+                r["engine_ms"], r["link_and_framing_ms"], r["worker_ms"] - r["engine_ms"])
+        parts.append(t)
+    return "per token: " + " · ".join(parts)
+
+
+def save_numbers(answers):
+    """The numbers-only result file (like the earlier demo's): rates, counts, the timing split.
+    Never text, never token ids.  -> path, or None if it could not be written."""
+    keep = ("finish", "prompt_tokens", "completion_tokens", "reused_tokens", "fed_tokens", "first_token_s", "tok_s",
+            "total_s", "recoveries", "timing")
+    d = os.environ.get("SWARM_RESULTS_DIR") or os.path.expanduser("~/swarm-results")
+    try:
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, "swarm-chat-%s-%d.json" % (time.strftime("%Y%m%d-%H%M%S"), os.getpid()))
+        with open(path, "w") as f:
+            json.dump({"kind": "swarm-chat", "time": int(time.time()),
+                       "answers": [{k: r.get(k) for k in keep} for r in answers]}, f, indent=1)
+        return path
+    except OSError:
+        return None
+
+
 def cmd_chat(a):
     from . import client
     opts = dict(max_tokens=a.max_tokens, temperature=a.temperature, top_p=a.top_p, thinking=a.think)
@@ -300,6 +334,11 @@ def cmd_chat(a):
         else:
             print("")
             print(_stats(res), file=sys.stderr)
+            if timing_line(res.get("timing")):
+                print("[%s]" % timing_line(res["timing"]), file=sys.stderr)
+            path = save_numbers([res])
+            if path:
+                print("[numbers saved in %s (no text)]" % path, file=sys.stderr)
         return 0
     try:
         data, _ = client.status(insecure=a.insecure)
@@ -310,17 +349,25 @@ def cmd_chat(a):
     if not data.get("serving"):
         print("Note: the swarm is not serving yet: %s" % (data.get("problem") or "starting"))
     msgs = list(base)
+    answers = []
+
+    def leave():
+        if answers:
+            path = save_numbers(answers)
+            if path:
+                print("[numbers saved in %s (no text)]" % path)
+        return 0
     while True:
         try:
             line = input("\n> ")
         except (EOFError, KeyboardInterrupt):
             print("")
-            return 0
+            return leave()
         cmd = line.strip()
         if not cmd:
             continue
         if cmd in ("/quit", "/exit", "/q"):
-            return 0
+            return leave()
         if cmd == "/reset":
             msgs = list(base)
             try:
@@ -352,6 +399,9 @@ def cmd_chat(a):
             continue
         print("")
         print(_stats(res))
+        if timing_line(res.get("timing")):
+            print("[%s]" % timing_line(res["timing"]))
+        answers.append(res)
         msgs.append({"role": "assistant", "content": text})
 
 

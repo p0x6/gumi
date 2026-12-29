@@ -47,7 +47,7 @@ class ChainCoordinator(Coordinator):
         self.grace_s = grace_s
         self._holes = {}
         self.last_device = {}           # slice index -> device id of its last primary
-        self.fed_positions = 0
+        self.frames = {}
         super().__init__(chain, standbys, spares, cfg, log=log, sec=sec)
 
     # ---- connections
@@ -55,6 +55,18 @@ class ChainCoordinator(Coordinator):
         if self._dialer is None:
             return super()._dial(addr, timeout)
         return self._dialer(tuple(addr), timeout)
+
+    # ---- messages on the chain's own connections, per worker: [sent, received]
+    def _send(self, rep, hdr, payload=b"", expect=True):
+        self.frames.setdefault(rep.addr, [0, 0])[0] += 1
+        return super()._send(rep, hdr, payload, expect)
+
+    def _handle(self, ev):
+        if ev[0] == "msg":
+            rep = self.by_conn.get(ev[1])
+            if rep is not None:
+                self.frames.setdefault(rep.addr, [0, 0])[1] += 1
+        return super()._handle(ev)
 
     # ---- who may be given a slice
     def _candidates(self, s):
@@ -113,6 +125,38 @@ class ChainCoordinator(Coordinator):
             if r.layers is not None:
                 out.append((dev_of(r.addr), list(r.layers), "spare", r.addr))
         return out
+
+    def timing_snapshot(self, timeout=2.0):
+        """Raw counters behind Coordinator.timing(), so that the split can be given for ONE answer
+        (the difference of two snapshots) instead of since the workers started."""
+        ws = {v.get("slice"): v for v in self.worker_stats(timeout).values() if v.get("role") == "primary"}
+        out = {}
+        for s in self.slices:
+            n, sec = self.rt.get(s.idx, (0, 0.0))
+            w = ws.get(s.idx) or {}
+            out[s.idx] = (n, sec, w.get("fwd_n"), w.get("fwd_s"), w.get("engine_s"), w.get("unembed_s"),
+                          dev_of(s.primary.addr) if s.primary is not None else None, list(s.layers))
+        return out
+
+    @staticmethod
+    def timing_between(a, b):
+        """Per slice, ms per forward call between two snapshots: round trip as the coordinator
+        saw it, the model's share (engine + unembed), and the rest of the round trip that is not
+        the worker's (both directions of the link, framing, sockets)."""
+        rows = []
+        for i in sorted(b):
+            x, y = a.get(i), b[i]
+            if x is None or x[6] != y[6] or y[0] <= x[0]:
+                return None                          # the layout changed in between: no clean split
+            n = y[0] - x[0]
+            row = dict(slice=i, device=y[6], layers=y[7], steps=n, round_trip_ms=(y[1] - x[1]) / n * 1e3)
+            if None not in (x[2], y[2], x[3], y[3]) and y[2] > x[2]:
+                k = y[2] - x[2]
+                row["worker_ms"] = (y[3] - x[3]) / k * 1e3
+                row["engine_ms"] = ((y[4] - x[4]) + (y[5] - x[5])) / k * 1e3
+                row["link_and_framing_ms"] = row["round_trip_ms"] - row["worker_ms"]
+            rows.append({k: (round(v, 3) if isinstance(v, float) else v) for k, v in row.items()})
+        return rows
 
     def healthy(self):
         return bool(self.slices) and all(s.primary is not None for s in self.slices)

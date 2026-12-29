@@ -10,6 +10,7 @@ and forward-type messages carry  pos, T, iids  (one input id per position).
   load   {layers}               -> load_ack                (floating spare: build the slice now)
   sync   {iids}                 -> sync_ack {len}          keep the prefix of state whose input ids match, roll back the rest
   fwd    {pos,T,iids,want,conf} -> out|ack|nack|stale      apply T new positions (idempotent on duplicates)
+                                   want: hidden | argmax | logits | topk:K (ids + logits of the K most likely) | push
   get    {pos,T,iids,want}      -> out|nack                return the output of positions already applied (hedge)
   rollback {pos}                -> rb_ack {len}
   pull   {a,b,iids,src}         -> ack|nack                fetch inputs [a,b) from the upstream neighbour's output buffer and apply
@@ -61,6 +62,7 @@ import numpy as np
 
 from . import wire
 from .engine import BUGS
+from .text import top_k_of
 
 
 class _Sess:
@@ -788,6 +790,13 @@ class Worker:
         elif want == "logits":
             rows = np.asarray(self.engine.unembed(rows))
             self.stats["unembed_s"] += time.perf_counter() - t0
+        elif isinstance(want, str) and want.startswith("topk:"):
+            # sampling without shipping the vocabulary (wire version 2): the K most likely token
+            # ids of the last position and their logits, float32 [2, K]: a few hundred bytes.
+            # The coordinator draws the token from these (text.pick_token_top_k).
+            tid, lg = top_k_of(np.asarray(self.engine.unembed(rows[-1:]))[-1], int(want.split(":", 1)[1]))
+            rows = np.stack([tid.astype(np.float32), lg])
+            self.stats["unembed_s"] += time.perf_counter() - t0
         meta, payload = wire.pack(rows)
         r = self._reply(h, "out", len=len(s.iids), want=want, **dict(ids, **meta))
         self._tx(c, h, r, payload, out=delay)
@@ -831,7 +840,7 @@ class Worker:
             if not self._coord_ok(c):
                 self.stats["unauth"] += 1
                 raise EOFError("not an allowed coordinator")
-            bad = wire.check_version(h.get("v"), "the coordinator")
+            bad = wire.check_version(h.get("v"), "the coordinator", older_ok=True)
             if bad:                         # say why, then hang up: never guess at another format
                 print("worker %s: %s" % (self.layers, bad), file=sys.stderr, flush=True)
                 c.send({"t": "hello_nak", "why": bad, "v": wire.VERSION})

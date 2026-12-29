@@ -18,7 +18,9 @@ import numpy as np
 
 _HDR = struct.Struct("!II")
 MAX_FRAME = 1 << 30
-VERSION = 1                 # frame format and message set; raise it when either stops being compatible
+VERSION = 2                 # frame format and message set; raise it when either stops being compatible
+#   1  the original message set
+#   2  + want="topk:K" (the last slice answers with the K most likely token ids and their logits)
 _DONTWAIT = getattr(socket, "MSG_DONTWAIT", 0)
 # SWARM_SLOW_PATH=1: the token path as it was before Reader and send_now (three receive calls
 # per message, every coordinator send through its writer thread).  For before/after
@@ -26,11 +28,15 @@ _DONTWAIT = getattr(socket, "MSG_DONTWAIT", 0)
 SLOW = bool(os.environ.get("SWARM_SLOW_PATH"))
 
 
-def check_version(theirs, who="peer"):
+def check_version(theirs, who="peer", older_ok=False):
     """None if a peer that states protocol generation `theirs` (None = it predates the field,
-    which is generation 1) can be talked to, else one line for a human."""
+    which is generation 1) can be talked to, else one line for a human.
+
+    older_ok: the caller only ANSWERS requests (a worker), so an older peer is fine: it never
+    asks for anything this generation added.  The side that asks (a coordinator) needs its
+    workers to be exactly its own generation."""
     theirs = 1 if theirs is None else theirs
-    if theirs == VERSION:
+    if theirs == VERSION or (older_ok and isinstance(theirs, int) and 1 <= theirs < VERSION):
         return None
     return ("%s speaks swarmchain wire version %s and this process speaks %s: run the same swarm "
             "release on every machine" % (who, theirs, VERSION))

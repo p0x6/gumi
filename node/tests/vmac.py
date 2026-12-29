@@ -60,7 +60,7 @@ class VMac:
         e = dict(os.environ, PYTHONPATH=os.pathsep.join(PATHS), PYTHONDONTWRITEBYTECODE="1",
                  SWARM_HOME=self.home, SWARM_TEST_ADDRS="127.0.0.1", SWARM_TEST_BUDGET=str(self.budget),
                  SWARM_TEST_TICK="0.1", SWARM_SETTLE_S="0.5", SWARM_GRACE_S="1.0", SWARM_PING_S="0.3",
-                 SWARM_LINK_DEAD_S="3", SWARM_TEST_INBOUND=self.firewall,
+                 SWARM_LINK_DEAD_S="3", SWARM_TEST_INBOUND=self.firewall, SWARM_RESULTS_DIR=os.path.join(self.world.root, "results"),
                  OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
         e.pop("SWARM_FAKE_MLX", None)
         e.update(self.world.env)

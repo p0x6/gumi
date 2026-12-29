@@ -151,19 +151,21 @@ def make_plan(layout, nodes, margin=MARGIN, redundancy="auto", keep=None):
     order = sorted(usable, key=lambda n: (not n.local, -n.budget, n.id))
     total_need = need_bytes(layout, 0, layout.n_layers, margin)
     chosen = cuts = None
-    if keep is not None and keep.ok:
+    for k in range(1, len(order) + 1):
+        c = _split(layout, [n.budget for n in order[:k]], margin)
+        if c is not None:
+            chosen, cuts = order[:k], c
+            break
+    if keep is not None and keep.ok and chosen is not None:
+        # The arrangement in force stays (same Macs, same cuts) while every one of its Macs can
+        # still hold its slice, unless starting afresh is really better: fewer Macs in the
+        # chain, or the first slice coming home to the coordinator's own Mac.
         by = {n.id: n for n in usable}
         if all(s.node in by and need_bytes(layout, s.a, s.b, margin) <= by[s.node].budget for s in keep.slices):
-            want = [n.id for n in order[:len(keep.slices)]]
-            if want == keep.nodes():
+            fresh_better = len(chosen) < len(keep.slices) or (chosen[0].local and not by[keep.slices[0].node].local)
+            if not fresh_better:
                 chosen = [by[s.node] for s in keep.slices]
                 cuts = [0] + [s.b for s in keep.slices]
-    if chosen is None:
-        for k in range(1, len(order) + 1):
-            c = _split(layout, [n.budget for n in order[:k]], margin)
-            if c is not None:
-                chosen, cuts = order[:k], c
-                break
     if chosen is None:
         offered = sum(n.budget for n in usable)
         missing = max(0, total_need - offered)

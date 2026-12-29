@@ -288,7 +288,7 @@ class Service:
         if old is not None and old.alive:
             old.close("replaced by a new connection")
         threading.Thread(target=self._link_reader, args=(link,), daemon=True).start()
-        link.send({"t": "hello", "monitor": True})
+        link.send({"t": "hello", "monitor": True, "v": wire.VERSION})
 
     def _link_reader(self, link):
         try:
@@ -323,7 +323,12 @@ class Service:
             return
         if t == "busy":
             return
-        if t == "hello_ack":
+        if t in ("hello_ack", "hello_nak"):
+            bad = wire.check_version(h.get("v"), self._name(link.device))
+            if bad or t == "hello_nak":
+                self.note("refused %s: %s" % (self._name(link.device), bad or h.get("why")))
+                link.close("different swarm release")
+                return
             link.hello = h
             link.layers = h.get("layers")
             link.intake = h.get("intake", True)
@@ -876,6 +881,9 @@ class Service:
         reused = None
         t0 = time.time()
         attempts = 0
+        snap0 = frames0 = None
+        n0 = 0
+        res_frames = {}
         while True:
             try:
                 if self.chain is None:
@@ -885,12 +893,20 @@ class Service:
                 r = self._feed(co, ids + gen)
                 if reused is None:
                     reused = r
+                snap0 = frames0 = None
                 while len(gen) < max_tokens:
                     if job.cancel.is_set():
                         finish = "cancelled"
                         break
                     tok = int(co.generate(1)[0])
                     stamps.append(time.time() - t0)
+                    if snap0 is None:                       # after the first token: the prompt is behind us
+                        try:
+                            snap0 = co.timing_snapshot()
+                            frames0 = {k: list(v) for k, v in co.frames.items()}
+                            n0 = len(stamps)
+                        except Exception:
+                            snap0 = {}
                     if tok in self.stop_ids:
                         finish = "stop"
                         break
@@ -924,6 +940,27 @@ class Service:
         res = dict(finish=finish, prompt_tokens=len(ids), completion_tokens=len(gen), reused_tokens=reused or 0,
                    fed_tokens=len(ids) - (reused or 0), first_token_s=first, tok_s=tps, seed=o.get("seed"),
                    recoveries=recoveries, total_s=time.time() - t0)
+        timing = None
+        co = self.chain
+        try:
+            if co is not None and snap0 and len(stamps) > n0:
+                timing = co.timing_between(snap0, co.timing_snapshot())
+                for row in timing or []:
+                    row["name"] = self._name(row["device"])
+                if o.get("return_ids") and timing:
+                    # messages on each slice's own connection per generated token (the two stats
+                    # requests of the timing itself taken out): the "one exchange per token" check
+                    per = len(stamps) - n0
+                    res_frames = {}
+                    for s in co.slices:
+                        f1, f0 = co.frames.get(s.primary.addr), (frames0 or {}).get(s.primary.addr)
+                        if f1 and f0:
+                            res_frames[str(s.idx)] = [(f1[0] - f0[0] - 1) / per, (f1[1] - f0[1] - 1) / per]
+        except Exception:
+            timing = None
+        res["timing"] = timing
+        if o.get("return_ids") and timing:
+            res["frames_per_token"] = res_frames
         if o.get("return_ids"):                             # asked for by the requester; never stored
             res.update(ids=list(gen), prompt_ids=list(ids))
             try:                                            # positions each slice's worker has computed, ever
@@ -938,7 +975,7 @@ class Service:
         self.last = chatfmt.Last(job.messages, bool(o.get("thinking")), job.prompt_text, ids + gen, answer) \
             if job.messages is not None else None
         self.last_stats = dict(tok_s=tps, first_token_s=first, tokens=len(gen), at=time.time(),
-                               recoveries=len(recoveries))
+                               recoveries=len(recoveries), timing=timing)
         job.out.put(("done", res))
 
     def _recover(self, job, first):

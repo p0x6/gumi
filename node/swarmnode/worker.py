@@ -15,8 +15,7 @@ Added here (the chain protocol itself is untouched: see swarmchain/worker.py):
   load             refused when the slice (by the model's own layer sizes) is larger than the
                    budget the owner guard gave this worker; the load time is reported
   unload           the coordinator may tell the worker to drop its weights (a re-plan)
-  top-k            want="topk:K": the last slice answers with the K most likely token ids and
-                   their logits (a few hundred bytes) instead of the whole vocabulary
+  (top-k sampling, want="topk:K", is part of swarmchain's worker since wire version 2)
   status           the coordinator's status snapshot, handed to the node agent for `./swarm status`
 """
 import argparse
@@ -32,7 +31,6 @@ home.add_paths()
 import numpy as np                                         # noqa: E402
 from swarmchain import wire                                # noqa: E402
 from swarmchain.worker import Worker, _Conn                # noqa: E402
-from swarmchain import text as swtext                      # noqa: E402
 
 
 class NodeWorker(Worker):
@@ -56,8 +54,9 @@ class NodeWorker(Worker):
         super()._load(layers, delay)
         if not self.weight_bytes:               # the MLX engine reports weights_nbytes, not weight_nbytes()
             self.weight_bytes = int(getattr(self.engine, "weights_nbytes", 0) or 0)
-        if self.layout is not None and (not self.weight_bytes or self.layout.source == "stand-in"):
-            # no measurement (or the stand-in, whose sizes the tests set): what the file headers say
+        if self.layout is not None and (not self.weight_bytes or self.layout.source == "stand-in"
+                                        or os.environ.get("SWARM_FAKE_MLX") == "1"):
+            # no measurement (or a test engine, whose real size means nothing): what the file headers say
             self.weight_bytes = int(self.layout.slice_bytes(self.layers[0], self.layers[1]))
         self.last_load = round(time.time() - t0, 3)
         self._ctl(ev="slice", layers=self.layers, bytes=self.slice_bytes(), load_s=self.last_load)
@@ -236,19 +235,6 @@ class NodeWorker(Worker):
                 self.report()                                # every coordinator connection learns the new layers
             return
         return super()._dispatch(c, h, payload)
-
-    def _out(self, c, h, s, pos, T, delay=True):
-        want = h.get("want")
-        if isinstance(want, str) and want.startswith("topk:"):
-            k = int(want.split(":", 1)[1])
-            row = np.asarray(self.engine.unembed(np.stack(s.outs[pos + T - 1:pos + T])))[-1]
-            ids, logits = swtext.top_k_of(row, k)
-            meta, payload = wire.pack(np.stack([ids.astype(np.float32), logits.astype(np.float32)]))
-            r = self._reply(h, "out", len=len(s.iids), want=want, pos=pos, T=T, i0=s.iids[pos],
-                            i1=s.iids[pos + T - 1], **meta)
-            self._tx(c, h, r, payload, out=delay)
-            return
-        return super()._out(c, h, s, pos, T, delay)
 
 
 def main(argv=None):
