@@ -754,6 +754,14 @@ class Engine:
         return res
 
     @_on_engine_thread
+    def forward_tokens(self, session: Session, token_ids, start_pos: int) -> np.ndarray:
+        """OPTIONAL boundary method (swarmchain's worker uses it when present): exactly
+        forward(session, embed(token_ids), start_pos), as ONE trip to the engine thread
+        instead of two.  Same calls, same conversions, so the same bits.
+        UNTESTED ON REAL MLX (only against engines/fake_mlx)."""
+        return self.forward(session, self.embed(token_ids), start_pos)
+
+    @_on_engine_thread
     def unembed(self, hidden) -> np.ndarray:
         """[T, hidden] -> logits [T, vocab] (float32).  Last slice only.
         Applies the final RMSNorm, then lm_head (or the tied embedding)."""

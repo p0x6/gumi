@@ -247,6 +247,8 @@ class Worker:
                           unloads=0, intake_refused=0, expired_closed=0, lists_in=0,
                           ck_snaps=0, ck_logs=0, ck_bytes_out=0, ck_bytes_full=0, ck_in=0, ck_rejected=0, ck_served=0,
                           restores=0, restored_pos=0, restored_tail=0, restore_ms=0.0, restore_bytes=0)
+        # where a step's time goes on this worker (seconds; see Coordinator.timing)
+        self.stats.update(fwd_n=0, fwd_s=0.0, engine_s=0.0, unembed_s=0.0)
         self.leaving = threading.Event()
         self._roles_seen = 0
         # owner guard
@@ -483,8 +485,9 @@ class Worker:
         acknowledged at once even while earlier messages are still being computed."""
         work = None
         try:
+            rd = wire.Reader(c.sock)
             while True:
-                h, payload = wire.recv_msg(c.sock)
+                h, payload = rd.recv_msg()
                 if self.in_delay and c.is_coord and h.get("t") in ("fwd", "get", "pull"):
                     time.sleep(self.in_delay)       # artificial coordinator -> worker hop
                 if self.bw and payload and c.is_coord:
@@ -495,7 +498,13 @@ class Worker:
                         threading.Thread(target=self._compute_loop, args=(c, work), daemon=True).start()
                     self._receipt(c, h)
                 if work is None:
-                    self._dispatch(c, h, payload)
+                    if h.get("t") == "fwd":
+                        t0 = time.perf_counter()
+                        self._dispatch(c, h, payload)
+                        self.stats["fwd_n"] += 1
+                        self.stats["fwd_s"] += time.perf_counter() - t0    # all of it, reply sent
+                    else:
+                        self._dispatch(c, h, payload)
                 else:
                     work.put((h, payload))
         except (EOFError, OSError):
@@ -714,14 +723,20 @@ class Worker:
 
     def _apply(self, c, s, pos, iids, x, tokens, conf):
         c.busy_since = time.time()
+        t0 = time.perf_counter()
         try:
-            hidden = self.engine.embed([int(v) for v in x]) if tokens else x
-            out = np.asarray(self.engine.forward(s.state, hidden, pos))
+            both = getattr(self.engine, "forward_tokens", None) if tokens else None
+            if both is not None:                # OPTIONAL engine method: embed + forward as one call
+                out = np.asarray(both(s.state, [int(v) for v in x], pos))
+            else:
+                hidden = self.engine.embed([int(v) for v in x]) if tokens else x
+                out = np.asarray(self.engine.forward(s.state, hidden, pos))
             if "corrupt_out" in BUGS:           # injected fault, tests only: a worker that returns wrong numbers
                 out = out.copy()
                 out[:, 0] += 1e-3
         finally:
             c.busy_since = None
+            self.stats["engine_s"] += time.perf_counter() - t0
         s.iids.extend(iids)
         s.outs.extend(out)                 # rows
         self.stats["steps"] += len(iids)
@@ -766,10 +781,13 @@ class Worker:
             self._tx(c, h, self._reply(h, "out", len=len(s.iids), want=want, **ids))
             return
         rows = np.stack(s.outs[pos:pos + T])
+        t0 = time.perf_counter()
         if want == "argmax":                    # last slice: token id of the last position only
             rows = np.argmax(np.asarray(self.engine.unembed(rows[-1:])), axis=-1).astype(np.int64)
+            self.stats["unembed_s"] += time.perf_counter() - t0
         elif want == "logits":
             rows = np.asarray(self.engine.unembed(rows))
+            self.stats["unembed_s"] += time.perf_counter() - t0
         meta, payload = wire.pack(rows)
         r = self._reply(h, "out", len=len(s.iids), want=want, **dict(ids, **meta))
         self._tx(c, h, r, payload, out=delay)
@@ -813,9 +831,14 @@ class Worker:
             if not self._coord_ok(c):
                 self.stats["unauth"] += 1
                 raise EOFError("not an allowed coordinator")
+            bad = wire.check_version(h.get("v"), "the coordinator")
+            if bad:                         # say why, then hang up: never guess at another format
+                print("worker %s: %s" % (self.layers, bad), file=sys.stderr, flush=True)
+                c.send({"t": "hello_nak", "why": bad, "v": wire.VERSION})
+                raise EOFError(bad)
             c.is_coord = True
             eng = self.engine
-            c.send({"t": "hello_ack", "layers": self.layers, "pid": os.getpid(),
+            c.send({"t": "hello_ack", "layers": self.layers, "pid": os.getpid(), "v": wire.VERSION,
                     "n_layers": eng.n_layers if eng else None,
                     "hidden": eng.hidden_size if eng else None,
                     "vocab": eng.vocab_size if eng else None,

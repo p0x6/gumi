@@ -127,19 +127,28 @@ class Conn:
     """One connection to a worker: a reader thread and a writer thread.  The socket is closed in
     exactly one place, by the writer, after BOTH threads have stopped using it.  (Closing a TLS
     socket while another thread is still inside it lets the file descriptor be reused by a new
-    connection that the old TLS object then writes into.)"""
+    connection that the old TLS object then writes into.)
+
+    On plain TCP a frame is first offered to the kernel from the caller's thread without
+    blocking (no thread wake-up on a token's path); the writer thread gets only what did not fit,
+    and everything after it until it has caught up, so the order on the wire never changes."""
 
     def __init__(self, addr, sock, q):
         self.addr, self.sock, self.q = addr, sock, q
         self.wq = queue.SimpleQueue()
+        self.wlock = threading.Lock()
+        self.wbusy = 0              # frames the writer thread holds and has not finished writing
+        self.wclosed = False        # the writer is closing (or has closed) the socket
+        self.fast = wire.can_send_now(sock)
         self.rdone = threading.Event()
         threading.Thread(target=self._reader, daemon=True).start()
         threading.Thread(target=self._writer, daemon=True).start()
 
     def _reader(self):
         try:
+            rd = wire.Reader(self.sock)
             while True:
-                h, payload = wire.recv_msg(self.sock)
+                h, payload = rd.recv_msg()
                 self.q.put(("msg", self, h, payload))
         except (EOFError, OSError, ValueError):
             self.q.put(("eof", self))
@@ -153,9 +162,13 @@ class Conn:
             if item is None:
                 break
             try:
-                wire.send_msg(self.sock, item[0], item[1])
+                self.sock.sendall(item)
             except (OSError, ValueError):
                 break
+            with self.wlock:
+                self.wbusy -= 1
+        with self.wlock:
+            self.wclosed = True                         # no send from another thread after this
         try:
             self.sock.shutdown(socket.SHUT_RDWR)        # wakes the reader
         except OSError:
@@ -164,7 +177,15 @@ class Conn:
         self.sock.close()
 
     def send(self, hdr, payload=b""):
-        self.wq.put((hdr, payload))
+        data = wire.encode(hdr, payload)
+        with self.wlock:
+            if self.fast and self.wbusy == 0 and not self.wclosed:
+                n = wire.send_now(self.sock, data)
+                if n == len(data):
+                    return
+                data = memoryview(data)[n:]             # buffer full or socket dead: the writer's job
+            self.wbusy += 1
+        self.wq.put(data)
 
     def close(self):
         self.wq.put(None)
@@ -261,7 +282,7 @@ class Coordinator:
         self.on_commit = None       # called as on_commit(index, token, input_id) before a token is released
         self.meta = {}              # opaque, replicated with the state (the server keeps the prompt length here)
         self.sid = sid or uuid.uuid4().hex[:12]
-        self.q = queue.Queue()
+        self.q = queue.SimpleQueue()
         self.epoch = 0
         self.tokens = []
         self.iids = []
@@ -298,6 +319,8 @@ class Coordinator:
         self.last_progress = time.time()
         self._next_tok = None
         self.slices = []
+        self.rt = {}                # slice index -> [steps, seconds]: see timing()
+        self.refused = {}           # addr -> why a worker that answered was not taken
         if resume is not None:
             self._resume(resume)
             return
@@ -311,7 +334,8 @@ class Coordinator:
         reps = {r.addr: r for r in self.pool}
         missing = [a for a in chain if a not in reps or reps[a].layers is None]
         if missing:
-            raise RuntimeError("chain workers not usable (dead, or started without --layers): %s" % missing)
+            raise RuntimeError("chain workers not usable (dead, or started without --layers): %s%s" % (
+                missing, "".join("; " + self.refused[a] for a in missing if a in self.refused)))
         prim = sorted((reps[a] for a in chain), key=lambda r: r.layers[0])
         self.n_layers = prim[0].info["n_layers"]
         self.hidden, self.vocab = prim[0].info["hidden"], prim[0].info["vocab"]
@@ -474,6 +498,30 @@ class Coordinator:
                    or time.time() > end, what="stats", hang=False)
         return {"%s:%d" % r.addr: dict(r.stats or {}, slice=r.slice.idx if r.slice else None, role=r.role)
                 for r in reps}
+
+    def timing(self, timeout=5.0):
+        """Where a step's time went, per slice, in ms per forward call (averages since each
+        worker started and since this coordinator was made: read it after one answer on fresh
+        workers).  round_trip is what the coordinator waited from sending the step to accepting
+        its output; worker is the time the worker spent on the message, reply sent; engine and
+        unembed are the model's share of that.  round_trip - worker = both directions of the
+        link plus the framing, sockets and thread hand-offs on both ends; worker - engine -
+        unembed = the worker's own software.  (Artificial link delays count as worker time.  The
+        worker's clock stops after its reply is sent, so on a tiny model the difference can come
+        out a few tens of microseconds negative.)"""
+        ws = {(v.get("slice"), v.get("role")): v for v in self.worker_stats(timeout).values()}
+        out = []
+        for s in self.slices:
+            n, sec = self.rt.get(s.idx, (0, 0.0))
+            w = ws.get((s.idx, "primary")) or {}
+            k = max(1, w.get("fwd_n", 0))
+            row = dict(slice=s.idx, layers=s.layers, steps=n, round_trip_ms=sec / max(1, n) * 1e3)
+            if "fwd_s" in w:
+                row.update(worker_ms=w["fwd_s"] / k * 1e3, engine_ms=w["engine_s"] / k * 1e3,
+                           unembed_ms=w["unembed_s"] / k * 1e3)
+                row["link_and_framing_ms"] = row["round_trip_ms"] - row["worker_ms"]
+            out.append(row)
+        return out
 
     def close(self):
         for r in list(self.by_conn.values()):
@@ -678,6 +726,9 @@ class Coordinator:
             s.suspect = False                           # it was only slow: the replacement stands down
             self.stats["false_suspicions"] += 1
         self.last_progress = time.time()
+        e = self.rt.setdefault(s.idx, [0, 0.0])         # steps, seconds from asking to accepting
+        e[0] += 1
+        e[1] += self.last_progress - p.t0
         if s.idx == len(self.slices) - 1:
             self._next_tok = int(wire.unpack(h, payload)[-1])
         elif self.cfg.direct:
@@ -783,7 +834,7 @@ class Coordinator:
         self.greeting.append(r)
         r.wait_since = time.time()
         r.outstanding = 1
-        conn.send({"t": "hello"})
+        conn.send({"t": "hello", "v": wire.VERSION})
 
     def _connect_async(self, addr):
         if addr in self.connecting:
@@ -859,7 +910,15 @@ class Coordinator:
             if h.get("tag") == rep.gen and rep.slice is not None:
                 rep.rcpt = max(rep.rcpt, h["pos"] + h["T"])
             return
-        if t == "hello_ack":
+        if t in ("hello_ack", "hello_nak"):
+            bad = wire.check_version(h.get("v"), "the worker at %s:%d" % rep.addr)
+            if bad or t == "hello_nak":
+                bad = bad or str(h.get("why"))
+                self.stats["rejected"] += 1
+                self.refused[rep.addr] = bad
+                self._note("refused %s:%d: %s" % (rep.addr + (bad,)))
+                self._forget(rep)
+                return
             if self.sec is not None:
                 # identity binding: the worker is whoever its certificate says, the address it
                 # was reached at stays tied to that device, and a revoked device is not let back

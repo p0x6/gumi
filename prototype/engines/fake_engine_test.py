@@ -96,6 +96,12 @@ def run_one(family, tmp):
           d["family"] == family and d["hidden_dtype"] == ("float16" if family == "plain" else "float32"),
           "lm_head_on=%s text_model=%s" % (engs[-1].describe()["lm_head_on"], d["text_model"]))
     h0 = engs[0].embed([1, 2, 3])
+    ea, eb = Engine(path, 0, 2), Engine(path, 0, 2)
+    sa, sb = ea.new_session(), eb.new_session()
+    o1 = [ea.forward(sa, ea.embed(prompt), 0), ea.forward(sa, ea.embed([9]), len(prompt))]
+    o2 = [eb.forward_tokens(sb, prompt, 0), eb.forward_tokens(sb, [9], len(prompt))]
+    check("%s forward_tokens == forward(embed), bitwise" % tag,
+          all(x.dtype == y.dtype and x.tobytes() == y.tobytes() for x, y in zip(o1, o2)))
     check("%s hidden dtype on the wire" % tag, h0.dtype == (np.float16 if family == "plain" else np.float32)
           and h0.shape == (3, 32), str(h0.dtype))
     for e in engs[:1]:
