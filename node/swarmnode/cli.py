@@ -1,0 +1,457 @@
+"""./swarm <command>: the beta commands (see BETA.md).
+
+    init | invite | join | admit | up | chat | status | devices | revoke | role | awdl-helper
+"""
+import argparse
+import json
+import os
+import sys
+import time
+
+from . import home
+from .home import fmt_gb
+
+home.add_paths()
+
+
+def _die(msg, code=1):
+    print(msg, file=sys.stderr)
+    return code
+
+
+# --------------------------------------------------------------------------- init / invite / join / admit
+def cmd_init(a):
+    from . import enrol, model as M
+    hm = home.Home()
+    mname = a.model or M.default_model_name()
+    if not mname:
+        return _die("No model is set. Pass --model, or set TARGET_MODEL in models.env.")
+    try:
+        node = enrol.init(hm, a.name, a.network, mname, a.port, a.enrol_port, a.cert_days)
+        inv = enrol.new_invite(hm, a.ttl)
+    except enrol.EnrolError as e:
+        return _die(str(e))
+    info = M.find(mname)
+    print("Created the private network %s. This Mac (%s) is its coordinator." % (node["network"], node["name"]))
+    print("Model: %s%s" % (info["id"], "" if info["complete"] else
+                           "   <- NOT on this Mac yet (%s): run ./swarm get-model" % info["why"]))
+    print("")
+    print("1. Start this Mac's node and leave it running:")
+    print("")
+    print("       ./swarm up")
+    print("")
+    print("2. On each other Mac (after ./setup.sh there), paste this one line (valid %d minutes, one Mac per invite;"
+          % (a.ttl // 60))
+    print("   `./swarm invite` prints another):")
+    print("")
+    print("       ./swarm join %s" % inv)
+    print("")
+    return 0
+
+
+def cmd_invite(a):
+    from . import enrol
+    try:
+        inv = enrol.new_invite(home.Home(), a.ttl)
+    except enrol.EnrolError as e:
+        return _die(str(e))
+    if a.bare:
+        print(inv)
+    else:
+        print("On the other Mac (valid %d minutes, for one Mac):\n\n    ./swarm join %s\n" % (a.ttl // 60, inv))
+        if home.Home().running() is None:
+            print("Note: ./swarm up is not running on this Mac, so the other Mac cannot reach it to join. "
+                  "Start it first.")
+    return 0
+
+
+def cmd_join(a):
+    from . import enrol, model as M
+    hm = home.Home()
+    text = a.invite
+    if text in (None, "-"):
+        text = sys.stdin.readline()
+    try:
+        node = enrol.join(hm, text, a.name, a.model, a.port, a.listen, a.wait)
+    except enrol.EnrolError as e:
+        return _die(str(e))
+    except KeyboardInterrupt:
+        return _die("stopped; nothing was changed.", 130)
+    info = M.find(node.get("model"))
+    print("Joined network %s as %s." % (node["network"], node["name"]))
+    if not info["complete"]:
+        print("The model %s is not on this Mac yet (%s): run ./swarm get-model, or copy the models/ folder from "
+              "the first Mac." % (info["id"], info["why"]))
+    print("Now start this Mac's node and leave it running:\n\n    ./swarm up\n")
+    return 0
+
+
+def cmd_admit(a):
+    from . import enrol
+    try:
+        dev = enrol.admit(home.Home(), a.address)
+    except enrol.EnrolError as e:
+        return _die(str(e))
+    print("Enrolled %s. When it runs ./swarm up, this Mac will connect to it." % dev)
+    return 0
+
+
+# --------------------------------------------------------------------------- members
+def _founder(hm):
+    from swarmnet import founder, store, errors
+    node = hm.node()
+    if not node:
+        raise RuntimeError("this Mac is not part of a swarm yet")
+    try:
+        return founder.Founder(store.open_network(node["network"], hm.net_home)), node
+    except errors.SwarmnetError as e:
+        raise RuntimeError("only the Mac that ran `./swarm init` can do this (%s)" % e)
+
+
+def _ago(t):
+    if not t:
+        return "never"
+    d = time.time() - t
+    if d < 90:
+        return "just now" if d < 45 else "1 min ago"
+    if d < 5400:
+        return "%d min ago" % (d // 60)
+    if d < 36 * 3600:
+        return "%d h ago" % (d // 3600)
+    return "%d days ago" % (d // 86400)
+
+
+def cmd_devices(a):
+    hm = home.Home()
+    try:
+        f, node = _founder(hm)
+    except RuntimeError as e:
+        return _die(str(e))
+    devs, roles, peers = f.devices(), f.roles(), hm.peers()
+    live = {}
+    try:
+        from . import client
+        data, _ = client.status(hm)
+        live = {n["device"]: n for n in data["nodes"] if n.get("connected")}
+    except Exception:
+        pass
+    rows = []
+    for dev, d in sorted(devs.items()):
+        r = roles.get(dev, [])
+        seen = "connected now" if dev in live else _ago((peers.get(dev) or {}).get("last_seen"))
+        if dev == node.get("device"):
+            seen = "this Mac" + (", running" if hm.running() is not None else ", not running")
+        rows.append((dev, "REVOKED" if d.get("revoked") else ",".join(["worker"] + r), seen,
+                     time.strftime("%Y-%m-%d", time.localtime(d.get("enrolled", 0)))))
+    if a.json:
+        print(json.dumps([dict(device=r[0], roles=r[1], last_seen=r[2], enrolled=r[3]) for r in rows]))
+        return 0
+    w = max(len(r[0]) for r in rows)
+    print("%-*s  %-26s  %-22s  %s" % (w, "device", "roles", "last seen", "enrolled"))
+    for r in rows:
+        print("%-*s  %-26s  %-22s  %s" % (w, r[0], r[1], r[2], r[3]))
+    return 0
+
+
+def cmd_revoke(a):
+    hm = home.Home()
+    try:
+        f, node = _founder(hm)
+        if a.device in (node.get("device"), node.get("name")):
+            return _die("that is this Mac, the coordinator: revoking it would end the network")
+        dev = f.revoke(a.device)
+    except Exception as e:
+        return _die(str(e))
+    peers = hm.peers()
+    if dev in peers:
+        peers[dev]["revoked"] = True
+        hm.save_peers(peers)
+    print("Revoked %s. A running coordinator drops it within a second or two; it cannot reconnect or renew." % dev)
+    return 0
+
+
+def cmd_role(a):
+    hm = home.Home()
+    want = [r for r in a.roles.replace("none", "").split(",") if r and r != "worker"]
+    bad = [r for r in want if r not in ("client", "coordinator", "backup")]
+    if bad:
+        return _die("unknown role %s (roles: worker, client, coordinator, backup)" % ", ".join(bad))
+    try:
+        f, node = _founder(hm)
+        dev = f.set_roles(a.device, want)
+    except Exception as e:
+        return _die(str(e))
+    print("%s now has: %s. Running nodes learn this within a minute." % (dev, ", ".join(["worker"] + want)))
+    return 0
+
+
+# --------------------------------------------------------------------------- status
+def render_status(d, age=None):
+    out = []
+    head = "Swarm %s · model %s (%s)" % (d.get("network"), d.get("model"), fmt_gb(d.get("model_bytes")))
+    if not d.get("secure", True):
+        head += " · INSECURE MODE"
+    out.append(head)
+    if age is not None:
+        out.append("(the coordinator cannot be reached from this Mac; this is what it sent %.0f s ago)" % age)
+    if d.get("serving"):
+        out.append("Serving%s: %s" % (" (answering now)" if d.get("busy") else "", d.get("plan")))
+    else:
+        out.append("NOT SERVING: %s" % (d.get("problem") or "starting"))
+    last = d.get("last")
+    if last and last.get("tok_s"):
+        out.append("Last answer: %.1f tokens/s, %d tokens, first token after %.2f s%s" % (
+            last["tok_s"], last.get("tokens") or 0, last.get("first_token_s") or 0,
+            ", %d recovery" % last["recoveries"] if last.get("recoveries") else ""))
+    if d.get("api"):
+        out.append("HTTP endpoint: http://%s/v1" % d["api"])
+    out.append("")
+    hdr = ("Mac", "role", "layers", "memory used / offered", "round trip", "AWDL", "guard")
+    rows = [hdr]
+    for n in d.get("nodes", []):
+        held = ", ".join("%d–%d%s" % (h["layers"][0], h["layers"][1],
+                                      "" if h["role"] == "primary" else " (%s)" % h["role"]) for h in n.get("held", []))
+        mem = "%s / %s" % (fmt_gb(n.get("mem_used") or 0), fmt_gb(n["mem_offered"])) if n.get("mem_offered") is not None else "-"
+        rtt = "%.1f ms" % n["rtt_ms"] if n.get("rtt_ms") is not None else "-"
+        rows.append((n["name"], n["role"], held or "-", mem, rtt if n.get("connected") else "-",
+                     n.get("awdl", "n/a") + (" (helper)" if n.get("awdl_helper") else ""), n.get("stage_name") or "-"))
+    w = [max(len(str(r[i])) for r in rows) for i in range(len(hdr))]
+    for r in rows:
+        out.append("  ".join(str(c).ljust(w[i]) for i, c in enumerate(r)).rstrip())
+    warns = ["%s: %s" % (n["name"], x) for n in d.get("nodes", []) for x in n.get("warnings", [])]
+    if warns:
+        out.append("")
+        out.append("Warnings:")
+        out += ["  " + x for x in warns]
+    ev = d.get("events") or []
+    if ev:
+        out.append("")
+        out.append("Recent events:")
+        for t, s in ev[-6:]:
+            out.append("  %s  %s" % (time.strftime("%H:%M:%S", time.localtime(t)), s.replace("\n", "\n            ")))
+    return "\n".join(out)
+
+
+def cmd_status(a):
+    from . import client
+    try:
+        data, age = client.status(insecure=a.insecure)
+    except client.ClientError as e:
+        return _die(str(e))
+    print(json.dumps(data) if a.json else render_status(data, age))
+    return 0
+
+
+# --------------------------------------------------------------------------- chat
+def _ask(messages, opts, a, out):
+    """One turn.  Streams the answer to `out`; returns (text, result) or raises ClientError."""
+    from . import client
+    text, res = [], None
+    for h in client.request(dict(opts, op="chat", messages=messages), insecure=a.insecure, timeout=5.0):
+        t = h.get("t")
+        if t == "piece":
+            text.append(h["text"])
+            out.write(h["text"])
+            out.flush()
+        elif t == "note":
+            sys.stderr.write("\n[%s]\n" % h["text"])
+            sys.stderr.flush()
+        elif t == "error":
+            raise client.ClientError(h.get("message") or "the coordinator reported an error")
+        elif t == "done":
+            res = h
+    if res is None:
+        raise client.ClientError("the coordinator went away in the middle of the answer")
+    return "".join(text), res
+
+
+def _stats(res):
+    s = "[%d tokens" % res.get("completion_tokens", 0)
+    if res.get("tok_s"):
+        s += ", %.1f tokens/s" % res["tok_s"]
+    if res.get("first_token_s") is not None:
+        s += ", first after %.2f s" % res["first_token_s"]
+    s += ", prompt %d tokens of which %d already in the chain" % (res.get("prompt_tokens", 0), res.get("reused_tokens", 0))
+    if res.get("recoveries"):
+        s += ", recovered %d time(s)" % len(res["recoveries"])
+    if res.get("finish") == "length":
+        s += ", stopped at the --max-tokens limit"
+    return s + "]"
+
+
+def cmd_chat(a):
+    from . import client
+    opts = dict(max_tokens=a.max_tokens, temperature=a.temperature, top_p=a.top_p, thinking=a.think)
+    if a.seed is not None:
+        opts["seed"] = a.seed
+    if a.stop:
+        opts["stop"] = a.stop
+    if a.json:
+        opts["return_ids"] = True
+    base = [{"role": "system", "content": a.system}] if a.system else []
+    if a.prompt:                                            # one shot
+        msgs = base + [{"role": "user", "content": " ".join(a.prompt)}]
+        try:
+            text, res = _ask(msgs, opts, a, open(os.devnull, "w") if a.json else sys.stdout)
+        except client.ClientError as e:
+            return _die("\n" + str(e))
+        if a.json:
+            print(json.dumps(dict(res, text=text)))
+        else:
+            print("")
+            print(_stats(res), file=sys.stderr)
+        return 0
+    try:
+        data, _ = client.status(insecure=a.insecure)
+    except client.ClientError as e:
+        return _die(str(e))
+    print("Chat with %s on swarm %s.  /reset starts over, /status shows the Macs, /quit leaves." % (
+        data.get("model"), data.get("network")))
+    if not data.get("serving"):
+        print("Note: the swarm is not serving yet: %s" % (data.get("problem") or "starting"))
+    msgs = list(base)
+    while True:
+        try:
+            line = input("\n> ")
+        except (EOFError, KeyboardInterrupt):
+            print("")
+            return 0
+        cmd = line.strip()
+        if not cmd:
+            continue
+        if cmd in ("/quit", "/exit", "/q"):
+            return 0
+        if cmd == "/reset":
+            msgs = list(base)
+            try:
+                list(client.request({"op": "reset"}, insecure=a.insecure))
+            except client.ClientError:
+                pass
+            print("(conversation cleared)")
+            continue
+        if cmd == "/status":
+            try:
+                d, age = client.status(insecure=a.insecure)
+                print(render_status(d, age))
+            except client.ClientError as e:
+                print(str(e))
+            continue
+        if cmd.startswith("/"):
+            print("commands: /reset  /status  /quit")
+            continue
+        msgs.append({"role": "user", "content": line})
+        try:
+            text, res = _ask(msgs, opts, a, sys.stdout)
+        except client.ClientError as e:
+            print("\n" + str(e))
+            msgs.pop()
+            continue
+        except KeyboardInterrupt:                           # Ctrl-C stops this answer, not the chat
+            print("\n(stopped)")
+            msgs.pop()
+            continue
+        print("")
+        print(_stats(res))
+        msgs.append({"role": "assistant", "content": text})
+
+
+# --------------------------------------------------------------------------- main
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="./swarm", description="Pool Apple Silicon Macs to run one large model. See BETA.md.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("init", help="first Mac: create the private network and print an invite")
+    s.add_argument("--name", help="this Mac's name in the swarm (default: its host name)")
+    s.add_argument("--model", help="model to serve (default: TARGET_MODEL in models.env)")
+    s.add_argument("--network", help=argparse.SUPPRESS)
+    s.add_argument("--port", type=int, help="port other Macs connect to (default %d, or the next free one)" % home.DEFAULT_NODE_PORT)
+    s.add_argument("--ttl", type=int, default=1800, help="invite lifetime in seconds (default 1800)")
+    s.add_argument("--cert-days", type=float, default=None, help=argparse.SUPPRESS)
+    s.add_argument("--enrol-port", type=int, default=None, help=argparse.SUPPRESS)
+    s.set_defaults(fn=cmd_init)
+
+    s = sub.add_parser("invite", help="first Mac: print a fresh invite for one more Mac")
+    s.add_argument("--ttl", type=int, default=1800)
+    s.add_argument("--bare", action="store_true", help="print only the invite")
+    s.set_defaults(fn=cmd_invite)
+
+    s = sub.add_parser("join", help="other Macs: join with the invite from the first Mac")
+    s.add_argument("invite", nargs="?", help="the invite line ('-' reads it from standard input)")
+    s.add_argument("--name")
+    s.add_argument("--model", help="override the model named in the invite (a local folder, for example)")
+    s.add_argument("--port", type=int, help="this Mac's node port (default %d, or the next free one)" % home.DEFAULT_NODE_PORT)
+    s.add_argument("--listen", action="store_true", help="do not try to reach the first Mac: wait for it to connect here "
+                   "(it runs ./swarm admit <this Mac's address>)")
+    s.add_argument("--wait", type=float, default=600.0, help="how long to wait in that case, seconds (default 600)")
+    s.set_defaults(fn=cmd_join)
+
+    s = sub.add_parser("admit", help="first Mac: connect to a Mac that is waiting in `./swarm join` and enrol it")
+    s.add_argument("address", help="the address that Mac printed, host:port")
+    s.set_defaults(fn=cmd_admit)
+
+    s = sub.add_parser("up", help="start this Mac's node (foreground; Ctrl-C stops it cleanly)")
+    s.add_argument("--no-guard", action="store_true", help="do not run the owner guard; offer a fixed memory budget")
+    s.add_argument("--budget-gb", type=float, default=None, help="most memory this Mac may give to model weights")
+    s.add_argument("--awdl", choices=["auto", "leave-on"], default="auto",
+                   help="leave-on: never touch AWDL (AirDrop, AirPlay, Handoff) and do not mention it")
+    s.add_argument("--model", help="override the model recorded at init / join")
+    s.add_argument("--port", type=int, help="coordinator: listen on this port instead of the one chosen at init")
+    s.add_argument("--coordinator", help="worker: HOST:PORT of the coordinator, if it has moved")
+    s.add_argument("--api-host", default="127.0.0.1", help="coordinator: address the HTTP endpoint listens on (default loopback only)")
+    s.add_argument("--api-port", type=int, default=None, help="coordinator: HTTP endpoint port (default %d)" % home.DEFAULT_API_PORT)
+    s.add_argument("--api-key", default=None, help="coordinator: require this key on the HTTP endpoint (or set SWARM_API_KEY)")
+    s.add_argument("--no-api", action="store_true", help="coordinator: do not start the HTTP endpoint")
+    s.add_argument("--redundancy", choices=["auto", "spare", "none"], default="auto",
+                   help="what to do with memory left over: auto = one warm spare, then standbys (default)")
+    s.add_argument("--top-k", type=int, default=64, help="sampling: the last slice sends this many candidates (0 = whole vocabulary)")
+    s.add_argument("--slots", type=int, default=2, help=argparse.SUPPRESS)
+    s.add_argument("--grace-ms", type=float, default=3000, help=argparse.SUPPRESS)
+    s.add_argument("--no-native", action="store_true", help="macOS guard: command-line readings only (if the guard crashes)")
+    s.add_argument("--insecure", action="store_true", help="DEBUGGING ONLY: no encryption and no authentication")
+    s.add_argument("--name", help=argparse.SUPPRESS)
+    s.set_defaults(fn=lambda a: __import__("swarmnode.agent", fromlist=["up"]).up(a))
+
+    s = sub.add_parser("chat", help="talk to the model (no prompt: interactive; with a prompt: one answer)")
+    s.add_argument("prompt", nargs="*")
+    s.add_argument("--system", help="system prompt")
+    s.add_argument("--think", action="store_true", help="let the model think first (off by default)")
+    s.add_argument("--max-tokens", type=int, default=1024)
+    s.add_argument("--temperature", type=float, default=0.7, help="0 = always the most likely token (default 0.7)")
+    s.add_argument("--top-p", type=float, default=0.95)
+    s.add_argument("--seed", type=int, default=None)
+    s.add_argument("--stop", action="append", help="stop when this text appears (repeatable)")
+    s.add_argument("--json", action="store_true", help="one-shot: print one JSON object (numbers, text, token ids)")
+    s.add_argument("--insecure", metavar="HOST:PORT", default=None, help="DEBUGGING ONLY: talk to an --insecure coordinator")
+    s.set_defaults(fn=cmd_chat)
+
+    s = sub.add_parser("status", help="every Mac of the swarm: layers, memory, round trip, AWDL, guard, warnings")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--insecure", metavar="HOST:PORT", default=None)
+    s.set_defaults(fn=cmd_status)
+
+    s = sub.add_parser("devices", help="first Mac: list enrolled Macs with roles and last seen")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_devices)
+    s = sub.add_parser("revoke", help="first Mac: remove a Mac from the network for good")
+    s.add_argument("device")
+    s.set_defaults(fn=cmd_revoke)
+    s = sub.add_parser("role", help="first Mac: change what a Mac may do, e.g. `role mac-b worker,client`")
+    s.add_argument("device")
+    s.add_argument("roles", help="comma-separated: worker (always), client (may chat), coordinator, backup")
+    s.set_defaults(fn=cmd_role)
+
+    s = sub.add_parser("awdl-helper", help="install / uninstall / status of the helper that turns AWDL off while serving")
+    s.add_argument("action", choices=["install", "uninstall", "status"])
+    s.add_argument("--yes", action="store_true", help="do not ask before running sudo")
+    s.add_argument("--dry-run", action="store_true", help="print the commands, run nothing")
+    s.set_defaults(fn=lambda a: __import__("swarmnode.awdlcmd", fromlist=["main"]).main(a))
+
+    a = ap.parse_args(argv)
+    try:
+        return a.fn(a) or 0
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

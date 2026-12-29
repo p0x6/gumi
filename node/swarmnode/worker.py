@@ -1,0 +1,297 @@
+"""The worker process of a node: swarmchain's Worker plus what the beta needs.
+
+    python3 -m swarmnode.worker --port 7700 --slot 0 --home ~/.swarm ... --ctl-stdin --start-unloaded
+
+It is a *floating* worker: it holds no layers until the coordinator tells it which to load.
+Added here (the chain protocol itself is untouched: see swarmchain/worker.py):
+
+  reverse attach   the worker dials the coordinator and that connection is then used exactly
+                   as if the coordinator had dialled the worker.  The first frame it sends is
+                   {"t": "attach", "slot", "nonce"}.  One such connection is the node's standing
+                   link ("monitor"); when the coordinator needs another one (the chain's own
+                   connection) it asks over the link: {"t": "dialback", "nonce"}.
+  node             after hello the worker tells the coordinator what the Mac is and has (name,
+                   chip, model files, memory budget of the whole Mac, AWDL): {"t": "node", ...}
+  load             refused when the slice (by the model's own layer sizes) is larger than the
+                   budget the owner guard gave this worker; the load time is reported
+  unload           the coordinator may tell the worker to drop its weights (a re-plan)
+  top-k            want="topk:K": the last slice answers with the K most likely token ids and
+                   their logits (a few hundred bytes) instead of the whole vocabulary
+  status           the coordinator's status snapshot, handed to the node agent for `./swarm status`
+"""
+import argparse
+import json
+import os
+import sys
+import threading
+import time
+
+from . import home, netio
+
+home.add_paths()
+import numpy as np                                         # noqa: E402
+from swarmchain import wire                                # noqa: E402
+from swarmchain.worker import Worker, _Conn                # noqa: E402
+from swarmchain import text as T                           # noqa: E402
+
+
+class NodeWorker(Worker):
+    def __init__(self, *a, slot=0, coord_addrs=(), coord_device=None, layout=None, name=None,
+                 accepting=True, **kw):
+        super().__init__(*a, **kw)
+        self.slot = slot
+        self.coord_addrs = [tuple(x) for x in coord_addrs]
+        self.coord_device = coord_device
+        self.layout = layout                    # swarmnode.model.Layout or None
+        self.name = name
+        self.accepting = accepting              # False: the test firewall (see netio)
+        self.node_info = {}
+        self.monitor = None                     # the standing link to the coordinator
+        self.last_load = None
+        self.link_state = None
+
+    # ---- engine --------------------------------------------------------------------------
+    def _load(self, layers, delay=True):
+        t0 = time.time()
+        super()._load(layers, delay)
+        if not self.weight_bytes:               # the MLX engine reports weights_nbytes, not weight_nbytes()
+            self.weight_bytes = int(getattr(self.engine, "weights_nbytes", 0) or 0)
+        if self.layout is not None and (not self.weight_bytes or self.layout.source == "stand-in"):
+            # no measurement (or the stand-in, whose sizes the tests set): what the file headers say
+            self.weight_bytes = int(self.layout.slice_bytes(self.layers[0], self.layers[1]))
+        self.last_load = round(time.time() - t0, 3)
+        self._ctl(ev="slice", layers=self.layers, bytes=self.slice_bytes(), load_s=self.last_load)
+
+    def unload(self):
+        super().unload()
+        self._ctl(ev="slice", layers=None, bytes=0)
+
+    def _need(self, layers):
+        if self.layout is None:
+            return 0
+        from .plan import need_bytes
+        return need_bytes(self.layout, layers[0], layers[1])
+
+    # ---- node facts ------------------------------------------------------------------------
+    def _node_msg(self):
+        return dict(self.node_info, t="node", slot=self.slot, pid=os.getpid(), last_load_s=self.last_load,
+                    accepting=self.accepting, port=self.port)
+
+    def _tell_node(self):
+        m = self._node_msg()
+        for c in self._coords():
+            try:
+                c.send(dict(m))
+            except OSError:
+                pass
+
+    def ctl(self, m):
+        op = m.get("op")
+        if op == "node_info":
+            self.node_info = {k: v for k, v in m.items() if k not in ("op", "seq")}
+            self._tell_node()
+        elif op == "coords":
+            self.coord_addrs = [tuple(x) for x in m.get("addrs") or []]
+        return super().ctl(m)
+
+    # ---- reverse attach ----------------------------------------------------------------------
+    def _monitor_alive(self):
+        c = self.monitor
+        return c is not None and not c.closed
+
+    def _attach(self, addr, nonce=None, timeout=3.0):
+        """Dial the coordinator at addr and serve that connection (blocks until it closes)."""
+        sock = self._connect(addr, self.coord_device, timeout=timeout)
+        peer = serial = None
+        if self.sec is not None:
+            peer, serial = self.sec.peer(sock)
+        c = _Conn(sock, peer, serial)
+        if self.sec is not None:
+            from swarmchain.secure import not_after
+            c.not_after = not_after(sock)
+        c.send({"t": "attach", "slot": self.slot, "nonce": nonce, "name": self.name, "v": 1})
+        self.conns.add(c)
+        if nonce is None:
+            self._link(True, "out", addr)
+        self._handle_conn(c)
+
+    def _link(self, up, direction=None, addr=None, why=None):
+        st = (up, direction)
+        if st != self.link_state:
+            self.link_state = st
+            self._ctl(ev="link", up=up, dir=direction, why=why)
+
+    def _attach_loop(self):
+        """Keep one standing link to the coordinator.  If the coordinator has dialled us there
+        is nothing to do; otherwise try each of its known addresses, with back-off."""
+        back = 0.3
+        while not self.leaving.is_set():
+            if self._monitor_alive() or not self.coord_addrs:
+                time.sleep(0.2)
+                continue
+            err = None
+            for addr in list(self.coord_addrs):
+                if self._monitor_alive() or self.leaving.is_set():
+                    break
+                t0 = time.time()
+                try:
+                    self._attach(addr)
+                    if time.time() - t0 > 5.0:
+                        back = 0.3
+                    err = "the connection to the coordinator closed"
+                except Exception as e:           # OSError, swarmnet Rejected / SwarmnetError
+                    err = str(e) or type(e).__name__
+            if not self._monitor_alive():
+                self._link(False, None, why=err)
+            time.sleep(back)
+            back = min(back * 1.7, 5.0)
+
+    def _dialback(self, nonce):
+        c = self.monitor
+        addrs = []
+        try:
+            addrs.append(c.sock.getpeername()[:2])
+        except Exception:
+            pass
+        for addr in addrs + list(self.coord_addrs):
+            try:
+                self._attach(tuple(addr), nonce=nonce)
+                return
+            except Exception:
+                continue
+
+    # ---- serving ---------------------------------------------------------------------------
+    def serve(self):
+        threading.Thread(target=self._attach_loop, daemon=True).start()
+        if self.accepting:
+            return super().serve()
+        # The test firewall: nothing may be accepted.  Everything else as in Worker.serve().
+        import signal
+        signal.signal(signal.SIGTERM, lambda *_: self.leaving.set())
+        threading.Thread(target=self._beacons, daemon=True).start()
+        threading.Thread(target=self._goodbye, daemon=True).start()
+        print("READY %d" % self.port, flush=True)
+        while True:
+            time.sleep(3600)
+
+    def _close(self, c):
+        super()._close(c)
+        if c is self.monitor:
+            self.monitor = None
+            self._link(False, None, why="the connection to the coordinator closed")
+
+    def _dispatch(self, c, h, payload):
+        t = h["t"]
+        if t == "hello":
+            super()._dispatch(c, h, payload)
+            c.send(self._node_msg())
+            if h.get("monitor"):
+                old, self.monitor = self.monitor, c
+                if old is not None and old is not c and not old.closed:
+                    try:
+                        old.sock.shutdown(2)                 # its reader thread closes it
+                    except OSError:
+                        pass
+                if self.link_state is None or not self.link_state[0]:
+                    self._link(True, "in")
+            return
+        if t in ("dialback", "unload", "status") and not self._coord_ok(c):
+            self.stats["unauth"] += 1
+            raise EOFError("not an allowed coordinator")
+        if t == "dialback":
+            threading.Thread(target=self._dialback, args=(h.get("nonce"),), daemon=True).start()
+            return
+        if t == "unload":
+            self.unload()
+            c.send({"t": "unload_ack", "tag": h.get("tag")})
+            return
+        if t == "status":
+            self._ctl(ev="status", data=h.get("data"))
+            return
+        if t == "load":
+            want = list(h["layers"])
+            budget = self.guard.get("budget")
+            need = self._need(want)
+            if self.layers != want and budget is not None and need > budget:
+                # memory comes from the owner guard, not from what the coordinator would like
+                c.send({"t": "load_ack", "ok": False, "layers": self.layers, "tag": h.get("tag"),
+                        "why": "over budget", "need": need, "budget": budget})
+                return
+            was = self.layers
+            super()._dispatch(c, h, payload)
+            if self.layers == want and was != want:
+                self.report()                                # every coordinator connection learns the new layers
+            return
+        return super()._dispatch(c, h, payload)
+
+    def _out(self, c, h, s, pos, T, delay=True):
+        want = h.get("want")
+        if isinstance(want, str) and want.startswith("topk:"):
+            k = int(want.split(":", 1)[1])
+            row = np.asarray(self.engine.unembed(np.stack(s.outs[pos + T - 1:pos + T])))[-1]
+            ids, logits = T.top_k_of(row, k)
+            meta, payload = wire.pack(np.stack([ids.astype(np.float32), logits.astype(np.float32)]))
+            r = self._reply(h, "out", len=len(s.iids), want=want, pos=pos, T=T, i0=s.iids[pos],
+                            i1=s.iids[pos + T - 1], **meta)
+            self._tx(c, h, r, payload, out=delay)
+            return
+        return super()._out(c, h, s, pos, T, delay)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="swarmnode.worker")
+    ap.add_argument("--port", type=int, default=0)
+    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--slot", type=int, default=0)
+    ap.add_argument("--name", default=None)
+    ap.add_argument("--net-home", default=None, help="swarmnet home; omit for --insecure")
+    ap.add_argument("--network", default=None)
+    ap.add_argument("--coord", action="append", default=[], help="host:port of the coordinator (repeatable)")
+    ap.add_argument("--coord-device", default=None)
+    ap.add_argument("--engine", default="standin")
+    ap.add_argument("--engine-module", default=None)
+    ap.add_argument("--model", default=None)
+    ap.add_argument("--layout", default=None, help="JSON file with the model's per-layer sizes")
+    ap.add_argument("--load-delay-ms", type=float, default=0)
+    ap.add_argument("--hop-delay-ms", type=float, default=float(os.environ.get("SWARM_TEST_HOP_MS") or 0),
+                    help="TEST ONLY: artificial delay on every reply")
+    ap.add_argument("--grace-ms", type=float, default=3000)
+    ap.add_argument("--crl-sync-s", type=float, default=60)
+    ap.add_argument("--ctl-stdin", action="store_true")
+    ap.add_argument("--start-unloaded", action="store_true")
+    a = ap.parse_args(argv)
+    from swarmchain.engine import load_engine_class
+    from .model import Layout
+    sec = None
+    if a.net_home:
+        from swarmchain.secure import Sec
+        sec = Sec(a.net_home, a.network)
+        if a.crl_sync_s:
+            sec.start_maintain(a.crl_sync_s)
+    layout = None
+    if a.layout:
+        with open(a.layout) as f:
+            layout = Layout.from_dict(json.load(f))
+    lsock, port, accepting = netio.listener(a.port, a.host)
+    w = NodeWorker.__new__(NodeWorker)
+    # Worker.__init__ makes its own listening socket; build on a throw-away port and swap in ours
+    # so that the test firewall and the port chosen by the node agent are both honoured.
+    NodeWorker.__init__(w, 0, load_engine_class(a.engine, a.engine_module), a.model, None, host="127.0.0.1",
+                        load_delay_ms=a.load_delay_ms, grace_ms=a.grace_ms, sec=sec, hop_delay_ms=a.hop_delay_ms,
+                        slot=a.slot, coord_addrs=[home.hostport(x) for x in a.coord],
+                        coord_device=a.coord_device, layout=layout, name=a.name, accepting=accepting)
+    w.lsock.close()
+    w.lsock, w.port = lsock, port
+    import signal
+    signal.signal(signal.SIGINT, signal.SIG_IGN)     # Ctrl-C in the terminal goes to the node agent, which
+                                                     # stops this process properly (goodbye first)
+    if a.ctl_stdin:
+        w.ctl_stdin()
+    try:
+        w.serve()
+    except KeyboardInterrupt:
+        sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()

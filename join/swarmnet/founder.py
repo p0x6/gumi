@@ -402,6 +402,28 @@ class FounderService:
         self._stop = threading.Event()
         self._thread = None
 
+    @classmethod
+    def for_dialled(cls, net, log=None):
+        """A service object without a listening socket, for serving connections that the founder
+        itself opened towards a joiner (see enroll._dial, `dial`): call serve_dialled(conn, addr)."""
+        self = cls.__new__(cls)
+        self.founder = Founder(net)
+        self.net = self.founder.net
+        self.log = log or (lambda msg: None)
+        self.sock = None
+        self.port = None
+        self.listener = tls.Listener(None, self.net, client_cert="optional", ack=False)
+        self.crl_refresh_s = 3600
+        self._stop = threading.Event()
+        self._thread = None
+        self.founder.refresh_crl()
+        return self
+
+    def serve_dialled(self, conn, addr):
+        """One enrolment-protocol exchange on a TCP connection this side opened.  The founder is
+        still the TLS server on it; every check is the same as for an accepted connection."""
+        self._handle(conn, addr)
+
     def start(self):
         self.founder.refresh_crl()
         self._thread = threading.Thread(target=self.serve_forever, daemon=True)

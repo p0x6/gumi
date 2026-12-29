@@ -14,10 +14,16 @@ from .errors import SwarmnetError, Rejected
 from .founder import Founder, decode_invite, enrol_mac, b64e, b64d
 
 
-def _dial(ctx, host, port, timeout=10.0):
-    """TLS-connect to the founder service and read its hello message."""
+def _dial(ctx, host, port, timeout=10.0, dial=None):
+    """TLS-connect to the founder service and read its hello message.
+
+    dial: optional callable returning a connected TCP socket to use instead of connecting to
+    host:port.  It lets the TCP connection be opened by the founder (a joiner that the founder
+    can reach but not the other way round: the joiner listens, the founder dials).  Nothing
+    else changes: this side is still the TLS client and checks the founder exactly as before."""
     try:
-        raw = socket.create_connection((host, port), timeout=timeout)
+        raw = dial() if dial is not None else socket.create_connection((host, port), timeout=timeout)
+        raw.settimeout(timeout)
     except OSError as e:
         raise SwarmnetError(f"cannot reach founder at {store.format_hostport(host, port)}: {e}")
     try:
@@ -54,7 +60,7 @@ def _check_issued(net_ca_file, cert_pem, key_pem, device_id):
         raise Rejected("issued certificate names a different device")
 
 
-def join(invite, name=None, home=None, peer=None, force=False):
+def join(invite, name=None, home=None, peer=None, force=False, dial=None):
     """Enrol this device using an invite string.  Returns the Network.
 
     peer: optional 'host:port' to use instead of the address in the invite
@@ -77,7 +83,7 @@ def join(invite, name=None, home=None, peer=None, force=False):
     net = store.Network(inv["net"], home, dirname=f".{inv['net']}.joining.{secrets.token_hex(4)}")
     store.make_private_dir(net.dir)
     try:
-        _join_staged(net, inv, name, host, port)
+        _join_staged(net, inv, name, host, port, dial)
         store.make_private_dir(final.dir)
         for f in ("ca.pem", "crl.pem", "device.pem", "config.json", roles.FILE):
             if f != roles.FILE or os.path.exists(os.path.join(net.dir, f)):
@@ -87,11 +93,11 @@ def join(invite, name=None, home=None, peer=None, force=False):
     return final
 
 
-def _join_staged(net, inv, name, host, port):
+def _join_staged(net, inv, name, host, port, dial=None):
     # Step 1: read the CA certificate over an UNVERIFIED connection and check
     # it against the fingerprint carried in the invite.  Nothing secret is
     # sent on this connection.
-    sock, hello = _dial(tls.bootstrap_context(net, verify_peer=False), host, port)
+    sock, hello = _dial(tls.bootstrap_context(net, verify_peer=False), host, port, dial=dial)
     sock.close()
     ca_pem = hello.get("ca", "")
     if not hmac.compare_digest(pki.fingerprint(ca_pem), inv["fp"]):
@@ -100,7 +106,7 @@ def _join_staged(net, inv, name, host, port):
     store.write_public(net.ca_pem, ca_pem)
 
     # Step 2: reconnect, this time verifying the server against that CA.
-    sock, hello = _dial(tls.bootstrap_context(net, verify_peer=True), host, port)
+    sock, hello = _dial(tls.bootstrap_context(net, verify_peer=True), host, port, dial=dial)
     server_cert = sock.getpeercert(binary_form=True)
     key = pki.gen_key_pem()                 # private key: generated here, stays here
     csr = pki.make_csr(key, name)

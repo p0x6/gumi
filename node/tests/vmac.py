@@ -1,0 +1,297 @@
+"""Virtual Macs: each is a home folder plus the real `swarmnode` commands run as separate
+processes on localhost.  Nothing is mocked except what cannot exist here: the model (stand-in
+engines), the owner guard's readings (the fixed, always-eligible source with a budget set per
+Mac) and the firewall (SWARM_TEST_INBOUND).  Every connection is real TCP with real mutual TLS.
+"""
+import http.client
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+NODE = os.path.dirname(HERE)
+BUNDLE = os.path.dirname(NODE)
+PATHS = [NODE, os.path.join(BUNDLE, "prototype"), os.path.join(BUNDLE, "join"), BUNDLE]
+for p in PATHS:
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+MODEL = "standin:layers=12,lb=1000"        # 12 layers of 1000 "bytes" each: budgets below are in those units
+
+_next_port = [21000 + (os.getpid() % 500) * 20]
+
+
+def free_port():
+    while True:
+        _next_port[0] += 1
+        p = _next_port[0]
+        s = socket.socket()
+        try:
+            s.bind(("127.0.0.1", p))
+            return p
+        except OSError:
+            continue
+        finally:
+            s.close()
+
+
+class Failed(Exception):
+    pass
+
+
+class VMac:
+    def __init__(self, world, name, budget, firewall="open", env=None):
+        self.world, self.name, self.budget, self.firewall = world, name, budget, firewall
+        self.home = os.path.join(world.root, name)
+        self.port = free_port()
+        self.api_port = None
+        self.proc = None
+        self.log = os.path.join(world.root, name + ".out")
+        self.extra_env = dict(env or {})
+        self.up_args = []
+
+    def env(self, **kw):
+        e = dict(os.environ, PYTHONPATH=os.pathsep.join(PATHS), PYTHONDONTWRITEBYTECODE="1",
+                 SWARM_HOME=self.home, SWARM_TEST_ADDRS="127.0.0.1", SWARM_TEST_BUDGET=str(self.budget),
+                 SWARM_TEST_TICK="0.1", SWARM_SETTLE_S="0.5", SWARM_GRACE_S="1.0", SWARM_PING_S="0.3",
+                 SWARM_LINK_DEAD_S="3", SWARM_TEST_INBOUND=self.firewall,
+                 OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
+        e.pop("SWARM_FAKE_MLX", None)
+        e.update(self.world.env)
+        e.update(self.extra_env)
+        e.update({k: str(v) for k, v in kw.items()})
+        return e
+
+    # ---- commands that finish
+    def run(self, *args, timeout=60, input=None, check=False, **env):
+        p = subprocess.run([sys.executable, "-m", "swarmnode"] + [str(a) for a in args], env=self.env(**env),
+                           capture_output=True, text=True, timeout=timeout, input=input, cwd=self.world.root)
+        if check and p.returncode != 0:
+            raise Failed("%s: swarm %s -> exit %d\n%s\n%s" % (self.name, " ".join(map(str, args)), p.returncode,
+                                                             p.stdout[-2000:], p.stderr[-2000:]))
+        return p
+
+    def popen(self, *args, **env):
+        return subprocess.Popen([sys.executable, "-m", "swarmnode"] + [str(a) for a in args], env=self.env(**env),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.world.root)
+
+    # ---- the node
+    def up(self, *args, wait="is up", timeout=30, **env):
+        if self.is_coord() and self.api_port is None:
+            self.api_port = free_port()
+        cmd = [sys.executable, "-m", "swarmnode", "up"] + [str(a) for a in list(self.up_args) + list(args)]
+        if self.is_coord() and "--no-api" not in cmd:
+            cmd += ["--api-port", str(self.api_port)]
+        out = open(self.log, "ab")
+        self.mark = os.path.getsize(self.log)
+        self.proc = subprocess.Popen(cmd, env=self.env(**env), stdout=out, stderr=subprocess.STDOUT,
+                                     cwd=self.world.root, start_new_session=True)
+        out.close()
+        if wait:
+            self.wait_log(wait, timeout)
+        return self
+
+    def is_coord(self):
+        try:
+            with open(os.path.join(self.home, "node.json")) as f:
+                return json.load(f).get("role") == "coordinator"
+        except OSError:
+            return False
+
+    def output(self, since_mark=True):
+        try:
+            with open(self.log, "rb") as f:
+                if since_mark:
+                    f.seek(getattr(self, "mark", 0))
+                return f.read().decode(errors="replace")
+        except OSError:
+            return ""
+
+    def wait_log(self, text, timeout=20, since_mark=True):
+        end = time.time() + timeout
+        while time.time() < end:
+            o = self.output(since_mark)
+            if text in o:
+                return o
+            if self.proc is not None and self.proc.poll() is not None:
+                raise Failed("%s: `up` exited with %s before printing %r:\n%s" % (self.name, self.proc.returncode, text, o[-3000:]))
+            time.sleep(0.05)
+        raise Failed("%s: %r did not appear within %s s:\n%s" % (self.name, text, timeout, self.output(since_mark)[-3000:]))
+
+    def pids(self):
+        """The node agent and its children, as up.json records them."""
+        try:
+            with open(os.path.join(self.home, "run", "up.json")) as f:
+                d = json.load(f)
+            return [d["pid"]] + list(d.get("children", []))
+        except (OSError, ValueError, KeyError):
+            return [self.proc.pid] if self.proc else []
+
+    def stop(self, timeout=15):
+        """Ctrl-C."""
+        if self.proc is None or self.proc.poll() is not None:
+            return None
+        os.kill(self.proc.pid, signal.SIGINT)
+        try:
+            return self.proc.wait(timeout)
+        except subprocess.TimeoutExpired:
+            raise Failed("%s: `up` did not stop within %s s of Ctrl-C:\n%s" % (self.name, timeout, self.output()[-2000:]))
+
+    def kill(self):
+        """The Mac vanishes: every process of the node dies at once (kill -9), no goodbye."""
+        if self.proc is None:
+            return
+        try:
+            os.killpg(self.proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            self.proc.wait(5)
+        except subprocess.TimeoutExpired:
+            pass
+
+    def alive(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    # ---- asking
+    def status(self):
+        p = self.run("status", "--json", timeout=20)
+        if p.returncode != 0:
+            raise Failed("%s: status failed: %s" % (self.name, p.stderr[-500:]))
+        return json.loads(p.stdout)
+
+    def chat(self, prompt, *args, timeout=90, **kw):
+        p = self.run("chat", prompt, "--json", *args, timeout=timeout)
+        if p.returncode != 0:
+            return {"error": (p.stderr or p.stdout).strip()}
+        return json.loads(p.stdout.strip().splitlines()[-1])
+
+    def http(self, method, path, body=None, headers=None, timeout=60):
+        c = http.client.HTTPConnection("127.0.0.1", self.api_port, timeout=timeout)
+        h = dict(headers or {})
+        data = None
+        if body is not None:
+            data = body if isinstance(body, bytes) else json.dumps(body).encode()
+            h.setdefault("Content-Type", "application/json")
+        c.request(method, path, body=data, headers=h)
+        r = c.getresponse()
+        raw = r.read()
+        c.close()
+        try:
+            return r.status, json.loads(raw)
+        except ValueError:
+            return r.status, raw.decode(errors="replace")
+
+    def sse(self, body, timeout=60, on_chunk=None, hangup_after=None):
+        """POST a streaming chat completion; returns (status, [parsed chunks], raw text)."""
+        c = http.client.HTTPConnection("127.0.0.1", self.api_port, timeout=timeout)
+        c.request("POST", "/v1/chat/completions", body=json.dumps(dict(body, stream=True)).encode(),
+                  headers={"Content-Type": "application/json"})
+        r = c.getresponse()
+        chunks, raw, n = [], [], 0
+        if r.status != 200:
+            data = r.read().decode(errors="replace")
+            c.close()
+            return r.status, [], data
+        while True:
+            line = r.readline()
+            if not line:
+                break
+            line = line.decode(errors="replace")
+            raw.append(line)
+            if line.startswith("data: "):
+                d = line[6:].strip()
+                if d == "[DONE]":
+                    chunks.append("[DONE]")
+                    break
+                obj = json.loads(d)
+                chunks.append(obj)
+                n += 1
+                if on_chunk:
+                    on_chunk(obj, n)
+                if hangup_after and n >= hangup_after:
+                    c.sock.close()                      # the client goes away mid-stream
+                    return r.status, chunks, "".join(raw)
+        c.close()
+        return r.status, chunks, "".join(raw)
+
+
+class World:
+    """A set of virtual Macs in one temporary folder; kills everything it started on close()."""
+
+    def __init__(self, model=MODEL, env=None):
+        self.root = tempfile.mkdtemp(prefix="swarm-beta-test-")
+        self.model = model
+        self.env = dict(env or {})
+        self.macs = []
+
+    def mac(self, name, budget, firewall="open", **env):
+        m = VMac(self, name, budget, firewall, env)
+        self.macs.append(m)
+        return m
+
+    def found(self, name="mac-a", budget=8000, firewall="open", **env):
+        """init on a new Mac -> (mac, invite function)."""
+        a = self.mac(name, budget, firewall, **env)
+        a.enrol_port = free_port()
+        a.run("init", "--name", name, "--model", self.model, "--port", a.port, "--enrol-port", a.enrol_port, check=True)
+        return a
+
+    def invite(self, a):
+        return a.run("invite", "--bare", check=True).stdout.strip()
+
+    def join(self, a, name, budget, firewall="open", **env):
+        b = self.mac(name, budget, firewall, **env)
+        b.run("join", self.invite(a), "--name", name, "--port", b.port, check=True)
+        return b
+
+    def wait_status(self, mac, cond, timeout=20, what="condition"):
+        end = time.time() + timeout
+        last = None
+        while time.time() < end:
+            try:
+                last = mac.status()
+                if cond(last):
+                    return last
+            except Failed as e:
+                last = str(e)
+            time.sleep(0.2)
+        raise Failed("%s not reached within %s s; last status:\n%s" % (
+            what, timeout, json.dumps(last, indent=1)[:3000] if isinstance(last, dict) else last))
+
+    def all_pids(self):
+        out = []
+        for m in self.macs:
+            out += m.pids()
+        return out
+
+    def close(self):
+        for m in self.macs:
+            m.kill()
+        subprocess.run(["pkill", "-9", "-f", self.root], capture_output=True)
+        shutil.rmtree(self.root, ignore_errors=True)
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            return f.read().split(") ")[-1].split()[0] != "Z"     # a zombie is not running
+    except OSError:
+        return False
+
+
+def processes_matching(text):
+    out = subprocess.run(["ps", "-eo", "pid,args"], capture_output=True, text=True).stdout
+    return [l.strip() for l in out.splitlines() if text in l and "ps -eo" not in l]

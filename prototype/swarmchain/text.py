@@ -8,6 +8,8 @@ byte tokenizer used by `chat.py --selftest` when no tokenizer files are around.
     ChatTokenizer(model_dir)   tokenizer.json + the model's own chat template (jinja)
     StreamDecoder              incremental detokenisation, safe across multi-byte characters
     pick_token(logits, ...)    THE sampler: greedy, or temperature/top-p keyed by (seed, position)
+    top_k_of / pick_token_top_k   the same sampler over the k most likely tokens only, so the last
+                               slice can send k ids + logits instead of the whole vocabulary
     make_sampling_coordinator  Coordinator subclass that samples in the coordinator
     generate_text(co, ...)     drive Coordinator.generate() token by token with stop ids
 
@@ -30,6 +32,7 @@ import time
 import numpy as np
 
 __all__ = ["resolve_model_dir", "ChatTokenizer", "ByteTokenizer", "StreamDecoder", "pick_token",
+           "top_k_of", "pick_token_top_k",
            "make_sampling_coordinator", "generate_text", "load_tokenizer", "detect_family"]
 
 BUNDLE_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -338,6 +341,26 @@ def pick_token(logits, temperature=0.0, top_p=1.0, seed=0, position=0):
     cdf = np.cumsum(ps)
     u = _uniform(seed, position) * cdf[-1]
     return int(order[min(int(np.searchsorted(cdf, u, side="right")), len(order) - 1)])
+
+
+def top_k_of(logits, k):
+    """The k most likely tokens of one logits row: (ids int64 [k], logits float32 [k]), most
+    likely first, ties by lower token id.  The row is taken as float32 first, so the last
+    slice (which sends this) and a reference that holds the full row select the same set."""
+    x = np.asarray(logits).reshape(-1).astype(np.float32)
+    k = int(min(max(1, k), x.size))
+    part = np.argpartition(-x, k - 1)[:k] if k < x.size else np.arange(x.size)
+    kth = x[part].min()
+    cand = np.flatnonzero(x >= kth)                      # everything tied with the k-th comes along ...
+    order = cand[np.lexsort((cand, -x[cand]))][:k]       # ... and the tie is cut by token id
+    return order.astype(np.int64), x[order]
+
+
+def pick_token_top_k(ids, logits, temperature=0.0, top_p=1.0, seed=0, position=0):
+    """pick_token() over a top-k list (see top_k_of): the same rule, applied to the k
+    candidates only.  Equal to pick_token on the full row with every other token removed."""
+    ids = np.asarray(ids).reshape(-1)
+    return int(ids[pick_token(np.asarray(logits, dtype=np.float32), temperature, top_p, seed, position)])
 
 
 def make_sampling_coordinator(temperature, top_p=1.0, seed=0):
