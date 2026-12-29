@@ -176,7 +176,7 @@ def make_server(svc, host="127.0.0.1", port=8080, api_key=None):
             x = {"tokens_per_second": res["tok_s"], "first_token_seconds": res["first_token_s"],
                  "recoveries": res["recoveries"], "seed": res["seed"]}
             if "ids" in res:
-                x.update(token_ids=res["ids"], prompt_token_ids=res["prompt_ids"])
+                x.update(token_ids=res["ids"], prompt_token_ids=res["prompt_ids"], worker_steps=res.get("worker_steps"))
             return x
 
         def _whole(self, job, rid, created):

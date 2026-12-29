@@ -78,8 +78,9 @@ class Slot(SV.Supervisor):
         errlog = open(os.path.join(self.agent.home.run, "worker-%d.log" % self.slot), "ab", buffering=0)
         self.child = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errlog,
                                       env=home.child_env(),
-                                      cwd=home.PROTO,
-                                      preexec_fn=SV._pdeathsig if sys.platform.startswith("linux") else None)
+                                      cwd=home.PROTO)
+        # (no preexec_fn: this process has many threads, and code run between fork and exec can
+        # deadlock on a lock another thread held.  The worker arranges its own death-with-parent.)
         errlog.close()
         threading.Thread(target=self._reader, args=(self.child,), daemon=True).start()
         if not self.ready.wait(60):
@@ -512,6 +513,8 @@ class Agent:
             with self.plock:
                 self.out.write("\n")
                 self.line = ""
+        if self.svc is not None:
+            self.svc.stop.set()                              # no more announcements: we are leaving on purpose
         ths = [threading.Thread(target=s.stop_child, args=(self.a.grace_ms / 1e3 + 1.5,), daemon=True) for s in self.slots]
         for t in ths:
             t.start()
@@ -560,6 +563,12 @@ def up(a):
                                                     ", or `kill %d`," % pid if pid else ""))
         return 5
     agent = Agent(hm, node, a)
+    try:                                        # debugging aid: `kill -USR2 <pid>` writes every thread's stack
+        import faulthandler
+        agent._stacks = open(os.path.join(hm.run, "stacks.log"), "w")
+        faulthandler.register(signal.SIGUSR2, file=agent._stacks, all_threads=True)
+    except Exception:
+        pass
 
     def on_signal(signum, frame):
         agent.stop.set()

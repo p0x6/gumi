@@ -239,6 +239,369 @@ def firewall_on_both_sides(c):
         w.close()
 
 
+@test()
+def blackhole_firewall_times_out(c):
+    """A firewall that silently drops (connections open, then nothing): join must time out by
+    itself, fall back to listening, and still get in through `admit`."""
+    w = World()
+    try:
+        a = w.found("mac-a", 8000, firewall="blackhole")
+        a.up()
+        b = w.mac("mac-b", 9000)
+        t0 = time.time()
+        j = b.popen("join", w.invite(a), "--name", "mac-b", "--port", b.port, "--wait", 60)
+        addr = None
+        while time.time() - t0 < 40 and addr is None:
+            line = j.stdout.readline()
+            if not line:
+                break
+            m = re.search(r"\./swarm admit (\S+)", line)
+            if m:
+                addr = m.group(1)
+        c.ok(addr is not None, "join gives up on a silent first Mac by itself (%.0f s) and waits to be dialled" % (time.time() - t0))
+        p = a.run("admit", addr or "127.0.0.1:1")
+        out, err = j.communicate(timeout=30)
+        c.ok(p.returncode == 0 and j.returncode == 0, "admit completes the join", p.stderr + err)
+        b.up()
+        st = w.wait_status(b, serving(2, 2), what="serving on two Macs")
+        c.ok(a.chat("drop", "--temperature", 0, "--max-tokens", 20).get("ids") == ref_greedy("drop", 20),
+             "the swarm works with the coordinator behind a silent firewall")
+    finally:
+        w.close()
+
+
+@test(fast=True)
+def three_macs_plan_and_spare(c):
+    """Three Macs: two hold the model, the third becomes the warm spare of the riskier slice."""
+    w = World()
+    try:
+        a = w.found("mac-a", 7000)
+        a.up()
+        b = w.join(a, "mac-b", 7000)
+        cc = w.join(a, "mac-c", 7000)
+        b.up()
+        cc.up()
+        st = w.wait_status(a, lambda s: serving(3, 2)(s) and layers_of(s, "mac-c", "spare"), what="two slices and a spare")
+        c.ok(layers_of(st, "mac-a") == [0, 6] and layers_of(st, "mac-b") == [6, 12] and layers_of(st, "mac-c", "spare") == [6, 12],
+             "plan: mac-a 0-6, mac-b 6-12, mac-c pre-loads mac-b's layers as warm spare", st["plan"])
+        c.ok("warm spare for mac-b" in st["plan"], "the plan is printed in plain words", st["plan"])
+        c.ok("plan: mac-a: layers 0–6 (6.0 kB) · mac-b: layers 6–12 (6.0 kB)" in a.output(), "`up` prints the plan", a.output()[-800:])
+        r = a.chat("three macs", "--temperature", 0, "--max-tokens", 30)
+        c.ok(r.get("ids") == ref_greedy("three macs", 30), "chat == reference", r.get("error"))
+        p = a.run("devices")
+        c.ok(p.returncode == 0 and p.stdout.count("connected now") == 2 and "coordinator" in p.stdout,
+             "`devices` lists the members with roles and last seen", p.stdout + p.stderr)
+    finally:
+        w.close()
+
+
+def api_chat(mac, messages, **kw):
+    body = dict(messages=messages, swarm_return_ids=True, temperature=0, max_tokens=24)
+    body.update(kw)
+    code, r = mac.http("POST", "/v1/chat/completions", body)
+    if code != 200:
+        raise Failed("HTTP %s: %s" % (code, r))
+    return r
+
+
+# =========================================================================== M2
+@test(fast=True)
+def multi_turn_prefix_reuse(c):
+    """A second turn feeds only what is new; an edited history rolls back to the common prefix;
+    every answer equals a single-process run on the same token ids."""
+    w = World()
+    try:
+        a = w.found("mac-a", 8000)
+        a.up()
+        b = w.join(a, "mac-b", 9000)
+        b.up()
+        w.wait_status(a, serving(2, 2), what="serving")
+        m1 = [{"role": "user", "content": "Tell me about swarms."}]
+        r1 = api_chat(a, m1)
+        p1, g1 = r1["swarm"]["prompt_token_ids"], r1["swarm"]["token_ids"]
+        c.ok(g1 == reference_generate(p1, 24, MODEL) and r1["usage"]["prompt_tokens_details"]["cached_tokens"] == 0,
+             "turn 1 == reference, nothing re-used")
+        s1 = int(r1["swarm"]["worker_steps"]["0"])
+        m2 = m1 + [{"role": "assistant", "content": r1["choices"][0]["message"]["content"]},
+                   {"role": "user", "content": "And bees?"}]
+        r2 = api_chat(a, m2)
+        p2, g2 = r2["swarm"]["prompt_token_ids"], r2["swarm"]["token_ids"]
+        cached = r2["usage"]["prompt_tokens_details"]["cached_tokens"]
+        c.ok(p2[:len(p1) + len(g1)] == p1 + g1, "turn 2's prompt begins with exactly the tokens the chain already holds")
+        c.ok(cached == len(p1) + len(g1) - 1, "turn 2 re-uses everything already computed (%d of %d prompt tokens)" % (cached, len(p2)))
+        s2 = int(r2["swarm"]["worker_steps"]["0"])
+        new = len(p2) - cached + len(g2) - 1
+        c.ok(s2 - s1 == new and new < len(p2),
+             "the first slice's worker computed only the new positions in turn 2 (%d, not %d)" % (s2 - s1, len(p2) + len(g2) - 1))
+        c.ok(g2 == reference_generate(p2, 24, MODEL), "turn 2 == reference on the same ids")
+        # an edit early in the history: roll back to the common prefix
+        m3 = [{"role": "user", "content": "Tell me about swans."}]
+        r3 = api_chat(a, m3)
+        p3 = r3["swarm"]["prompt_token_ids"]
+        common = len(os.path.commonprefix([bytes(x % 256 for x in p3), bytes(x % 256 for x in p2)]))
+        c.ok(r3["usage"]["prompt_tokens_details"]["cached_tokens"] == common and common < len(p3),
+             "an edited conversation re-uses the common prefix only (%d tokens)" % common, r3["usage"])
+        c.ok(r3["swarm"]["token_ids"] == reference_generate(p3, 24, MODEL), "the answer after a rollback == reference")
+        r4 = api_chat(a, m3)
+        c.ok(r4["swarm"]["token_ids"] == r3["swarm"]["token_ids"] and
+             r4["usage"]["prompt_tokens_details"]["cached_tokens"] == len(p3),
+             "asking the same again re-uses the whole prompt and gives the same answer", r4["usage"])
+        # the interactive chat, driven through its standard input
+        p = a.run("chat", "--temperature", 0, "--max-tokens", 12, "--system", "Be brief.",
+                  input="first question\n/status\nsecond question\n/reset\nthird\n/nonsense\n/quit\n", timeout=60)
+        reused = [int(x) for x in re.findall(r"of which (\d+) already in the chain", p.stdout)]
+        c.ok(p.returncode == 0 and len(reused) == 3 and reused[1] > reused[0] and "tokens/s" in p.stdout,
+             "interactive chat: three answers with tokens/s, the second turn re-uses the first", p.stdout[-1500:] + p.stderr[-500:])
+        c.ok("(conversation cleared)" in p.stdout and "Serving" in p.stdout and "commands: /reset" in p.stdout,
+             "interactive chat: /reset, /status and unknown commands behave")
+    finally:
+        w.close()
+
+
+@test(fast=True)
+def openai_endpoint(c):
+    """The HTTP endpoint: models, non-stream, stream, usage, stop, errors, API key, busy, hang-up."""
+    w = World(env={"SWARM_TEST_HOP_MS": "3"})
+    try:
+        a = w.found("mac-a", 20000)
+        a.up_args = ["--api-key", "sekret"]
+        a.up()
+        w.wait_status(a, serving(1, 1), what="serving")
+        H = {"Authorization": "Bearer sekret"}
+        code, r = a.http("GET", "/v1/models")
+        c.ok(code == 401 and r["error"]["code"] == "invalid_api_key", "without the API key: 401", (code, r))
+        code, r = a.http("GET", "/v1/models", headers=H)
+        mid = r["data"][0]["id"] if code == 200 else None
+        c.ok(code == 200 and r["object"] == "list" and mid, "GET /v1/models lists the model", (code, r))
+        a.stop()
+        a.up_args = []
+        a.up()
+        w.wait_status(a, serving(1, 1), what="serving")
+        msgs = [{"role": "user", "content": "Say something."}]
+        code, r = a.http("POST", "/v1/chat/completions", dict(model=mid, messages=msgs, temperature=0, max_tokens=20,
+                                                               swarm_return_ids=True))
+        ok = code == 200 and r["object"] == "chat.completion" and r["choices"][0]["message"]["role"] == "assistant" \
+            and r["choices"][0]["finish_reason"] == "length" and r["usage"]["completion_tokens"] == 20 \
+            and r["usage"]["total_tokens"] == r["usage"]["prompt_tokens"] + 20
+        c.ok(ok, "non-streaming answer has the OpenAI shape, max_tokens honoured", (code, r))
+        text = r["choices"][0]["message"]["content"] if code == 200 else ""
+        ids = r["swarm"]["token_ids"] if code == 200 else []
+        c.ok(ids == reference_generate(r["swarm"]["prompt_token_ids"], 20, MODEL), "temperature 0 == greedy reference")
+        code, chunks, raw = a.sse(dict(messages=msgs, temperature=0, max_tokens=20, stream_options={"include_usage": True}))
+        body = [x for x in chunks if x != "[DONE]"]
+        streamed = "".join(x["choices"][0]["delta"].get("content", "") for x in body if x.get("choices"))
+        fins = [x["choices"][0]["finish_reason"] for x in body if x.get("choices")]
+        c.ok(code == 200 and chunks and chunks[-1] == "[DONE]" and body[0]["choices"][0]["delta"].get("role") == "assistant"
+             and body[0]["object"] == "chat.completion.chunk", "streaming: SSE chunks, role first, [DONE] last", raw[:400])
+        c.ok(streamed == text, "streaming: the pieces add up to the non-streaming text", (streamed, text))
+        c.ok(fins.count("length") == 1 and fins[:-2].count(None) == len(fins[:-2]) and
+             any(x.get("usage", {}).get("completion_tokens") == 20 for x in body),
+             "streaming: one finish_reason, usage chunk when asked for", fins)
+        # stop strings: cut the text at the first occurrence
+        stop = text[6:9]
+        code, r = a.http("POST", "/v1/chat/completions", dict(messages=msgs, temperature=0, max_tokens=20, stop=[stop]))
+        c.ok(code == 200 and r["choices"][0]["message"]["content"] == text[:text.find(stop)] and
+             r["choices"][0]["finish_reason"] == "stop", "`stop` cuts the answer before the stop string", (r, text, stop))
+        # seed: same seed same answer, different seed different answer (temperature > 0)
+        q = dict(messages=msgs, temperature=1.0, top_p=0.9, max_tokens=30, swarm_return_ids=True)
+        x1 = a.http("POST", "/v1/chat/completions", dict(q, seed=11))[1]
+        x2 = a.http("POST", "/v1/chat/completions", dict(q, seed=11))[1]
+        x3 = a.http("POST", "/v1/chat/completions", dict(q, seed=12))[1]
+        if "swarm" not in x1:
+            raise Failed("sampled request failed: %s" % (x1,))
+        c.ok(x1["swarm"]["token_ids"] == x2["swarm"]["token_ids"] != x3["swarm"]["token_ids"],
+             "`seed`: same seed, same answer; another seed, another answer")
+        c.ok(x1["swarm"]["token_ids"] == ref_sampled(x1["swarm"]["prompt_token_ids"], 30, 1.0, 0.9, 11, 64),
+             "sampled answer == the reference sampler restricted to the same top-64")
+        # errors
+        code, r = a.http("POST", "/v1/chat/completions", b"{not json")
+        c.ok(code == 400 and "JSON" in r["error"]["message"], "bad JSON: 400", (code, r))
+        code, r = a.http("POST", "/v1/chat/completions", {"model": mid})
+        c.ok(code == 400 and "messages" in r["error"]["message"], "no messages: 400", (code, r))
+        code, r = a.http("POST", "/v1/chat/completions", dict(messages=msgs, n=2))
+        c.ok(code == 400, "n=2: 400 that says it is not supported", (code, r))
+        code, r = a.http("POST", "/v1/chat/completions", dict(messages=msgs, temperature=9))
+        c.ok(code == 400 and "temperature" in r["error"]["message"], "temperature out of range: 400", (code, r))
+        code, r = a.http("GET", "/v1/nothing")
+        c.ok(code == 404, "unknown path: 404", (code, r))
+        code, r = a.http("GET", "/health")
+        c.ok(code == 200 and r["serving"] is True, "/health", (code, r))
+        # a client that hangs up mid-stream: the generation stops, the swarm is free again
+        t0 = time.time()
+        code, chunks, raw = a.sse(dict(messages=msgs, temperature=0, max_tokens=3000), hangup_after=12)
+        st = w.wait_status(a, lambda s: not s["busy"], timeout=8, what="idle after the client hung up")
+        c.ok(st["last"]["tokens"] < 1500 and time.time() - t0 < 12,
+             "a client that disconnects mid-stream stops the generation (%d of 3000 tokens were made)" % st["last"]["tokens"])
+        # one at a time: more than 4 waiting -> 429
+        res = []
+
+        def one():
+            res.append(a.http("POST", "/v1/chat/completions", dict(messages=msgs, temperature=0, max_tokens=60))[0])
+        ths = [threading.Thread(target=one) for _ in range(8)]
+        for t in ths:
+            t.start()
+        for t in ths:
+            t.join(60)
+        c.ok(res.count(200) >= 4 and res.count(429) >= 1 and res.count(200) + res.count(429) == 8,
+             "eight at once: they are answered one at a time, the overflow gets 429", sorted(res))
+    finally:
+        w.close()
+
+
+# =========================================================================== M3
+def stream_and(mac, n_tokens, after, action, prompt="Tell me a long story."):
+    """Start a streamed greedy answer; after `after` chunks run action() in the background.
+    Returns (ids or None, error message or None, notes, recoveries, prompt ids)."""
+    fired = []
+
+    def on_chunk(obj, n):
+        if n == after and not fired:
+            fired.append(1)
+            threading.Thread(target=action, daemon=True).start()
+    body = dict(messages=[{"role": "user", "content": prompt}], temperature=0, max_tokens=n_tokens, swarm_return_ids=True)
+    code, chunks, raw = mac.sse(body, timeout=120, on_chunk=on_chunk)
+    notes = [l[2:].strip() for l in raw.splitlines() if l.startswith(": ")]
+    err = next((x["error"]["message"] for x in chunks if isinstance(x, dict) and "error" in x), None)
+    if code != 200:
+        err = raw
+    sw = next((x["swarm"] for x in chunks if isinstance(x, dict) and "swarm" in x), None)
+    text = "".join(x["choices"][0]["delta"].get("content", "") for x in chunks if isinstance(x, dict) and x.get("choices"))
+    return dict(ids=sw and sw.get("token_ids"), err=err, notes=notes, rec=sw and sw.get("recoveries"),
+                prompt=sw and sw.get("prompt_token_ids"), text=text)
+
+
+def three(w, redundancy=None):
+    a = w.found("mac-a", 7000)
+    if redundancy:
+        a.up_args = ["--redundancy", redundancy]
+    a.up()
+    b = w.join(a, "mac-b", 7000)
+    cc = w.join(a, "mac-c", 7000)
+    b.up()
+    cc.up()
+    return a, b, cc
+
+
+@test(fast=True)
+def goodbye_with_spare(c):
+    """Ctrl-C on a worker Mac in the middle of an answer; a warm spare holds its layers: the
+    answer continues without a re-plan and is exactly what a single process produces."""
+    w = World(env={"SWARM_TEST_HOP_MS": "4"})
+    try:
+        a, b, cc = three(w)
+        w.wait_status(a, lambda s: serving(3, 2)(s) and layers_of(s, "mac-c", "spare"), what="two slices and a spare")
+        r = stream_and(a, 260, 40, b.stop)
+        c.ok(r["err"] is None and r["ids"] == reference_generate(r["prompt"], 260, MODEL),
+             "the answer is complete and == reference although mac-b left mid-answer", r["err"] or r["notes"])
+        c.ok(r["rec"] == [], "no re-plan was needed: the spare took the slice over inside the chain", r["rec"])
+        st = w.wait_status(a, lambda s: serving(2, 2)(s), what="serving on mac-a + mac-c")
+        c.ok(layers_of(st, "mac-c") == [6, 12], "mac-c is now the primary for mac-b's layers", st["plan"])
+        c.ok(b.proc.wait(10) == 0, "mac-b's node exited cleanly")
+    finally:
+        w.close()
+
+
+@test(fast=True)
+def goodbye_without_spare_replans(c):
+    """Ctrl-C on a worker Mac mid-answer, no spare, but another Mac has room: the model is laid
+    out again (weights reloaded), the conversation replayed, the answer completed."""
+    w = World(env={"SWARM_TEST_HOP_MS": "4", "SWARM_TEST_LOAD_DELAY_MS": "300"})
+    try:
+        a, b, cc = three(w, "none")
+        st = w.wait_status(a, serving(3, 2), what="two slices")
+        c.ok(layers_of(st, "mac-c") is None and not st["nodes"][2]["held"], "with --redundancy none the third Mac holds nothing", st["plan"])
+        r = stream_and(a, 200, 40, b.stop)
+        c.ok(r["err"] is None and r["ids"] == reference_generate(r["prompt"], 200, MODEL),
+             "the answer is complete and == reference after a re-plan mid-answer", r["err"] or r["notes"])
+        c.ok(r["rec"] and len(r["rec"]) == 1 and any("Laying the model out again" in n for n in r["notes"])
+             and any(re.search(r"weights reloaded in \d+\.\d s", n) for n in r["notes"]),
+             "the stream says what happened and how long the reload took", r["notes"])
+        st = w.wait_status(a, serving(2, 2), what="serving on mac-a + mac-c")
+        c.ok(layers_of(st, "mac-c") == [6, 12], "mac-c now holds mac-b's layers", st["plan"])
+        # the Mac comes back: re-admitted, and at the next idle moment it becomes the warm spare
+        a.stop()
+        a.up_args = []
+        a.up()
+        b.up()
+        st = w.wait_status(a, lambda s: serving(3, 2)(s) and any(h["role"] == "spare" for n in s["nodes"] for h in n["held"]),
+                           what="spare assigned after everything is back", timeout=30)
+        c.ok(True, "after a coordinator restart the workers re-attach by themselves and the plan includes a spare", st["plan"])
+    finally:
+        w.close()
+
+
+@test(fast=True)
+def goodbye_no_room_fails_clearly_then_recovers(c):
+    """A Mac leaves mid-answer and what remains cannot hold the model: the answer fails with a
+    clear message, and the service comes back by itself when the Mac returns."""
+    w = World(env={"SWARM_TEST_HOP_MS": "4"})
+    try:
+        a = w.found("mac-a", 8000)
+        a.up()
+        b = w.join(a, "mac-b", 9000)
+        b.up()
+        w.wait_status(a, serving(2, 2), what="serving")
+        r = stream_and(a, 300, 30, b.stop)
+        c.ok(r["err"] is not None and "cannot hold the whole model" in r["err"] and "4.6 kB is missing" in r["err"]
+             and "recovers by itself" in r["err"], "the in-flight answer ends with a clear message", r["err"] or r["notes"])
+        c.ok(len(r["text"]) > 0, "what had been generated before was delivered")
+        b.up()
+        w.wait_status(a, serving(2, 2), what="serving again by itself")
+        r = a.chat("again", "--temperature", 0, "--max-tokens", 20)
+        c.ok(r.get("ids") == ref_greedy("again", 20), "after the Mac returned the swarm answers again, correctly", r.get("error"))
+    finally:
+        w.close()
+
+
+@test(fast=True)
+def kill_with_spare(c):
+    """A worker Mac dies without warning (kill -9) mid-answer; the spare takes over."""
+    w = World(env={"SWARM_TEST_HOP_MS": "4"})
+    try:
+        a, b, cc = three(w)
+        w.wait_status(a, lambda s: serving(3, 2)(s) and layers_of(s, "mac-c", "spare"), what="two slices and a spare")
+        t = {}
+        r = stream_and(a, 260, 40, lambda: (t.setdefault("k", time.time()), b.kill()))
+        c.ok(r["err"] is None and r["ids"] == reference_generate(r["prompt"], 260, MODEL),
+             "the answer is complete and == reference although mac-b was killed mid-answer", r["err"] or r["notes"])
+        c.ok(r["rec"] == [], "the spare took over inside the chain (no re-plan)", r["rec"])
+        st = w.wait_status(a, lambda s: serving(2, 2)(s) and layers_of(s, "mac-c") == [6, 12], what="mac-c primary")
+        c.ok(any("disconnected" in e[1] for e in st["events"]), "status lists the event", st["events"])
+    finally:
+        w.close()
+
+
+@test()
+def kill_without_spare_replans_and_node_returns(c):
+    """A worker Mac dies without warning mid-answer and there is no spare: after detection the
+    model is laid out on the Macs that remain; when the dead Mac returns it is used again."""
+    w = World(env={"SWARM_TEST_HOP_MS": "4"})
+    try:
+        a, b, cc = three(w, "spare")
+        st = w.wait_status(a, lambda s: serving(3, 2)(s) and layers_of(s, "mac-c", "spare"), what="two slices and a spare")
+        # take the spare away first, so the kill finds no replacement inside the chain
+        cc.kill()
+        w.wait_status(a, serving(2, 2), what="spare gone")
+        cc.up()
+        w.wait_status(a, lambda s: serving(3, 2)(s) and layers_of(s, "mac-c", "spare"), what="spare re-admitted and re-used", timeout=30)
+        c.ok(True, "a Mac that returns is re-admitted and becomes the spare again at an idle moment")
+        a.stop()
+        a.up_args = ["--redundancy", "none"]
+        a.up()
+        w.wait_status(a, lambda s: serving(3, 2)(s) and not any(h["role"] == "spare" for n in s["nodes"] for h in n["held"]),
+                      what="two slices, no spare", timeout=30)
+        r = stream_and(a, 200, 40, b.kill)
+        c.ok(r["err"] is None and r["ids"] == reference_generate(r["prompt"], 200, MODEL),
+             "the answer is complete and == reference after a sudden death and a re-plan", r["err"] or r["notes"])
+        c.ok(r["rec"] and len(r["rec"]) >= 1, "it took a re-plan (%s s)" % r["rec"], r["notes"])
+        b.up()
+        w.wait_status(a, serving(3, 2), what="mac-b back", timeout=30)
+        r = a.chat("after", "--temperature", 0, "--max-tokens", 20)
+        c.ok(r.get("ids") == ref_greedy("after", 20), "with the Mac back the swarm still answers correctly", r.get("error"))
+    finally:
+        w.close()
+
+
 # =========================================================================== runner
 def main():
     ap = argparse.ArgumentParser()

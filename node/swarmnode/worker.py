@@ -32,7 +32,7 @@ home.add_paths()
 import numpy as np                                         # noqa: E402
 from swarmchain import wire                                # noqa: E402
 from swarmchain.worker import Worker, _Conn                # noqa: E402
-from swarmchain import text as T                           # noqa: E402
+from swarmchain import text as swtext                      # noqa: E402
 
 
 class NodeWorker(Worker):
@@ -162,17 +162,30 @@ class NodeWorker(Worker):
 
     # ---- serving ---------------------------------------------------------------------------
     def serve(self):
-        threading.Thread(target=self._attach_loop, daemon=True).start()
-        if self.accepting:
-            return super().serve()
-        # The test firewall: nothing may be accepted.  Everything else as in Worker.serve().
+        """Worker.serve() with two differences: READY is printed before anything else can write
+        to stdout (the node agent reads stdout line by line, and the reverse-attach thread
+        reports there too), and with the test firewall on nothing is accepted."""
         import signal
+        import socket
         signal.signal(signal.SIGTERM, lambda *_: self.leaving.set())
         threading.Thread(target=self._beacons, daemon=True).start()
         threading.Thread(target=self._goodbye, daemon=True).start()
         print("READY %d" % self.port, flush=True)
-        while True:
+        threading.Thread(target=self._attach_loop, daemon=True).start()
+        while not self.accepting:
             time.sleep(3600)
+        while True:
+            try:
+                sock, _ = self.lsock.accept()
+            except InterruptedError:
+                continue
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            if self.sec is None:
+                c = _Conn(sock)
+                self.conns.add(c)
+                threading.Thread(target=self._handle_conn, args=(c,), daemon=True).start()
+            else:                           # the TLS handshake must not hold up the accept loop
+                threading.Thread(target=self._accept_secure, args=(sock,), daemon=True).start()
 
     def _close(self, c):
         super()._close(c)
@@ -229,7 +242,7 @@ class NodeWorker(Worker):
         if isinstance(want, str) and want.startswith("topk:"):
             k = int(want.split(":", 1)[1])
             row = np.asarray(self.engine.unembed(np.stack(s.outs[pos + T - 1:pos + T])))[-1]
-            ids, logits = T.top_k_of(row, k)
+            ids, logits = swtext.top_k_of(row, k)
             meta, payload = wire.pack(np.stack([ids.astype(np.float32), logits.astype(np.float32)]))
             r = self._reply(h, "out", len=len(s.iids), want=want, pos=pos, T=T, i0=s.iids[pos],
                             i1=s.iids[pos + T - 1], **meta)
@@ -260,6 +273,13 @@ def main(argv=None):
     ap.add_argument("--ctl-stdin", action="store_true")
     ap.add_argument("--start-unloaded", action="store_true")
     a = ap.parse_args(argv)
+    if sys.platform.startswith("linux"):             # die with the node agent even if it is killed -9
+        try:                                         # (everywhere: the agent's end of stdin closing ends us too)
+            import ctypes
+            import signal as _sig
+            ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, _sig.SIGKILL)
+        except Exception:
+            pass
     from swarmchain.engine import load_engine_class
     from .model import Layout
     sec = None
@@ -283,6 +303,11 @@ def main(argv=None):
     w.lsock.close()
     w.lsock, w.port = lsock, port
     import signal
+    try:                                             # debugging aid: `kill -USR2 <pid>` dumps stacks to the log
+        import faulthandler
+        faulthandler.register(signal.SIGUSR2, all_threads=True)
+    except Exception:
+        pass
     signal.signal(signal.SIGINT, signal.SIG_IGN)     # Ctrl-C in the terminal goes to the node agent, which
                                                      # stops this process properly (goodbye first)
     if a.ctl_stdin:

@@ -171,6 +171,7 @@ class Service:
         self.links = {}                 # (device, slot) -> Link
         self.lock = threading.RLock()
         self.banned = set()
+        self.names = {}
         self.data_waits = {}            # nonce -> [Event, sock]
         self.dial_next = {}
         self.events = collections.deque(maxlen=50)
@@ -223,6 +224,8 @@ class Service:
                 pass
 
     def note(self, text):
+        if self.stop.is_set():
+            return
         self.events.append((time.time(), text))
         self.say(text)
 
@@ -332,6 +335,7 @@ class Service:
             first = not link.info
             old = (link.info.get("node_budget"), link.info.get("has_model"))
             link.info = h
+            self._name(link.device)
             if first and link.slot == 0:
                 self.note("%s connected (%s)" % (self._name(link.device), self._via(link)))
                 if link.device != self.local_device:
@@ -394,9 +398,13 @@ class Service:
         with self.lock:
             l = self.links.get((device, 0))
         if l is not None and l.info.get("name"):
-            return l.info["name"]
-        p = self.home.peers().get(device) or {}
-        return p.get("name") or device
+            self.names[device] = l.info["name"]
+        if device not in self.names:
+            p = self.home.peers().get(device) or {}
+            if not p.get("name"):
+                return device
+            self.names[device] = p["name"]
+        return self.names[device]
 
     def _via(self, link):
         if link.device == self.local_device:
@@ -916,8 +924,13 @@ class Service:
         res = dict(finish=finish, prompt_tokens=len(ids), completion_tokens=len(gen), reused_tokens=reused or 0,
                    fed_tokens=len(ids) - (reused or 0), first_token_s=first, tok_s=tps, seed=o.get("seed"),
                    recoveries=recoveries, total_s=time.time() - t0)
-        if o.get("return_ids"):
+        if o.get("return_ids"):                             # asked for by the requester; never stored
             res.update(ids=list(gen), prompt_ids=list(ids))
+            try:                                            # positions each slice's worker has computed, ever
+                res["worker_steps"] = {str(v["slice"]): v.get("steps") for v in self.chain.worker_stats(2.0).values()
+                                       if v.get("role") == "primary"}
+            except Exception:
+                pass
         try:
             answer = self.tok.decode(gen)
         except Exception:

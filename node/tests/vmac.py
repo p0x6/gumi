@@ -122,7 +122,38 @@ class VMac:
             if self.proc is not None and self.proc.poll() is not None:
                 raise Failed("%s: `up` exited with %s before printing %r:\n%s" % (self.name, self.proc.returncode, text, o[-3000:]))
             time.sleep(0.05)
-        raise Failed("%s: %r did not appear within %s s:\n%s" % (self.name, text, timeout, self.output(since_mark)[-3000:]))
+        raise Failed("%s: %r did not appear within %s s:\n%s\n%s" % (self.name, text, timeout, self.output(since_mark)[-3000:],
+                                                                   self.stacks()))
+
+    def stacks(self):
+        """Debugging: every thread's stack of the node agent and its workers (kill -USR2)."""
+        if self.proc is None or self.proc.poll() is not None:
+            return ""
+        out = []
+        kids = subprocess.run(["pgrep", "-P", str(self.proc.pid)], capture_output=True, text=True).stdout.split()
+        marks = {}
+        for k in (0, 1):
+            f = os.path.join(self.home, "run", "worker-%d.log" % k)
+            marks[f] = os.path.getsize(f) if os.path.exists(f) else 0
+        for pid in [self.proc.pid] + [int(k) for k in kids]:
+            try:
+                os.kill(pid, signal.SIGUSR2)
+            except OSError:
+                pass
+        time.sleep(0.7)
+        try:
+            with open(os.path.join(self.home, "run", "stacks.log")) as f:
+                out.append("---- agent stacks (children: %s)\n%s" % (kids, f.read()[-6000:]))
+        except OSError:
+            pass
+        for f, m in marks.items():
+            try:
+                with open(f) as fh:
+                    fh.seek(m)
+                    out.append("---- %s\n%s" % (os.path.basename(f), fh.read()[-5000:]))
+            except OSError:
+                pass
+        return "\n".join(out)
 
     def pids(self):
         """The node agent and its children, as up.json records them."""
