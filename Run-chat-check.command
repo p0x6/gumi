@@ -13,7 +13,7 @@ step() { echo; echo "### $1"; shift; "$@" || echo "### STEP FAILED (exit $?): $*
   step "self-check"                              ./swarm test
   step "chat-selftest: text path, stand-in model" ./swarm chat-selftest
   step "chat-diagnose: real-model path, step by step" ./swarm chat-diagnose
-  step "chat: real text, kill a worker mid-answer" ./swarm chat "Why is the sky blue? Answer in two sentences." --kill-after 10
+  step "chat: real text, kill a worker mid-answer" ./swarm chat-demo "Why is the sky blue? Answer in two sentences." --kill-after 10
   step "secure demo: every process enrolled"     ./swarm demo-secure
   step "guard-selftest: owner guard readings"    ./swarm guard-selftest
   echo; echo "### finished $(date)"

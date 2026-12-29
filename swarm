@@ -4,7 +4,9 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 KIT="$ROOT/kit"; PROTO="$ROOT/prototype"; JOIN="$ROOT/join"
-PY="$ROOT/.venv/bin/python"
+# The Python environment made by ./setup.sh.  SWARM_PYTHON=/path/to/python uses that interpreter
+# instead and never runs setup (for machines where the packages are already installed).
+PY="${SWARM_PYTHON:-$ROOT/.venv/bin/python}"
 # shellcheck disable=SC1091
 [[ -f "$ROOT/models.env" ]] && source "$ROOT/models.env"
 
@@ -26,7 +28,13 @@ done
 # SWARM_OFFLINE=1 ./swarm ...  uses only models already downloaded.
 if [[ "${SWARM_OFFLINE:-0}" == "1" ]]; then export HF_HUB_OFFLINE=1; fi
 
-ensure_env() { [[ -x "$PY" ]] || "$ROOT/setup.sh"; }
+ensure_env() { [[ -n "${SWARM_PYTHON:-}" ]] || [[ -x "$PY" ]] || "$ROOT/setup.sh"; }
+# The beta commands (node/swarmnode): one import path for the chain, the secure join and the guard.
+beta() {
+  ensure_env
+  PYTHONPATH="$ROOT/node:$PROTO:$JOIN:$ROOT${PYTHONPATH:+:$PYTHONPATH}" PYTHONDONTWRITEBYTECODE=1 \
+    SWARM_DEFAULT_MODEL="${SWARM_DEFAULT_MODEL:-$TARGET_REPO}" exec "$PY" -m swarmnode "$@"
+}
 # The hop and signal tools need nothing installed: use the environment if it
 # exists, otherwise whatever python3 the machine has.
 light_py() { if [[ -x "$PY" ]]; then echo "$PY"; else command -v python3; fi; }
@@ -42,6 +50,14 @@ cmd="${1:-help}"
 
 case "$cmd" in
   setup)        exec "$ROOT/setup.sh" "$@" ;;
+
+  # ------------------------------------------------------- the beta (see BETA.md)
+  init|invite|join|admit|up|chat|status|devices|revoke|role|awdl-helper)
+    beta "$cmd" "$@" ;;
+  beta-test)
+    # End-to-end tests of the beta with virtual Macs on this machine (stand-in model; about 2.5 min).
+    ensure_env
+    exec "$PY" "$ROOT/node/tests/run_tests.py" "$@" ;;
 
   # ---------------------------------------------------------------- no install
   info)
@@ -132,8 +148,8 @@ EOF
     cd "$PROTO" && exec "$PY" -m swarmchain "$@" ;;
 
   # ------------------------------------------------------ real text (prototype)
-  chat)
-    # ./swarm chat "prompt" [--target] [--kill-after 10] ...   (tiny model unless --target)
+  chat-demo)
+    # ./swarm chat-demo "prompt" [--target] [--kill-after 10] ...   (tiny model unless --target)
     need_mlx
     cd "$PROTO" && SMOKE_MODEL="${SMOKE_MODEL:-}" TARGET_MODEL="${TARGET_MODEL:-}" PYTHON="$PY" \
       exec "$PY" chat.py "$@" ;;
@@ -186,6 +202,8 @@ EOF
     (cd "$PROTO" && "$PY" tests/test_ha.py | tail -1) || failed=1
     echo "== prototype low-redundancy mode (one shared spare + checkpoint holders)"
     (cd "$PROTO" && "$PY" tests/test_lowred.py | tail -1) || failed=1
+    echo "== beta, end to end with virtual Macs (fast subset; all of it: ./swarm beta-test)"
+    "$PY" "$ROOT/node/tests/run_tests.py" --fast | tail -1 || failed=1
     [[ $failed -eq 0 ]] && echo "ALL PASSED" || { echo "SOMETHING FAILED"; exit 1; } ;;
   proto-test)
     ensure_env
@@ -222,6 +240,20 @@ EOF
     cat <<'EOF'
 Usage: ./swarm <command>        (first use of most commands runs ./setup.sh automatically)
 
+THE BETA: pool two or more Macs to run one large model (quick start: BETA.md)
+  init                     first Mac: create the private network, print an invite for the other Macs
+  join <invite>            other Macs: join (if the first Mac cannot be reached it tells you what to do)
+  up                       every Mac: start this Mac's node; leave it running; Ctrl-C stops it cleanly
+  chat                     talk to the model (interactive); chat "question" for one answer
+  status                   every Mac of the swarm: layers, memory, round trip, AWDL, guard, warnings
+  invite                   first Mac: a fresh invite for one more Mac
+  admit <address>          first Mac: connect to a Mac that is waiting in `join` (first Mac behind a firewall)
+  devices / revoke <mac> / role <mac> worker,client        members, removing one, who may chat
+  awdl-helper install|uninstall|status                     stop AirDrop's radio from halving the speed
+  get-model                download the model named in models.env into models/ (about 23 GB)
+  beta-test                the beta's own end-to-end tests with virtual Macs (no model needed)
+  The coordinator Mac also serves an OpenAI-compatible endpoint on http://127.0.0.1:8080/v1
+
 See it work, on one machine with a stand-in model:
   demo                     7 processes run a chain; one is killed mid-answer; output stays correct
   demo-secure              the same demo with every process enrolled in a private network (mutual TLS)
@@ -251,9 +283,10 @@ Building blocks:
   chain <args>             the prototype's own command line (worker, run); see prototype/README.md
   net <args>               the secure join command line (create, join, serve, ...); see join/README.md
   proto-test / net-test / signals-test     full test suites
-  chat "prompt"            real text through 3 worker processes, compared with plain mlx-lm (add --target, --kill-after 10)
-  serve-slice N            on a second Mac: hold slice N for a chat started on the first Mac (add --slices, --target)
-                           then on the first Mac: ./swarm chat "prompt" --slices 2 --remote 1=<address>:7001
+  chat-demo "prompt"       real text through 3 worker processes, compared with plain mlx-lm (add --target, --kill-after 10)
+                           (this was `./swarm chat` before the beta took that name)
+  serve-slice N            on a second Mac: hold slice N for a chat-demo started on the first Mac (add --slices, --target)
+                           then on the first Mac: ./swarm chat-demo "prompt" --slices 2 --remote 1=<address>:7001
   chat-diagnose            step-by-step first-run check of the real-model path; writes one file to send back (add --target)
   chat-selftest            the text path with a stand-in model; needs no MLX
   guard-test               owner-guard checks and warning lead times on made-up traces; runs anywhere
