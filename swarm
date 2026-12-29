@@ -1,0 +1,276 @@
+#!/bin/bash
+# One command for everything. Run ./swarm with no arguments for help.
+# Anything that needs the Python environment sets it up on first use.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+KIT="$ROOT/kit"; PROTO="$ROOT/prototype"; JOIN="$ROOT/join"
+PY="$ROOT/.venv/bin/python"
+# shellcheck disable=SC1091
+[[ -f "$ROOT/models.env" ]] && source "$ROOT/models.env"
+
+# Models live inside this folder (models/), so copying the folder to another
+# Mac carries them along. A name in models.env that matches a folder here
+# (for example models/Qwen3.6-35B-A3B-OptiQ-4bit) is used as that local copy;
+# anything else is fetched from Hugging Face into models/hf on first use.
+export HF_HOME="${HF_HOME:-$ROOT/models/hf}"
+TARGET_REPO="${TARGET_MODEL:-}"          # the name as written in models.env, before it is resolved
+for var in SMOKE_MODEL TARGET_MODEL DRAFT_MODEL; do
+  val="${!var:-}"
+  if [[ -n "$val" && -d "$ROOT/$val" ]]; then
+    printf -v "$var" '%s' "$ROOT/$val"
+  elif [[ -n "$val" && -f "$ROOT/models/${val##*/}/.download-complete" ]]; then
+    printf -v "$var" '%s' "$ROOT/models/${val##*/}"      # fetched earlier by ./swarm get-model
+  fi
+done
+
+# SWARM_OFFLINE=1 ./swarm ...  uses only models already downloaded.
+if [[ "${SWARM_OFFLINE:-0}" == "1" ]]; then export HF_HUB_OFFLINE=1; fi
+
+ensure_env() { [[ -x "$PY" ]] || "$ROOT/setup.sh"; }
+# The hop and signal tools need nothing installed: use the environment if it
+# exists, otherwise whatever python3 the machine has.
+light_py() { if [[ -x "$PY" ]]; then echo "$PY"; else command -v python3; fi; }
+need_mlx() {
+  ensure_env
+  "$PY" -c 'import mlx_lm' 2>/dev/null || {
+    echo "This test needs an Apple Silicon Mac (mlx-lm is not installed here)."; exit 1; }
+}
+need_model() { [[ -n "${1:-}" ]] || { echo "Set $2 in models.env, or pass --model."; exit 1; }; }
+
+cmd="${1:-help}"
+[[ $# -gt 0 ]] && shift
+
+case "$cmd" in
+  setup)        exec "$ROOT/setup.sh" "$@" ;;
+
+  # ---------------------------------------------------------------- no install
+  info)
+    system_profiler SPHardwareDataType 2>/dev/null | grep -E "Model Name|Chip|Memory" || true
+    sw_vers 2>/dev/null || uname -a
+    echo "Addresses on this machine:"
+    "$(light_py)" - "$KIT" <<'EOF'
+import sys
+sys.path.insert(0, sys.argv[1])
+import hop_test
+for dev, name, ip in hop_test.local_addresses():
+    print(f"  {ip:<16} {name} ({dev})")
+print("  AWDL interface (awdl0: AirDrop, AirPlay, Handoff, Universal Control) up:", hop_test.awdl_active())
+EOF
+    ;;
+  hop-listen)      exec "$(light_py)" "$KIT/hop_test.py" listen "$@" ;;
+  hop)             exec "$(light_py)" "$KIT/hop_test.py" run "$@" ;;
+  signals-history) exec "$(light_py)" "$KIT/signals_history.py" "$@" ;;
+  signals-report)  exec "$(light_py)" "$KIT/signals_analyze.py" "$@" ;;
+  signals-log)
+    rc=0
+    "$(light_py)" "$KIT/signals_live.py" "$@" || rc=$?
+    # 129, 130 and 143 are ordinary stops. Any other death by signal means a
+    # system library call crashed: carry on with command-line tools only.
+    if [[ $rc -gt 128 && $rc -ne 129 && $rc -ne 130 && $rc -ne 143 ]]; then
+      echo "The logger crashed (exit $rc). Restarting with command-line tools only."
+      exec "$(light_py)" "$KIT/signals_live.py" --no-native "$@"
+    fi
+    exit $rc ;;
+
+  # ------------------------------------------------- real model (Apple Silicon)
+  get-model)
+    # Download a model into models/<name> inside this folder. With no argument
+    # it fetches the target model named in models.env.
+    need_mlx
+    repo="${1:-${TARGET_REPO:-}}"; need_model "$repo" TARGET_MODEL
+    if [[ -d "$repo" ]]; then echo "Already here: $repo"; exit 0; fi
+    dest="$ROOT/models/${repo##*/}"
+    if [[ -f "$dest/.download-complete" ]]; then echo "Already here: $dest"; exit 0; fi
+    echo "Downloading $repo into $dest (resumes if interrupted)"
+    # The marker is written only after every file has arrived, so a partial
+    # download is never mistaken for a finished one.
+    "$PY" -c 'import sys; from huggingface_hub import snapshot_download; print("Saved to", snapshot_download(sys.argv[1], local_dir=sys.argv[2]))' "$repo" "$dest" \
+      && touch "$dest/.download-complete" ;;
+  smoke)
+    need_mlx; need_model "${SMOKE_MODEL:-}" SMOKE_MODEL
+    exec "$PY" "$KIT/replay_cost.py" --model "$SMOKE_MODEL" --contexts 200 --steps 10 "$@" ;;
+  replay)
+    need_mlx; need_model "${TARGET_MODEL:-}" TARGET_MODEL
+    exec "$PY" "$KIT/replay_cost.py" --model "$TARGET_MODEL" "$@" ;;
+  hash)
+    need_mlx; need_model "${TARGET_MODEL:-}" TARGET_MODEL
+    exec "$PY" "$KIT/determinism_hash.py" --model "$TARGET_MODEL" "$@" ;;
+  hash-compare)
+    ensure_env
+    exec "$PY" "$KIT/determinism_hash.py" --compare "$@" ;;
+  slice-test)
+    need_mlx; need_model "${TARGET_MODEL:-}" TARGET_MODEL
+    if [[ -d "$TARGET_MODEL" ]]; then
+      MODEL_DIR="$TARGET_MODEL"
+    else
+      MODEL_DIR="$("$PY" -c 'import sys; from huggingface_hub import snapshot_download; print(snapshot_download(sys.argv[1]))' "$TARGET_MODEL")"
+    fi
+    exec "$PY" "$KIT/slice_selftest.py" --model "$MODEL_DIR" "$@" ;;
+  slice-bench)
+    need_mlx; need_model "${TARGET_MODEL:-}" TARGET_MODEL
+    if [[ -d "$TARGET_MODEL" ]]; then
+      MODEL_DIR="$TARGET_MODEL"
+    else
+      MODEL_DIR="$("$PY" -c 'import sys; from huggingface_hub import snapshot_download; print(snapshot_download(sys.argv[1]))' "$TARGET_MODEL")"
+    fi
+    exec "$PY" "$KIT/slice_bench.py" --model "$MODEL_DIR" "$@" ;;
+  draft)
+    need_mlx; need_model "${TARGET_MODEL:-}" TARGET_MODEL; need_model "${DRAFT_MODEL:-}" DRAFT_MODEL
+    exec "$PY" "$KIT/draft_accuracy.py" --target "$TARGET_MODEL" --draft "$DRAFT_MODEL" "$@" ;;
+
+  # ------------------------------------------------------------------ prototype
+  demo)
+    ensure_env
+    cd "$PROTO" && PYTHON="$PY" exec sh examples/cli_demo.sh "$@" ;;
+  demo-secure)
+    # The same demo over mutual TLS with the direct worker-to-worker data path.
+    # Makes a throw-away private network first (needs the openssl command).
+    ensure_env
+    cd "$PROTO" && PYTHON="$PY" exec sh examples/cli_demo_secure.sh "$@" ;;
+  chain)
+    ensure_env
+    cd "$PROTO" && exec "$PY" -m swarmchain "$@" ;;
+
+  # ------------------------------------------------------ real text (prototype)
+  chat)
+    # ./swarm chat "prompt" [--target] [--kill-after 10] ...   (tiny model unless --target)
+    need_mlx
+    cd "$PROTO" && SMOKE_MODEL="${SMOKE_MODEL:-}" TARGET_MODEL="${TARGET_MODEL:-}" PYTHON="$PY" \
+      exec "$PY" chat.py "$@" ;;
+  serve-slice)
+    # Second Mac: ./swarm serve-slice 1 [--slices 2] [--target] [--port 7001] [--standby]
+    need_mlx
+    idx="${1:-}"; [[ "$idx" =~ ^[0-9]+$ ]] || { echo "Usage: ./swarm serve-slice <slice index> [--slices N] [--target] [--port 7001] [--standby]"; exit 1; }
+    shift
+    cd "$PROTO" && SMOKE_MODEL="${SMOKE_MODEL:-}" TARGET_MODEL="${TARGET_MODEL:-}" PYTHON="$PY" \
+      exec "$PY" chat.py --serve-slice "$idx" "$@" ;;
+  chat-diagnose)
+    need_mlx
+    cd "$PROTO" && SMOKE_MODEL="${SMOKE_MODEL:-}" TARGET_MODEL="${TARGET_MODEL:-}" PYTHON="$PY" \
+      exec "$PY" chat.py --diagnose "$@" ;;
+  chat-selftest)
+    ensure_env
+    cd "$PROTO" && SMOKE_MODEL="${SMOKE_MODEL:-}" PYTHON="$PY" exec "$PY" chat.py --selftest "$@" ;;
+  # ----------------------------------------------------------------- owner guard
+  guard-test)     exec "$(light_py)" "$ROOT/guard/tests/run_tests.py" "$@" ;;
+  guard-selftest) exec "$(light_py)" "$ROOT/guard/cli.py" selftest "$@" ;;
+  guard-watch)
+    rc=0
+    "$(light_py)" "$ROOT/guard/cli.py" watch "$@" || rc=$?
+    # 129, 130 and 143 are ordinary stops; any other death by signal means a library call crashed.
+    if [[ $rc -gt 128 && $rc -ne 129 && $rc -ne 130 && $rc -ne 143 ]]; then
+      echo "The guard crashed (exit $rc). Restarting with command-line tools only."
+      exec "$(light_py)" "$ROOT/guard/cli.py" watch --no-native "$@"
+    fi
+    exit $rc ;;
+  # ---------------------------------------------------------------- secure join
+  net)
+    ensure_env
+    cd "$JOIN" && exec "$PY" -m swarmnet "$@" ;;
+  net-demo)
+    ensure_env
+    cd "$JOIN" && exec "$PY" -m swarmnet demo "$@" ;;
+
+  # ---------------------------------------------------------------------- tests
+  test)
+    ensure_env
+    failed=0
+    echo "== signal tools";     "$PY" "$KIT/test_signals.py" | tail -1 || failed=1
+    echo "== secure join";      (cd "$JOIN" && "$PY" tests/run_tests.py | tail -1) || failed=1
+    echo "== prototype (quick: one seed per combination)"
+    (cd "$PROTO" && "$PY" tests/test_invariant.py --seeds 1 | tail -1) || failed=1
+    echo "== prototype over mutual TLS (enrolment, revocation, identity)"
+    (cd "$PROTO" && "$PY" tests/test_secure.py | tail -1) || failed=1
+    echo "== owner guard";      "$PY" "$ROOT/guard/tests/run_tests.py" | tail -1 || failed=1
+    echo "== prototype coordinator fail-over"
+    (cd "$PROTO" && "$PY" tests/test_ha.py | tail -1) || failed=1
+    echo "== prototype low-redundancy mode (one shared spare + checkpoint holders)"
+    (cd "$PROTO" && "$PY" tests/test_lowred.py | tail -1) || failed=1
+    [[ $failed -eq 0 ]] && echo "ALL PASSED" || { echo "SOMETHING FAILED"; exit 1; } ;;
+  proto-test)
+    ensure_env
+    cd "$PROTO" && exec "$PY" tests/test_invariant.py "$@" ;;
+  secure-test)
+    ensure_env
+    cd "$PROTO" && exec "$PY" tests/test_secure.py "$@" ;;
+  ha-test)
+    ensure_env
+    cd "$PROTO" && exec "$PY" tests/test_ha.py "$@" ;;
+  guard-chain-test)
+    # The owner guard driving a real chain with made-up traces (about 1.5 min; not part of `test`).
+    ensure_env
+    cd "$PROTO" && exec "$PY" tests/test_guard.py "$@" ;;
+  lowred-test)
+    ensure_env
+    cd "$PROTO" && exec "$PY" tests/test_lowred.py "$@" ;;
+  lowred-measure)
+    # ./swarm lowred-measure pause --ctx 1000 --link wired | freeze | overhead
+    ensure_env
+    cd "$PROTO" && exec "$PY" measure_lowred.py "$@" ;;
+  guarded-worker)
+    # ./swarm guarded-worker [--awdl leave_on] -- --port 7001 --layers 0:6 ...   (a Mac; UNTESTED there)
+    # ./swarm guarded-worker --trace docked --trace-start 391 -- --port 7001 --layers 0:6   (any OS)
+    ensure_env
+    cd "$PROTO" && exec "$PY" -m swarmchain supervised "$@" ;;
+  net-test)
+    ensure_env
+    cd "$JOIN" && exec "$PY" tests/run_tests.py "$@" ;;
+  signals-test)
+    exec "$(light_py)" "$KIT/test_signals.py" ;;
+
+  *)
+    cat <<'EOF'
+Usage: ./swarm <command>        (first use of most commands runs ./setup.sh automatically)
+
+See it work, on one machine with a stand-in model:
+  demo                     7 processes run a chain; one is killed mid-answer; output stays correct
+  demo-secure              the same demo with every process enrolled in a private network (mutual TLS)
+                           and workers passing data straight to each other; an outsider is refused
+  net-demo                 3 processes form a private encrypted network; 4 intrusions are rejected
+  test                     quick self-check of everything that can run here
+
+Measure this Mac (nothing to install):
+  info                     chip, memory and network addresses
+  signals-history          how often this Mac left and how long it stayed up, from macOS's power log
+  signals-log              record power, lid, lock, idle and network signals until stopped
+  signals-report           which warning signs came before departures (add --demo for made-up data)
+  hop-listen               Mac A: wait for the hop test
+  hop --to <address>       Mac B: measure message delay to Mac A (add --seconds 3600 --label wifi)
+
+Real model (Apple Silicon; models are stored in this folder under models/):
+  get-model                download the model named in models.env into models/ in this folder
+  smoke                    quick check with a tiny model
+  slice-test               run the real model as 2 and 3 layer slices and check the output matches
+  slice-bench              time the model unsliced and sliced several ways, to find where slicing costs time
+  replay                   weight load time, replay cost and state size per token
+  hash                     fingerprint this Mac's output; run on both Macs
+  hash-compare A B         compare two fingerprint files
+  draft --code <folder>    how often a draft model agrees with the target on your code
+
+Building blocks:
+  chain <args>             the prototype's own command line (worker, run); see prototype/README.md
+  net <args>               the secure join command line (create, join, serve, ...); see join/README.md
+  proto-test / net-test / signals-test     full test suites
+  chat "prompt"            real text through 3 worker processes, compared with plain mlx-lm (add --target, --kill-after 10)
+  serve-slice N            on a second Mac: hold slice N for a chat started on the first Mac (add --slices, --target)
+                           then on the first Mac: ./swarm chat "prompt" --slices 2 --remote 1=<address>:7001
+  chat-diagnose            step-by-step first-run check of the real-model path; writes one file to send back (add --target)
+  chat-selftest            the text path with a stand-in model; needs no MLX
+  guard-test               owner-guard checks and warning lead times on made-up traces; runs anywhere
+  guard-selftest           on a Mac: try every guard reading, run 20 s, save a file (add --sleep-test)
+  guard-watch              on a Mac: live eligibility, memory budget, back-off stage and leaving-soon warnings
+  secure-test              prototype over the secure network: outsiders, revoked and impostor devices
+  ha-test                  backup coordinator takes over mid-answer; old coordinator is fenced
+  guard-chain-test         the owner guard driving a real chain: planned hand-off on a 5 s warning, memory squeeze,
+                           brief wakes, pause file (made-up traces; about 1.5 min)
+  lowred-test              one shared spare + checkpoint holders: kills, freezes, holder loss, false suspicion
+  lowred-measure pause|freeze|overhead     recovery pause and holder cost in that mode (see prototype/RESULTS.md)
+  guarded-worker -- <worker args>          a worker under the owner guard (turns AWDL off while serving over
+                           Wi-Fi if the helper is installed: guard/README.md; --awdl leave_on keeps it on)
+  setup                    create or update the Python environment
+
+Models are set in models.env. SWARM_OFFLINE=1 ./swarm ... never touches the internet.
+Measurement results are saved in ~/swarm-results.
+EOF
+    ;;
+esac
