@@ -243,7 +243,7 @@ class NodeWorker(Worker):
             self._connect((str(h["host"]), int(h["port"])), h.get("device"), timeout=1.0).close()
             res = "yes"
         except Exception as e:
-            res = "refused" if isinstance(e, ConnectionRefusedError) else "no"
+            res = "refused" if netio.was_refused(e) else "no"
         c.send({"t": "reach_ack", "tag": h.get("tag"), "result": res})
 
     def _watch_monitor(self):

@@ -74,6 +74,11 @@ def recv_first(sock, timeout=5.0):
     return h, payload
 
 
+def was_refused(e):
+    """Did this failed connect meet a closed port?  (swarmnet wraps the socket's own error.)"""
+    return isinstance(e, ConnectionRefusedError) or isinstance(e.__cause__, ConnectionRefusedError)
+
+
 def close(sock):
     try:
         sock.shutdown(socket.SHUT_RDWR)

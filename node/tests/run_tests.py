@@ -2148,14 +2148,14 @@ def blip_short_resumes(c):
     f = Faulty(2)
     try:
         st = f.wait(2, 2)
-        ref = undisturbed(f)
+        ref = undisturbed(f, 140)
         b = f.macs[0]
         before = loads(st)
-        r = f.run(lambda: b.blip(0.3))
+        r = f.run(lambda: b.blip(0.3), n=140)
         c.ok(r["ids"] == ref and r["rec"] == [] and r["replans"] == 0, "0.3 s: the same tokens as undisturbed", r["err"] or r["notes"])
         c.ok(not r["notes"] and all(s.get("mac-b") in ("healthy", "suspect") for s in r["states"]), "0.3 s: nobody is told anything", (r["notes"], r["states"]))
         n0 = len(f.blips(0))
-        r = f.run(lambda: b.blip(2.0))
+        r = f.run(lambda: b.blip(2.0), n=140)
         c.ok(r["ids"] == ref and r["rec"] == [] and r["replans"] == 0, "2 s: the same tokens as undisturbed, no re-plan", r["err"] or r["notes"])
         c.ok(r["notes"] == ["reconnecting to mac-b ..."], "2 s: one short notice", r["notes"])
         c.ok("suspect" in [s.get("mac-b") for s in r["states"]], "2 s: status showed it as suspect", r["states"])
@@ -2276,6 +2276,8 @@ def crash_restart_and_hang(c):
         r = f.run(lambda: (t.setdefault("k", time.time()), b.kill()))
         c.ok(r["err"] is not None and "cannot hold the whole model" in r["err"] and time.time() - t["k"] < 9,
              "the whole node killed: refused, so gone at once; a clear error once it does not come back", (r["err"], r["notes"]))
+        ev = [(e[0] - t["k"], e[1]) for e in f.a.status()["events"] if "gone (refused)" in e[1]]
+        c.ok(ev and ev[-1][0] < 1.0, "gone within a second of the kill, because its port refuses", (ev, f.a.status()["events"]))
     finally:
         f.w.close()
 

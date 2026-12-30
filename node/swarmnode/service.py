@@ -559,8 +559,9 @@ class Service:
         """Dial an address at which this worker accepted us before: refused there now = no process."""
         try:
             return self.net.connect(addr, expect=key[0] if self.net.sec else None, timeout=self.health.cfg.dial_timeout_s)[0]
-        except ConnectionRefusedError:
-            self.health.refused(key)
+        except Exception as e:
+            if netio.was_refused(e):
+                self.health.refused(key)
             raise
 
     def _accepted(self, device, slot, addr):
