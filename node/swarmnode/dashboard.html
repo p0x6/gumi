@@ -267,7 +267,7 @@ function render(s) {
   (s.nodes || []).forEach(function (n) {
     var d = document.createElement("div"); d.className = "mac";
     var top = document.createElement("div");
-    var dot = document.createElement("span"); dot.className = "dot " + (n.online ? "ok" : "");
+    var dot = document.createElement("span"); dot.className = "dot " + (n.online && (!n.health || n.health.state === "healthy") ? "ok" : "");
     var nm = document.createElement("span"); nm.className = "name"; nm.textContent = n.name;
     var role = document.createElement("span"); role.className = "mute small"; role.textContent = "  " + (n.role || "");
     top.appendChild(dot); top.appendChild(nm); top.appendChild(role);
@@ -278,6 +278,10 @@ function render(s) {
     if (n.offered_bytes !== null && n.offered_bytes !== undefined) { f.push(gb(n.used_bytes || 0) + " of " + gb(n.offered_bytes)); }
     if (n.link && n.link.text && n.online) { f.push(n.link.text); }
     else if (n.rtt_ms !== null && n.rtt_ms !== undefined && n.online) { f.push(n.rtt_ms.toFixed(1) + " ms"); }
+    if (n.health && (n.online || n.health.state !== "gone")) {
+      f.push(n.health.state + (n.health.state === "healthy" ? "" : ", heard " + n.health.last_heard_s.toFixed(1) + " s ago")
+        + (n.health.jitter_ms !== null ? ", jitter " + n.health.jitter_ms.toFixed(0) + " ms" : ""));
+    }
     if (n.awdl && n.awdl !== "unknown") { f.push("AWDL " + n.awdl); }
     if (n.guard_stage !== null && n.guard_stage !== undefined) { f.push("guard: " + STAGES[Math.min(4, n.guard_stage)]); }
     if (!n.online && n.last_seen_s) { f.push("last seen " + Math.round(n.last_seen_s / 60) + " min ago"); }

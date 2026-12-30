@@ -239,7 +239,7 @@ class Control:
                            rtt_ms=n.get("rtt_ms"), awdl={"up": "up", "down": "down"}.get(n.get("awdl"), "unknown"),
                            link=_link_row(n.get("path")), model_files=n.get("model_files"), needs=_needs_row(n.get("needs")),
                            warm=n.get("warm"), last_load=n.get("last_load"), memory=n.get("memory") or [],
-                           guard_stage=n.get("stage"), chip=n.get("chip"),
+                           guard_stage=n.get("stage"), chip=n.get("chip"), health=n.get("health"),
                            last_seen_s=(0 if n["connected"] else
                                         (int(time.time() - n["last_seen"]) if n.get("last_seen") else None)))
                 nodes.append(row)
@@ -321,6 +321,7 @@ class Control:
         return dict(version=VERSION, state=state, state_detail=detail, me=me, network=network, nodes=nodes, plan=plan,
                     last_answer=last, api=api, warnings=warnings, busy=busy, model_download=dl,
                     conversations=_conv_row((cs or {}).get("conversations")),
+                    replans=(cs or {}).get("replans"), health_limits=(cs or {}).get("health"),
                     proposal=(cs or {}).get("proposal"), shards=(cs or {}).get("shards"),
                     hints=[dict(code=h.get("kind"), text=h.get("text")) for h in (cs or {}).get("hints") or []],
                     join_pending=self.join_pending, settings=dict(self.settings))

@@ -147,6 +147,8 @@ Top level:
 | `plan.link_ms_per_token` | the measured network round trips a token costs with the plan in force, summed over the Macs of the chain (ms), or `null` |
 | `proposal` | `null`, or `{"text": "<plan>"}` while the swarm is not serving only because weight files are missing on some Mac: the plan that would work once they are fetched (see `nodes[].needs`) |
 | `shards` | `null` (stand-in model, or layout unknown), or `{"weight_files", "whole_model_bytes", "not_loaded": {"<tensor name prefix>": bytes}, "slices": [{"node", "layers", "files", "file_bytes", "needed_bytes", "overhead_bytes"}]}`: per slice of the plan in force, how many weight files it needs, their bytes, the bytes of the layers themselves, and the difference |
+| `replans` | how many times the model has been laid out again since the coordinator started |
+| `health_limits` | the limits of the failure detection in force (`HEALTH.md`, "Settings"), or `null` with `--old-timeouts` |
 | `hints` | `[{"code": "cable", "text": "..."}]`: things that would make it faster and are known for sure (today: a Mac of the chain is reached over Wi-Fi although both Macs have Thunderbolt ports) |
 
 Per entry of `nodes`:
@@ -156,6 +158,7 @@ Per entry of `nodes`:
 | `link` | `{"kind", "text", "rtt_ms", "worst_ms", "measured", "via", "candidates": [{"kind", "rtt_ms", "worst_ms", "ok", "in_use"}]}`. `kind`: `loopback` (the coordinator's own Mac), `thunderbolt`, `link-local`, `ethernet`, `wifi`, `other`. `text` is ready to show: `"Thunderbolt 0.4 ms"`, `"Wi-Fi 9.3 ms"`, `"this Mac"`. `rtt_ms` / `worst_ms`: median and worst round trip of the last measurement of the path in use. `measured: false`: no path has been measured yet and `rtt_ms` is the standing connection's ping. `candidates`: every path that was tried. (`rtt_ms` at the top of the node entry is still the standing connection's ping, as before.) |
 | `model_files` | `{"complete", "layers": [[a, b], ...], "files", "of_files", "bytes", "embed", "head"}`: which layers this Mac has the weight files for. `complete: true`: the whole model (the other counts are then `null`). |
 | `needs` | `null`, or `{"layers", "files", "bytes", "missing_files", "missing_bytes", "overhead_bytes"}` while `proposal` is set: what this Mac would hold and what it would have to download for it |
+| `health` | `null` (never connected since the coordinator started, or `--old-timeouts`), or `{"state", "why", "last_heard_s", "since_s", "jitter_ms", "suspect_after_s", "probably_gone_after_s", "gone_after_s"}`. `state`: `"healthy"`, `"suspect"`, `"probably gone"` or `"gone"` (the worst of the Mac's worker processes and of the conversations' own connections to it). `why`: `null` or a code: `silent`, `closed` (its end closed the connection), `refused` (nothing listens there any more), `stuck` (connected, engine does not answer), `announced` (said it was leaving, then went quiet), `goodbye`. `last_heard_s`: seconds since any valid message. `jitter_ms`: spread of the last 64 heartbeats (`null` until there are 8). The three `..._after_s`: how much silence leads to each state for this link right now. See `HEALTH.md`. |
 | `warm` | `null`, or `{"layers", "bytes", "total", "files", "done", "running", "seconds", "waited_s"}`: the background read of the slice's weight files into the OS file cache (`waited_s`: time it stood still because the owner guard said no) |
 | `last_load` | `null`, or `{"seconds", "layers", "warmed_bytes", "file_bytes"}` |
 | `memory` | one entry per worker process of the Mac: `{"slot", "now", "loaded", "before_load", "last_unload"}` where the first three are `{"rss", "mlx_active", "mlx_cache"}` (bytes; the MLX numbers are `null` without MLX, and `now` is `null` while an MLX engine is loaded, because MLX is only asked on its own thread at load and unload) and `last_unload` is `{"before", "after", "weights", "freed_rss", "hook", "at"}` (`hook`: the engine's cleanup method that was called, or `null`) |
@@ -286,7 +289,9 @@ JSON object per `data:` line:
            "reused_tokens": 0, "first_token_s": 0.35, "tok_s": 28.9, "recoveries": [], "timing": [...]}}
 
 or, instead of `done`, `data: {"error": {"code": "swarm_unavailable", "text": "..."}}`. `note`
-events are extra to the contract (plain words about a recovery in progress). Errors known
+events are extra to the contract (plain words about a recovery in progress). A note starting with
+`reconnecting to` means the answer is waiting for a Mac that went quiet; it comes once per
+interruption and the deltas simply go on afterwards (show it small, or not at all). Errors known
 before the first byte come as an ordinary JSON error (`429 busy`, `503 not_running`, `400`).
 
 Send the whole conversation each time, with the previous answers unchanged: only the new part

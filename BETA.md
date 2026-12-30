@@ -238,8 +238,12 @@ To run without it: `./swarm up --no-guard --budget-gb 16`.
   it tells you how long that took), replays the conversation and continues the answer. If the
   remaining Macs do not have room, the answer in progress stops with a message that says how
   much memory is missing.
-- **A worker Mac disappears** (sleep, crash, cable pulled): the same, after a few seconds of
-  silence.
+- **A worker Mac goes quiet** (Wi-Fi drops out, the lid is closed): the answer waits, `chat` says
+  "reconnecting to mac-b ..." once, and goes on where it was if the Mac is back within about 15 s:
+  nothing is loaded again. A Mac with a spare copy takes over after about 3 s. Only after that is
+  the model laid out again as above. A crash is noticed at once. `./swarm health` shows how sure
+  the coordinator is about each Mac; `./swarm up --old-timeouts` brings the simple rule back
+  (gone after a few seconds of silence). Details: `node/HEALTH.md`.
 - **It comes back:** it is taken in again by itself. The plan is improved at the next idle
   moment, never in the middle of an answer unless something broke.
 - **The coordinator Mac stops:** the service stops. Start `./swarm up` there again; the other

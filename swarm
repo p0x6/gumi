@@ -61,7 +61,7 @@ case "$cmd" in
       echo "uses command-line readings only), or ./swarm up --no-guard --budget-gb N. Worker logs: ~/.swarm/run/"
     fi
     exit $rc ;;
-  init|invite|join|admit|chat|status|devices|revoke|role|awdl-helper|app-serve|open|model-layout|bench|history)
+  init|invite|join|admit|chat|status|health|devices|revoke|role|awdl-helper|app-serve|open|model-layout|bench|history)
     beta "$cmd" "$@" ;;
   get-model)
     # The whole model, or only the weight files this Mac's layers are in (--for-layers A:B,
@@ -267,6 +267,8 @@ THE BETA: pool two or more Macs to run one large model (quick start: BETA.md)
   status                   every Mac of the swarm: layers, memory, link in use, conversations, AWDL, guard, warnings
   bench                    fixed prompts through the running swarm: tokens/s, first token, time split, links
                            (--conversations 1,2,4 for several at once); saves numbers only
+  health [--json]          every Mac: healthy, suspect, probably gone or gone; last heard; link jitter
+                           (fixed time-outs instead: up --old-timeouts; see node/HEALTH.md)
   history [--days N] [--json]   first Mac: uptime, answers and speed from the numbers-only log
                            (off: up --no-history)
   invite                   first Mac: a fresh invite for one more Mac

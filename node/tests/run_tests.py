@@ -2189,6 +2189,18 @@ def blip_long_two_macs(c):
             rec = f.blips(n + 1)[n:]
             c.ok(len(rec) == 1 and rec[0]["outcome"] == "resumed" and rec[0]["tokens_replayed"] <= 1, "%s: recorded as resumed" % what, rec)
             n += len(rec)
+            if what == "10 s":
+                c.ok(any("keep-alive" in x for x in r["notes"]), "10 s: the HTTP stream is kept open with comment lines", r["notes"])
+        ask = ("chat", "--temperature", 0, "--max-tokens", 400, "Say something long.")
+        quiet = f.a.run(*ask, check=True)
+        p = f.a.popen(*ask)
+        f.w.wait_status(f.a, lambda s: s["busy"], what="answering")
+        time.sleep(0.5)
+        b.blip(5)
+        out, err = p.communicate(timeout=60)
+        c.ok(p.returncode == 0 and out == quiet.stdout and err.count("reconnecting") == 1 and "Laying" not in err,
+             "`swarm chat`: one notice, the same text", (out[-200:], err))
+        n = len(f.blips(n + 1))
         r = f.run(lambda: b.blip(24))
         c.ok(r["err"] is not None and "cannot hold the whole model" in r["err"] and r["text"], "past the grace: a clear error after what was generated",
              r["err"] or r["notes"])
@@ -2284,6 +2296,24 @@ def blip_when_only_the_worker_can_dial(c):
              "5 s off the network: resumed without a re-plan", r["err"] or r["notes"])
         r = stream_and(a, 260, 40, b.half_open)
         c.ok(r["ids"] == reference_generate(r["prompt"], 260, MODEL) and r["rec"] == [], "half-open connections: resumed", r["err"] or r["notes"])
+    finally:
+        w.close()
+
+
+@test()
+def waiting_for_a_turn_is_not_silence(c):
+    """Four answers at once on Macs whose steps take 2.5 s: a conversation waits several seconds for
+    its turn at the engine, and that is not mistaken for a dead Mac (before, this never finished)."""
+    w = World(env={"SWARM_TEST_COMPUTE_MS": "2500"})
+    try:
+        a = w.found("mac-a", 8000)
+        a.up()
+        b = w.join(a, "mac-b", 9000)
+        b.up()
+        w.wait_status(a, serving(2, 2), what="serving")
+        rs = together([lambda i=i: a.chat("q%d" % i, "--temperature", 0, "--max-tokens", 2, "--session", "s%d" % i) for i in range(4)])
+        c.ok(all(r.get("ids") == ref_greedy("q%d" % i, 2) and not r["recoveries"] for i, r in enumerate(rs)) and a.status()["replans"] == 0,
+             "all four are right, without a recovery", rs)
     finally:
         w.close()
 

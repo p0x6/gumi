@@ -61,7 +61,7 @@ Mac A (ran init): ./swarm up                         Mac B (ran join): ./swarm u
   address it knows for an enrolled Mac that has no link. After that the coordinator speaks
   first (`hello`), exactly as on a connection it dialled. Over the link: `hello`, `node` (the
   Mac's facts: budget of the whole Mac, model files, AWDL, addresses), guard reports, `ping`
-  (round trip, once a second), `load` / `unload`, `dialback`, `status` (pushed every 2 s so
+  (round trip, four times a second), `load` / `unload`, `dialback`, `status` (pushed every 2 s so
   `./swarm status` works on a Mac that cannot reach the coordinator), `renew_req` / `renew_ack`.
 - **Chain connection**: the Coordinator's own connection to each worker in the layout. If the
   link was dialled by the coordinator it dials again; if the worker dialled, the coordinator
@@ -74,7 +74,9 @@ Mac A (ran init): ./swarm up                         Mac B (ran join): ./swarm u
 - **Clients** (`chat`, `status`): a connection to the node port (or, on the coordinator Mac,
   its loopback port) whose first frame is `{"t":"client","op"}`. `status` is answered to any
   enrolled device, `chat` only to devices with the `client` or `coordinator` role.
-- Only the relayed data path is used. Workers never connect to each other.
+- Only the relayed data path is used. Workers never send each other anything. With three or more
+  Macs the coordinator may ask one to try a connection (mutual TLS, then closed) to another that
+  went quiet: `reach` / `reach_ack`, see `HEALTH.md`.
 
 ## The service's rules
 
@@ -86,9 +88,11 @@ Mac A (ran init): ./swarm up                         Mac B (ran join): ./swarm u
   coordinator's own), then standbys (then `shadow` + `hedge` are switched on in the chain).
 - **A plan in force stays** while its Macs can hold their slices, unless a fresh plan has fewer
   Macs in the chain or brings the first slice home. Extras are added without rebuilding.
+- **Is a Mac gone?** `health.py` and `HEALTH.md`. A Mac that is only suspected keeps its layers in
+  the plan, and nothing is planned meanwhile.
 - **Re-plan**: at idle when a Mac of the chain is gone, backing off (stage ≥ 2) or offers less
-  than it holds; mid-answer only on `NeedReplan` (a slice with nobody left, after
-  `SWARM_GRACE_S`; at once when its Mac said goodbye) or any chain error. The answer's tokens
+  than it holds; mid-answer only on `NeedReplan` (a slice with nobody left: at once
+  when its Mac said goodbye or was judged gone, else after `SWARM_GRACE_S`) or any chain error. The answer's tokens
   so far are fed to the new chain and generation continues (sampling is keyed by position, so
   the continuation is the same).
 - **Prefix re-use** (`chatfmt.py`, `Service._feed`): the request's ids are compared with the
@@ -128,9 +132,8 @@ Mac A (ran init): ./swarm up                         Mac B (ran join): ./swarm u
   (`SWARM_IFACE_S`, 3). The best is used by `_dial_data`; a change is applied by
   `ChainCoordinator.repath()` in each Coordinator's own thread between answers (new connection
   dialled and greeted, then swapped in; the session survives because it belongs to the session
-  id). A path that disappears: `_path_gone` -> `path_dead` -> the replica is dropped and
-  dialled again at once over what is left; the hole clock in `_maintain` waits while a dial is
-  in flight. The planner's cost is the sum of the chain's round trips (`plan.link_ms`).
+  id). A path that disappears: `_path_gone` -> `path_dead` -> the worker keeps its slice and is
+  dialled again at once over what is left (`ChainCoordinator._hold`). The planner's cost is the sum of the chain's round trips (`plan.link_ms`).
 - **Model files** (`model.py`, `fetch.py`): the manifest (which shard holds which layers),
   `have` (which layers a Mac can load), `NodeView.have` / `can()` in the planner, `Plan.proposal`
   and `Service._needs` when files are what is missing. The agent re-reads the folder every 5 s
@@ -158,7 +161,7 @@ The coordinator appends JSON lines to `$SWARM_HOME/history/usage-YYYY-MM.jsonl` 
 nothing is sent anywhere. Kinds: `answer` (model, asking Mac or `api`, token counts, times, the Macs
 that held slices; `new_tokens` = generated; `stop` is `replanned` when it finished after a re-plan),
 `node` (online / goodbye / offline / dropped), `plan` (slices and spares, on change) and `sample`
-(every 10 minutes, and at start and stop). Never text, token ids, addresses or client session ids
+(every 10 minutes, and at start and stop) and `blip` (a Mac went quiet or crashed: `HEALTH.md`). Never text, token ids, addresses or client session ids
 (`session` is the coordinator's own counter). Device ids and model names are recorded as they are.
 Off: `up --no-history`, `SWARM_HISTORY=0` or `"history": false` in `settings.json`. Read it with
 `./swarm history [--days N] [--json]`; delete it by deleting the folder.
@@ -166,8 +169,10 @@ Off: `up --no-history`, `SWARM_HISTORY=0` or `"history": false` in `settings.jso
 ## Environment switches
 
 `SWARM_HOME` (default `~/.swarm`), `SWARM_RESULTS_DIR`, `SWARM_API_KEY`, `SWARM_PYTHON` (launcher).
-Tuning: `SWARM_SETTLE_S` (2), `SWARM_GRACE_S` (2), `SWARM_PING_S` (1), `SWARM_LINK_DEAD_S` (6),
-`SWARM_DETECT_MS` (5000 with a real model), `SWARM_HANG_S` (120), `SWARM_LOAD_TIMEOUT_S` (900),
+Failure detection: `SWARM_HEALTH_*` and `SWARM_OLD_TIMEOUTS=1` (`HEALTH.md`).
+Only with the old time-outs: `SWARM_PING_S` (1), `SWARM_LINK_DEAD_S` (6), `SWARM_DETECT_MS` (5000
+with a real model).
+Tuning: `SWARM_SETTLE_S` (2), `SWARM_GRACE_S` (2), `SWARM_HANG_S` (120), `SWARM_LOAD_TIMEOUT_S` (900),
 `SWARM_RENEW_CHECK_S` (300), `SWARM_MAX_CONVERSATIONS` (4), `SWARM_MAX_KEPT_CONVERSATIONS` (8),
 `SWARM_CONV_STATE_MB` (1024), `SWARM_CONV_BASE_MB` (64), `SWARM_CONV_PER_TOKEN_KB` (20),
 `SWARM_SESSION_TTL_S` (1800), `SWARM_PROBE_S` (30), `SWARM_IFACE_S` (3), `SWARM_MODEL_CHECK_S` (5),
@@ -177,6 +182,7 @@ Tests only: `SWARM_TEST_BUDGET`, `SWARM_TEST_TICK`, `SWARM_TEST_INBOUND` (`refus
 `SWARM_TEST_COMPUTE_MS` (the stand-in takes this long per step, inside the engine lock),
 `SWARM_TEST_IN_MS` (delay on requests), `SWARM_TEST_ADDR_MS` (delay per address prefix),
 `SWARM_TEST_IFACES` / `<SWARM_HOME>/test-ifaces` (pretend interfaces), `SWARM_TEST_HWPORTS`,
+`SWARM_TEST_NET` (a network that fails on command: `testnet.py`), `SWARM_TEST_HANG_FILE`,
 `SWARM_TEST_DISK_BPS` (a pretend disk and file cache), `SWARM_FETCH_TOTAL`.
 Debugging: `kill -USR2 <pid of up>` writes every thread's stack to `~/.swarm/run/stacks.log`;
 worker stderr is in `~/.swarm/run/worker-N.log`.
