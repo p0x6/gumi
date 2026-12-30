@@ -1448,7 +1448,9 @@ def model_files_and_layer_sizes(c):
         a.enrol_port = vmac.free_port()
         a.run("init", "--name", "mac-a", "--model", good, "--port", a.port, "--enrol-port", a.enrol_port, check=True)
         a.up()
-        b = w.mac("mac-b", 22000)
+        # Too little memory for the two layers it would get, so that fetching the files would not help
+        # either: the message is then the same however soon its guard has spoken.
+        b = w.mac("mac-b", 10000)
         p = b.run("join", w.invite(a), "--name", "mac-b", "--port", b.port, "--model", bad)
         c.ok(p.returncode == 0 and "is not on this Mac yet" in p.stdout and "./swarm get-model" in p.stdout,
              "join says the model is not complete here and how to get it", p.stdout + p.stderr)
@@ -1459,6 +1461,12 @@ def model_files_and_layer_sizes(c):
                            and "mac-b" in (s.get("problem") or ""), what="not serving, mac-b named")
         c.ok("mac-b: cannot help: model files not complete" in st["problem"] and "is missing" in st["problem"]
              and not st["nodes"][1]["held"], "no layers go to the Mac without the model; the message names it", st["problem"])
+        b.stop()
+        b.budget = 22000
+        b.up()
+        st = w.wait_status(a, lambda s: "have the memory, but not all the model files" in (s.get("problem") or ""), what="files are what is missing")
+        c.ok("mac-b needs 1 more weight file for layers 4–6" in st["problem"] and "get-model --for-plan" in st["problem"]
+             and not st["serving"] and not st["nodes"][1]["held"], "with memory enough: which file it needs, and how to get it", st["problem"])
         b.stop()
         nb = json.load(open(os.path.join(b.home, "node.json")))
         nb["model"] = good
@@ -2039,9 +2047,10 @@ def health_detector_on_simulated_time(c):
     c.ok(s[0][1:] == ("gone", "announced") and s[0][0] < 1.1, "announced and then quiet: gone at the first suspicion", s)
     m, clk, recs = fresh()
     m.closed(K)
-    s = silent(m, clk, 4)
-    c.ok([x[1:] for x in s] == [("suspect", "closed"), ("probably gone", "closed"), ("gone", "closed")] and 2.9 < s[2][0] < 3.2,
-         "its end closed the connection and nothing comes back: gone after 3 s", s)
+    s = silent(m, clk, 20)
+    c.ok([x[1:] for x in s] == [("suspect", "closed"), ("probably gone", "closed"), ("gone", "closed")] and s[0][0] < 0.2
+         and 2.9 < s[1][0] < 3.3 and 14.9 < s[2][0] < 15.3,
+         "its end closed the connection and nothing comes back: suspected at once, gone after 15 s, like silence", s)
     m, clk, recs = fresh()
     m.hint(K, risky=True)
     a = silent(m, clk, 20)
@@ -2074,13 +2083,23 @@ def health_detector_on_simulated_time(c):
     c.ok(run_link(m, clk, K, 1) == [], "20 s into a prompt of 4,000 tokens is not stuck")
     m.probe_due(K, True)
     m.probe_reply(K, True, busy_s=4.0, busy_n=1)
-    c.ok([x[2:] for x in run_link(m, clk, K, 1)] == [(HL.GONE, "stuck")], "4 s in one token is")
+    c.ok(run_link(m, clk, K, 2.9) == [], "4 s in one token is late, but one slow call is not a reason to act")
+    m.probe_reply(K, True, busy_s=6.9, busy_n=1)
+    c.ok(run_link(m, clk, K, 3.1) == [], "the same at the next check, before it counts again")
+    m.probe_reply(K, True, busy_s=10.0, busy_n=1)
+    c.ok(run_link(m, clk, K, 3.1) == [], "two strikes: still nothing")
+    m.probe_reply(K, True, busy_s=13.1, busy_n=1)
+    c.ok([x[2:] for x in run_link(m, clk, K, 1)] == [(HL.GONE, "stuck")], "three in a row, 3 s apart, with no good check between: stuck")
     m.attached(K, "boot1")
     c.ok(m.tick() == [], "the same process reconnecting is still stuck")
     c.ok(m.attached(K, "boot2") and m.tick()[0][2] == HL.HEALTHY, "a new process is not, and is known to be new")
     m, clk, recs = fresh(probe_s=2, probe_timeout_s=3)
-    m.probe_due(K, False)
-    c.ok((HL.GONE, "stuck") in [x[2:] for x in run_link(m, clk, K, 4)], "pings answered but not the check: stuck")
+    ch = []
+    for i in range(3):
+        c.ok(ch == [], "pings answered but not the check, %d times: nothing yet" % i, ch)
+        m.probe_due(K, False)
+        ch += run_link(m, clk, K, 4)
+    c.ok((HL.GONE, "stuck") in [x[2:] for x in ch], "pings answered but not the check, three times: stuck")
     m, clk, recs = fresh(probe_s=0)
     clk.t += 0.9
     c.ok(m.probe_due(K, False) is None and m.probe_due(K, True) is None, "probe_s = 0 switches the check off")
@@ -2339,6 +2358,731 @@ def old_timeouts_switch(c):
         c.ok("old fixed time-outs" in f.a.run("health").stdout, "`health` says so")
         r = f.run(lambda: f.macs[0].blip(8))
         c.ok(r["err"] is not None, "8 s off the network ends the answer, as before", r["notes"])
+    finally:
+        f.w.close()
+
+
+# =========================================================================== connections that END (the review of HEALTH.md)
+@test(fast=True)
+def health_review_on_simulated_time(c):
+    """Risk, closed links, several opinions, settings and the engine check, on an injected clock."""
+    import random
+    from swarmnode import health as HL, testnet
+    K = ("b", 0)
+
+    def fresh(**kw):
+        m, clk, recs = monitor(**kw)
+        m.attached(K, "boot1")
+        run_link(m, clk, K, 5)
+        m.heard(K)
+        return m, clk, recs
+    # a risk of leaving never makes ordinary jitter suspicious
+    false, gone, low = 0, 0, 9.0
+    for seed in range(5):
+        rng = random.Random(seed)
+        m, clk, recs = monitor()
+        m.attached(K, "b")
+        m.hint(K, risky=True)
+        for _ in range(20):
+            m.announce(K)
+            ch = run_link(m, clk, K, 30, rtt=lambda: testnet.awdl_ms(rng) / 1e3)
+            false += sum(x[2] == HL.SUSPECT for x in ch)
+            gone += sum(x[2] == HL.GONE for x in ch)
+            low = min(low, m.row(K)["suspect_after_s"])
+    c.ok((false, gone) == (0, 0) and low >= 0.8, "at risk, about to leave, AWDL on, 5 x 10 min: never suspected, never gone", (false, gone, low))
+    for risky, wired in ((True, False), (False, True), (False, False)):
+        m, clk, recs = fresh()
+        m.hint(K, risky=risky, wired=wired)
+        s, p, g = m.peers[K].limits()
+        c.ok(m.cfg.suspect_min_s <= s <= p <= g, "limits in order, never below suspect_min_s (risky %s, wired %s)" % (risky, wired), (s, p, g))
+    m, clk, recs = fresh(risky_factor=0.01)
+    m.hint(K, risky=True)
+    c.ok(min(m.peers[K].limits()) >= 0.8, "even with an absurd factor", m.peers[K].limits())
+
+    # the link has closed, but tokens keep coming over the conversation's own connection
+    m, clk, recs = fresh()
+    m.closed(K)
+    ch = []
+    for _ in range(2000):
+        m.heard(K)
+        ch += m.tick()
+        clk.t += 0.01
+    c.ok([x[2:] for x in ch] == [(HL.SUSPECT, "closed")], "link closed, answers still arriving for 20 s: suspected, not gone", ch)
+
+    # nobody becomes a peer by being asked about
+    m, clk, recs = monitor()
+    G = ("ghost", 1)
+    m.grade(G, 0.0), m.stall(G, 1, HL.SUSPECT), m.probe_skip(G), m.closed(G), m.refused(G), m.announce(G), m.goodbye(G)
+    m.unreachable(G), m.probe_reply(G), m.unstall(G, 1), m.probe_due(G, False)
+    silent2 = [m.tick() for _ in range(600) if not setattr(clk, "t", clk.t + 0.05)]
+    c.ok(not m.peers and not any(silent2) and recs == [], "asking about a Mac that never attached leaves no trace", (list(m.peers), recs))
+
+    # held up again and again for a little over a second: that must not hide a Mac that is gone
+    m, clk, recs = fresh()
+    ch = []
+    for _ in range(70):
+        clk.t += 1.1
+        ch += m.tick()
+    c.ok([x[2] for x in ch] == [HL.SUSPECT, HL.PROBABLY_GONE, HL.GONE], "77 s of silence seen by a thread that is late every time: gone", ch)
+    m, clk, recs = fresh()
+    clk.t += 600
+    m.heard(K)                                      # read by another thread before the first tick
+    m.tick()
+    c.ok(m.peers[K].last_heard <= clk.t and [x[1] for x in silent(m, clk, 20)] == ["suspect", "probably gone", "gone"],
+         "after ten minutes' sleep a Mac is judged as before, not ten minutes later", m.peers[K].last_heard - clk.t)
+
+    # only one conversation's connection could not be brought back
+    m, clk, recs = fresh()
+    m.gave_up(K, "silent") if hasattr(m, "gave_up") else m.stall(K, 1, HL.SUSPECT)
+    run_link(m, clk, K, 3)
+    c.ok(len(recs) == 1 and (recs[0]["outcome"], recs[0]["deepest"]) == ("replanned", "gone"), "that is recorded as what it was", recs)
+
+    cf = HL.Config({"grace_s": 0, "suspect_min_s": 3, "suspect_max_s": 1, "dial_timeout_s": -1, "rejoin_wait_s": 0}, env={"SWARM_HEALTH_BACKOFF_MAX_S": "nan"})
+    c.ok((cf.grace_s, cf.suspect_min_s, cf.suspect_max_s, cf.dial_timeout_s, cf.rejoin_wait_s, cf.backoff_max_s) == (15, 0.8, 2.5, 1, 0, 0.5)
+         and len(cf.ignored) == 4, "settings that make no sense are not used, and are named", vars(cf))
+
+    # the engine check
+    m, clk, recs = fresh()
+    said = []
+    clk.t += 0.5
+    m.on_check = said.append
+    asked = []
+    for _ in range(120):
+        asked.append(m.probe_due(K, False) or m.probe_due(K, True))
+        run_link(m, clk, K, 1)
+    c.ok(not any(asked) and m.row(K).get("engine_check") is None, "the engine check is off unless somebody turns it on", asked)
+    m, clk, recs = fresh(probe_observe=1, probe_timeout_s=3)
+    said = []
+    m.on_check = said.append
+    c.ok(m.probe_due(K, False) is None and run_link(m, clk, K, 11) == [] and m.probe_due(K, False) == "full", "observing: every 15 s", )
+    m.probe_reply(K, True, took_s=0.2)
+    ch = []
+    for i in range(30):
+        m.probe_due(K, False)
+        ch += run_link(m, clk, K, 1)
+        if i > 2:
+            m.probe_reply(K, True, busy_s=1.0 + i, busy_n=1)
+    row = m.row(K).get("engine_check") or {}
+    c.ok(ch == [] and row.get("would_restart", 0) >= 1 and row.get("last_ms") == 200.0,
+         "observing: a hung engine is counted and nothing is done", (ch, row))
+    c.ok(said and said[0]["took_ms"] == 200.0 and any("would have restarted" in (x["action"] or "") for x in said), "... and said, with how long the check took", said[:3])
+    m, clk, recs = fresh(probe_s=2, probe_timeout_s=3)
+    ch = []
+    for i in range(20):                             # every other call takes 10 s, none hangs
+        m.probe_due(K, True)
+        m.probe_reply(K, True, busy_s=10.0 if i % 2 else 0.1, busy_n=1)
+        ch += run_link(m, clk, K, 4)
+    c.ok(ch == [], "slow calls that do end never cost the worker", ch)
+    m, clk, recs = fresh(probe_s=2, probe_timeout_s=3)
+    for _ in range(2):
+        m.probe_due(K, False)
+        m.probe_reply(K, False)
+        ch += run_link(m, clk, K, 4)
+    c.ok(ch == [], "a check that fails twice does not either", ch)
+
+
+class Rig:
+    """The chain alone: real worker processes (no TLS, no node around them) and a ChainCoordinator in
+    this process, so that its counters can be read.  A thread plays the standing links."""
+
+    def __init__(self, cuts=((0, 6), (6, 12)), spares=0, env=None, **health):
+        import tempfile
+        from swarmchain import wire
+        from swarmnode import health as HL
+        from swarmnode.chain import ChainCoordinator, Cfg, node_addr
+        self.wire, self.root = wire, tempfile.mkdtemp(prefix="swarm-rig-")
+        self.procs, self.ports, self.env, self.blocked, self.dials = [], [], env or {}, set(), 0
+        self.layers = list(cuts) + [cuts[0]] * spares
+        for i, ly in enumerate(self.layers):
+            self.ports.append(vmac.free_port())
+            self.procs.append(None)
+            self.start(i)
+        self.m = HL.Monitor(HL.Config(env={}, **health))
+        self.silent, self.stop = set(), threading.Event()
+        for i in range(len(self.layers)):
+            self.m.attached(("w%d" % i, 0), self.boot(i))
+        threading.Thread(target=self._links, daemon=True).start()
+        cfg = Cfg(goodbye=True, log="coord", detect_ms=1e12, hang_s=20.0, rejoin_s=1.0, hello_s=5.0)
+        n = len(cuts)
+        self.co = ChainCoordinator([node_addr("w%d" % i, 0) for i in range(n)], (), [node_addr("w%d" % i, 0) for i in range(n, len(self.layers))],
+                                   cfg, dialer=self.dial, grace_s=1.0, health=self.m)
+
+    def start(self, i):
+        import subprocess
+        e = dict(os.environ, PYTHONPATH=os.pathsep.join(vmac.PATHS), OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
+                 SWARM_HOME=self.root, SWARM_TEST_NET=os.path.join(self.root, "net-%d" % i), SWARM_TEST_HOP_MS="4", **self.env)
+        self.procs[i] = subprocess.Popen([sys.executable, "-m", "swarmnode.worker", "--port", str(self.ports[i]), "--host", "127.0.0.1", "--model", MODEL,
+                                          "--start-unloaded"], env=e, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, cwd=self.root)
+        if not self.procs[i].stdout.readline().startswith("READY"):
+            raise Failed("worker %d did not start" % i)
+        s = self.raw(i)
+        self.ask(s, {"t": "load", "layers": list(self.layers[i])}, "load_ack")
+        s.close()
+
+    def raw(self, i):
+        s = self.wire.connect(("127.0.0.1", self.ports[i]), timeout=3.0)
+        s.settimeout(5.0)
+        self.hello = self.ask(s, {"t": "hello", "v": self.wire.VERSION}, "node")
+        return s
+
+    def ask(self, s, h, want):
+        self.wire.send_msg(s, h)
+        while True:
+            r, _ = self.wire.recv_msg(s)
+            if r["t"] == want:
+                return r
+
+    def boot(self, i):
+        self.raw(i).close()
+        return self.hello["boot"]
+
+    def dial(self, addr, timeout):
+        i = int(addr[0].split("w")[-1])
+        self.dials += 1
+        if i in self.blocked:
+            raise OSError("no way there")
+        return self.wire.connect(("127.0.0.1", self.ports[i]), timeout=timeout)
+
+    def _links(self):
+        while not self.stop.wait(0.05):
+            for k in list(self.m.peers):
+                if k[0] not in self.silent:
+                    self.m.heard(k, beat=True)
+            self.m.tick()
+
+    def net(self, i, **rules):
+        p = os.path.join(self.root, "net-%d" % i)
+        with open(p + ".new", "w") as f:
+            json.dump(rules, f)
+        os.replace(p + ".new", p)
+
+    def end(self, how="reset", side="both"):
+        for i in range(len(self.procs)):
+            self.net(i, end=time.time(), how=how, side=side)
+
+    def reps(self):
+        return [r for s in self.co.slices for r in (s.primary, s.standby) if r is not None]
+
+    def close(self):
+        self.stop.set()
+        try:
+            self.co.close()
+        except Exception:
+            pass
+        import shutil
+        for p in self.procs:
+            p.kill()
+            p.wait()
+        shutil.rmtree(self.root, ignore_errors=True)
+
+
+class ShiftedTime:
+    """`time` for a module, with the wall clock moved: what a coordinator sees that slept."""
+
+    def __init__(self):
+        self.off = 0.0
+
+    def time(self):
+        return time.time() + self.off
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+@test(fast=True)
+def chain_holds_and_resumes(c):
+    """Every connection of a conversation ends (reset or closed; both ends or one), between
+    answers and in the middle of one: held, dialled again, resumed; nothing dropped or repeated."""
+    from swarmnode import chain as CH
+    g = Rig()
+    try:
+        co, prompt = g.co, prompt_ids("Tell me a long story.")
+        co.start(prompt)
+        got = [int(x) for x in co.generate(20)]
+
+        def count():
+            return {k: co.stats.get(k, 0) for k in ("holds", "drops", "resumes", "reconnects", "replayed")}
+        for how in ("reset", "close"):
+            for r in g.reps():                      # nothing was said on these connections for a minute
+                r.last_heard -= 60
+                r.wait_since -= 60
+            a = count()
+            g.end(how)
+            try:
+                co.idle(1.5)
+                err = None
+            except Exception as e:
+                err = e
+                break
+            finally:
+                b = count()
+                c.ok(err is None and {k: b[k] - a[k] for k in a} == dict(holds=2, drops=0, resumes=2, reconnects=2, replayed=0),
+                     "idle for a minute, then every connection ends (%s): held and resumed" % how, (err, a, b))
+        n = 60
+        for how, side in (("reset", "both"), ("close", "both"), ("reset", "far"), ("reset", "near")):
+            a = count()
+            threading.Timer(0.15, g.end, (how, side)).start()
+            got += [int(x) for x in co.generate(n)]
+            b = count()
+            c.ok(b["drops"] == a["drops"] and b["replayed"] == a["replayed"] and b["resumes"] > a["resumes"],
+                 "in the middle of an answer (%s, noticed by %s): resumed, not repeated" % (how, side), (a, b))
+        ref = [int(x) for x in reference_generate(prompt, len(got), MODEL)]
+        c.ok(got == ref, "the same tokens as undisturbed", (got[-5:], ref[-5:]))
+
+        # an edit is made while the worker is away: it holds more than we want, so "resume" must not be believed
+        g.blocked = {0, 1}
+        g.end("reset")
+        co.idle(0.4)
+        keep = len(co.tokens) - 30
+        a, sync0 = count(), co.stats["resyncs"]
+        co.rewind(len(co.tokens) - keep, 7)
+        g.blocked = set()
+        out = [int(x) for x in co.generate(15)]
+        b = count()
+        c.ok(b["resumes"] == a["resumes"] and co.stats["resyncs"] >= sync0 + 2, "it holds another conversation than we do: synchronised, not resumed", (a, b))
+        c.ok(out == [int(x) for x in reference_generate(list(co.tokens[:keep]) + [7], 15, MODEL)], "and the tokens are right", out)
+        bad = [k for k, kw in (("count", dict(len=len(co.iids) + 5)), ("sum", dict(sum=1)), ("nothing held", dict(len=-1)), ("epoch", dict(epoch=co.epoch - 1)))
+               if resume_believed(co, **kw)]
+        c.ok(not bad and resume_believed(co), "count, checksum and epoch each decide", bad)
+
+        # another process on the same port, holding the same layers
+        g.blocked = {0}
+        g.procs[0].kill()
+        g.procs[0].wait()
+        co.idle(0.3)
+        g.start(0)
+        g.blocked = set()
+        a = count()
+        try:
+            co.idle(2.0)
+            err = None
+        except CH.NeedReplan as e:
+            err = e
+        b = count()
+        c.ok(b["drops"] == a["drops"] + 1 and b["reconnects"] == a["reconnects"], "another process, even with the same layers, is not the one we knew", (err, a, b))
+    finally:
+        g.close()
+
+
+def resume_believed(co, **kw):
+    from swarmnode import health as HL
+    r = co.slices[0].primary
+    n, was = len(co.iids), co.stats.get("resumes", 0)
+    h = dict(dict(t="resume_ack", tag=r.gen, len=n, epoch=co.epoch, sum=HL.ids_sum(co.iids)), **kw)
+    sync, co._sync = co._sync, lambda rep: None
+    try:
+        co._resumed(r, h)
+    finally:
+        co._sync = sync
+    return co.stats.get("resumes", 0) == was + 1
+
+
+@test(fast=True)
+def chain_bookkeeping(c):
+    """The coordinator slept; two workers of one slice stall; the conversation ends while a dial is
+    under way; a goodbye whose own connection is gone."""
+    from swarmchain import coordinator as CO
+    from swarmnode import chain as CH, health as HL
+    g = Rig(spares=1)
+    shift = ShiftedTime()
+    try:
+        co, prompt = g.co, prompt_ids("Tell me a long story.")
+        co.start(prompt)
+        got = [int(x) for x in co.generate(5)]
+        CO.time = CH.time = shift
+        for sleep in (30, 600):
+            d0 = co.stats["drops"]
+
+            def nap():                              # it falls asleep while a reply is under way, and wakes `sleep` s later
+                t = time.time()
+                for i in range(3):
+                    g.net(i, **{"from": t, "to": t + 1.0})
+                time.sleep(0.4)
+                shift.off += sleep
+            threading.Timer(0.1, nap).start()
+            try:
+                got += [int(x) for x in co.generate(60)]
+                err = None
+            except Exception as e:
+                err = e
+                break
+            finally:
+                c.ok(err is None and co.stats["drops"] == d0, "the coordinator sleeps %d s in the middle of an answer: it goes on" % sleep, err)
+        c.ok(got == [int(x) for x in reference_generate(prompt, len(got), MODEL)], "with the same tokens")
+        r, now = co.slices[0].primary, shift.time()
+        co._timers(now)
+        r.last_heard = r.wait_since = now + 600     # read after waking, before the first look at the clock
+        co._timers(now + 600)
+        c.ok(r.last_heard <= now + 600 and r.wait_since <= now + 600, "nothing is heard in the future", r.last_heard - now - 600)
+        co.ticked = shift.time()
+
+        # two workers of the same slice stall before it delivers
+        s, w2 = co.slices[0], next(r for r in co.pool)
+        t = shift.time()
+        s.pending, keep = object(), s.pending
+        for r in (s.primary, w2):
+            was, s.primary = s.primary, r
+            sl, r.slice = r.slice, s
+            r.outstanding, r.last_heard, r.wait_since, r.redialling = 1, t - 2, t - 2, True
+            co._watch(s, r, t)
+            r.outstanding, r.last_heard, r.redialling, r.slice, s.primary = 0, t, False, sl, was
+        s.pending = keep
+        c.ok(all(g.m.peers[("w%d" % i, 0)].stalls for i in (0, 2)), "both are noted as stalled")
+        co._moving(0)
+        c.ok(not any(p.stalls for p in g.m.peers.values()), "and taken back when the slice delivers", {k: p.stalls for k, p in g.m.peers.items()})
+
+    finally:
+        CO.time = CH.time = time
+        g.close()
+    g = Rig()                                       # nobody who could take a slice over
+    try:                                            # one says goodbye over its link while its own connection here is gone
+        co = g.co
+        g.blocked = {1}
+        g.end("reset")
+        co.idle(0.3)
+        g.m.goodbye(("w1", 0))
+        t0 = time.time()
+        try:
+            co.idle(3.0)
+            err = None
+        except CH.NeedReplan as e:
+            err = e
+        c.ok(err is not None and err.leaving and time.time() - t0 < 1.0, "goodbye, and no connection left to hand over with: planned anew at once", err)
+    finally:
+        g.close()
+    g = Rig(cuts=((0, 12),))
+    try:
+        co, opened = g.co, []
+        real, go = g.dial, threading.Event()
+
+        def slow(addr, timeout):
+            go.wait(5)
+            opened.append(real(addr, timeout))
+            return opened[-1]
+        co._dialer = slow
+        g.end("reset")
+        co.idle(0.4)
+        co.close()
+        go.set()
+        end = time.time() + 5
+        while time.time() < end and not (opened and opened[0].fileno() < 0):
+            time.sleep(0.05)
+        c.ok(opened and all(x.fileno() < 0 for x in opened), "a dial that succeeds after the conversation ended leaves no open connection", opened)
+    finally:
+        g.close()
+
+
+@test(fast=True)
+def who_may_send_the_new_messages(c):
+    """probe, resume, reach, restart: only a coordinator; reach and restart only over the standing
+    link; resume only the conversation's own coordinator, and it waits for the step in flight."""
+    from swarmnode import health as HL, worker as WK
+
+    class Sec:
+        device_id, sent = "me", None
+
+        def has_role(self, d, *roles):
+            return d.startswith("coord")
+
+    class C:
+        def __init__(self, peer):
+            self.peer, self.out, self.closed, self.busy_since, self.is_coord = peer, [], False, None, True
+
+        def send(self, h, payload=b""):
+            self.out.append(h)
+    class Exited(Exception):
+        pass
+
+    def leave(code):                                # (os._exit does not return)
+        exits.append(code)
+        raise Exited
+
+    def send(conn, h):
+        try:
+            w._dispatch(conn, h, b"")
+        except Exited:
+            pass
+    exits, real_exit = [], WK.os._exit
+    w = WK.NodeWorker(0, StandInEngine, MODEL, None, host="127.0.0.1")
+    w._load([0, 12], delay=False)
+    w.sec = Sec()
+    WK.os._exit = leave
+    try:
+        boss, other, plain = C("coord-1"), C("coord-2"), C("worker-9")
+        s = w._sess("s1")
+        s.owner, s.epoch, s.iids = {"coord-1"}, 5, [1, 2, 3]
+        w.monitor = boss
+        msgs = dict(probe=dict(how="ask"), resume=dict(sid="s1", epoch=5), reach=dict(hosts=["127.0.0.1"], port=1, device="x"), restart=dict(why="test"))
+        for t, kw in msgs.items():
+            try:
+                w._dispatch(plain, dict(kw, t=t, tag=1), b"")
+                res = "accepted"
+            except (EOFError, Exited):
+                res = "refused"
+            time.sleep(0.05)
+            c.ok(res == "refused" and not exits and not plain.out, "%s from a Mac that is not a coordinator: hung up on" % t, (res, exits, plain.out))
+        for t in ("restart", "reach"):
+            send(other, dict(msgs[t], t=t, tag=1))
+            time.sleep(0.1)
+            c.ok(exits == [] and all(x.get("result") not in ("yes", "no") for x in other.out), "%s from a coordinator, but not over the standing link: nothing is done" % t, (exits, other.out))
+
+        def resume(conn, epoch):
+            conn.out.clear()
+            w._dispatch(conn, dict(t="resume", sid="s1", epoch=epoch, tag=3), b"")
+            return conn.out[-1]["len"]
+        c.ok(resume(other, 9) == -1 and s.epoch == 5, "resume by another coordinator than the conversation's: told nothing", other.out)
+        c.ok(resume(boss, 4) == -1 and s.epoch == 5, "resume from an older layout: told nothing", boss.out)
+        c.ok(resume(boss, 6) == 3 and boss.out[-1]["sum"] == HL.ids_sum([1, 2, 3]) and s.epoch == 6, "resume by its own: count and checksum", boss.out)
+        boss.out.clear()
+        w.lock.acquire()
+        th = threading.Thread(target=w._dispatch, args=(boss, dict(t="resume", sid="s1", epoch=6, tag=3), b""), daemon=True)
+        th.start()
+        time.sleep(0.2)
+        early, s.iids = list(boss.out), [1, 2, 3, 4]
+        w.lock.release()
+        th.join(3)
+        c.ok(not early and boss.out[-1]["len"] == 4, "resume waits for the step that is being computed, and counts it", (early, boss.out))
+        send(boss, dict(t="restart", why="test"))
+        c.ok(exits == [3], "restart by the coordinator over the standing link works")
+        w.sec = None
+        send(boss, dict(t="restart", why="test"))
+        send(boss, dict(msgs["reach"], t="reach", tag=1))
+        time.sleep(0.1)
+        c.ok(exits == [3] and boss.out[-1].get("result") not in ("yes", "no", "refused"), "with --insecure nobody can make a worker restart or dial somewhere", (exits, boss.out[-1]))
+    finally:
+        WK.os._exit = real_exit
+        w.lsock.close()
+
+
+@test(fast=True)
+def one_helper_is_not_enough(c):
+    """What other Macs say about a quiet one: "refused" is not our own refusal, one that is on another
+    network is not asked, one "yes" outweighs, and nothing counts before our own dials have failed."""
+    from swarmnode import health as HL, service as SV
+    K = ("quiet", 0)
+
+    class L:
+        def __init__(self, name, says, addr="10.0.0.9", kind="wifi"):
+            self.device, self.says, self.asked, self.before = name, says, [], None
+            self.info = dict(boot="b", port=7700, ifaces=[dict(addr=addr, kind=kind)])
+
+        def ready(self):
+            return True
+
+        def request(self, h, timeout):
+            self.asked.append(h)
+            time.sleep(0.05)
+            return dict(result=self.says)
+
+    def ask(quiet_s, tried, *helpers):
+        svc = SV.Service.__new__(SV.Service)
+        clk = Clock()
+        svc.health = HL.Monitor(HL.Config(env={}), clock=clk, wall=clk)
+        svc.lock, svc.stop, svc.local_device = threading.RLock(), threading.Event(), "me"
+        svc.net = type("N", (), dict(sec=object()))()
+        q = L("quiet", None, "10.0.0.5")
+        svc.links, svc.held = {(h.device, 0): h for h in helpers}, {K: q}
+        svc.accepts, svc.redial = {K: [("10.0.0.5", 7700)]}, {K: [tried, 0.0]}
+        for k in list(svc.links) + [K]:
+            svc.health.attached(k, "b")
+        for _ in range(int(quiet_s / 0.05)):
+            clk.t += 0.05
+            for h in helpers:
+                svc.health.heard((h.device, 0))
+            svc.health.tick()
+        svc._ask_others(K)
+        end = time.time() + 0.4
+        while time.time() < end:
+            svc.health.tick()
+            time.sleep(0.02)
+        svc.stop.set()
+        return svc.health.state(K), svc.health.why(K)
+    c.ok(ask(2, 5, L("h", "refused"))[0] == HL.SUSPECT, "one helper is refused after 2 s: only suspected")
+    c.ok(ask(9, 0, L("h", "no"))[0] == HL.PROBABLY_GONE, "one helper cannot reach it, we have not tried ourselves: not gone")
+    c.ok(ask(9, 5, L("h", "no"))[0] == HL.GONE, "9 s, our own dials failed and the helper's too: gone")
+    c.ok(ask(9, 5, L("h", "no"), L("i", "yes"))[0] == HL.PROBABLY_GONE, "one of two reaches it: not gone")
+    c.ok(ask(9, 5, L("h", "no"), L("i", "no"))[0] == HL.GONE, "neither of two does: gone")
+    far = L("h", "no", "192.168.7.2")
+    c.ok(ask(9, 5, far)[0] == HL.PROBABLY_GONE and not far.asked, "a helper on another network is not asked")
+    cable = L("h", "no", "10.0.0.9", "thunderbolt")
+    c.ok(ask(9, 5, cable)[0] == HL.PROBABLY_GONE and not cable.asked, "nor one that is only on a cable")
+
+
+def kept(mac):
+    return [x.get("id") or x for x in (mac.status().get("conversations") or {}).get("list") or []]
+
+
+@test()
+def connections_end_idle_and_busy(c):
+    """Two Macs.  Every connection of one ends, reset or closed, seen by both ends or one, alone or
+    with an absence of up to 10 s before or after; idle for longer than the grace, and mid-answer."""
+    f = Faulty(2)
+    try:
+        st = f.wait(2, 2)
+        ref, b, before = undisturbed(f), f.macs[0], loads(st)
+        healthy = lambda s: all((n.get("health") or {}).get("state") == "healthy" for n in s["nodes"])       # noqa: E731
+        said = [{"role": "user", "content": "One."}]
+        r1 = api_chat(f.a, said, temperature=0, max_tokens=40, user="s1")
+        for how, side in (("reset", "both"), ("close", "both"), ("reset", "far"), ("close", "near")):
+            time.sleep(16.5 if how == "reset" and side == "both" else 3)
+            k0 = len(kept(f.a))
+            b.end(how, side)
+            time.sleep(3)
+            st = f.wait(2, 2, healthy)
+            c.ok(st["replans"] == 0 and loads(st) == before and len(kept(f.a)) == k0 and k0 >= 1,
+                 "idle, %s noticed by %s: nothing rebuilt, no conversation dropped" % (how, side), (st["replans"], k0, kept(f.a), st["events"]))
+        r2 = api_chat(f.a, said + [{"role": "assistant", "content": r1["choices"][0]["message"]["content"]}, {"role": "user", "content": "Two."}],
+                      temperature=0, max_tokens=20, user="s1")
+        c.ok(r2["usage"]["prompt_tokens_details"]["cached_tokens"] > 20 and not r2["swarm"]["recoveries"], "the next question continues the kept conversation", (r2["usage"], r2["swarm"]))
+        for what, act in (
+                ("reset", lambda: b.end("reset")), ("closed", lambda: b.end("close")),
+                ("reset, only the first Mac notices", lambda: b.end("reset", "far")),
+                ("reset, only the second Mac notices", lambda: b.end("reset", "near")),
+                ("reset, then 3 s away", lambda: b.end("reset", away=3)),
+                ("reset, then 10 s away, network unreachable there", lambda: b.end("reset", away=10, down=True)),
+                ("closed, then 10 s away", lambda: b.end("close", away=10)),
+                ("10 s of silence, then reset", lambda: b.away_then_end(10))):
+            r = f.run(act)
+            c.ok(r["ids"] == ref and r["rec"] == [] and r["replans"] == 0, "%s: the same tokens, no re-plan" % what, r["err"] or (r["notes"], r["replans"]))
+            st = f.wait(2, 2, healthy)
+            time.sleep(1.2)
+        c.ok(loads(st) == before, "nothing was loaded again in all of this", (before, loads(st)))
+        rec = f.blips(0)
+        c.ok(rec and all(x["outcome"] == "resumed" and x["tokens_replayed"] <= 1 for x in rec), "all recorded as resumed", rec)
+        b.kill()
+        f.w.wait_status(f.a, lambda s: not s["nodes"][1]["connected"], timeout=30, what="mac-b gone")
+        end = time.time() + 5
+        ev = []
+        while time.time() < end and "dropped" not in ev:
+            ev = [x.get("event") for x in history_of(f.a)[0] if x["kind"] == "node" and x["device"].startswith("mac-b")]
+            time.sleep(0.2)
+        c.ok(ev == ["online", "dropped"], "after all those reconnections the history still notes when it really goes", ev)
+    finally:
+        f.w.close()
+
+
+@test()
+def blip_when_only_the_coordinator_can_dial(c):
+    """The first Mac accepts no connections, so only it can restore the link."""
+    w = World(env={"SWARM_TEST_HOP_MS": "4"})
+    try:
+        a = w.found("mac-a", 8000)
+        a.up()
+        b = w.join(a, "mac-b", 9000)
+        b.up()
+        w.wait_status(a, serving(2, 2), what="serving")     # (so that the first Mac knows where to dial)
+        b.stop()
+        a.stop()
+        a.firewall = "refuse"
+        a.up()
+        b.faults = True
+        b.up()
+        st = w.wait_status(a, serving(2, 2), what="serving")
+        c.ok([n["via"] for n in st["nodes"] if n["name"] == "mac-b"] == ["dialled out to it"], "the first Mac did the dialling", st["nodes"])
+        for what, act in (("half-open connections", b.half_open), ("5 s off the network", lambda: b.blip(5)), ("reset", b.end)):
+            r = stream_and(a, 260, 40, act)
+            c.ok(r["ids"] == reference_generate(r["prompt"], 260, MODEL) and r["rec"] == [] and a.status()["replans"] == 0,
+                 "%s: resumed without a re-plan" % what, r["err"] or r["notes"])
+            w.wait_status(a, lambda s: all((n.get("health") or {}).get("state") == "healthy" for n in s["nodes"]), what="healthy again")
+        b.half_open()                                       # nothing is being answered: only the standing link can notice
+        time.sleep(6)
+        st = a.status()
+        c.ok(st["replans"] == 0 and all(n["health"]["state"] == "healthy" for n in st["nodes"]), "half-open while idle: the link is restored within 6 s", st["events"])
+    finally:
+        w.close()
+
+
+@test()
+def outage_return_times(c):
+    """How soon after the network is back does the first Mac hear the second again?  Only the second
+    can dial (its firewall refuses): silent outages and ones that end every connection, 3 s and 10 s."""
+    w = World(env={"SWARM_TEST_HOP_MS": "4"})
+    try:
+        a = w.found("mac-a", 8000)
+        a.up()
+        b = w.join(a, "mac-b", 9000, firewall="refuse")
+        b.faults = True
+        b.up()
+        w.wait_status(a, serving(2, 2), what="serving")
+        time.sleep(6)
+        for sec in (3, 10):
+            for what, act in (("silent", lambda: b.blip(sec, rto=5.0)), ("reset", lambda: b.end("reset", away=sec)),
+                              ("reset, unreachable", lambda: b.end("reset", away=sec, down=True)), ("closed", lambda: b.end("close", away=sec))):
+                t = time.time()
+                act()
+                time.sleep(sec)
+                ev, end = [], time.time() + 14
+                while not ev and time.time() < end:
+                    ev = [e[0] for e in a.status()["events"] if "mac-b answers again" in e[1] and e[0] > t]
+                    time.sleep(0.2)
+                back = ev[0] - t - sec if ev else None
+                print("    outage %2d s, %-20s back after %s s" % (sec, what + ":", None if back is None else "%.1f" % back), flush=True)
+                c.ok(back is not None and back < 2.0 and a.status()["replans"] == 0, "%d s, %s: heard again within 2 s of the network's return" % (sec, what), back)
+                time.sleep(2.5)
+    finally:
+        w.close()
+
+
+@test()
+def coordinator_sleeps(c):
+    """Every process of the first Mac is stopped for 30 s (SWARM_TEST_FREEZE_S: another length),
+    during an answer and while idle: on waking it lays nothing out again, the others are still there."""
+    import signal
+    nap = float(os.environ.get("SWARM_TEST_FREEZE_S") or 30)
+    f = Faulty(2)
+    try:
+        st = f.wait(2, 2)
+        ref, before = undisturbed(f), loads(st)
+        f.a.chat("One.", "--temperature", 0, "--max-tokens", 20, "--session", "s1")
+
+        def sleep():
+            os.killpg(f.a.proc.pid, signal.SIGSTOP)
+            time.sleep(nap)
+            os.killpg(f.a.proc.pid, signal.SIGCONT)
+        for busy in ((True, False) if nap < 100 else (True,)):
+            if busy:
+                r = dict(ids=None, err="no answer")
+                fired = []
+
+                def on_chunk(obj, n):
+                    if n == 40 and not fired:
+                        fired.append(1)
+                        threading.Thread(target=sleep, daemon=True).start()
+                code, chunks, raw = f.a.sse(dict(messages=[{"role": "user", "content": f.PROMPT}], temperature=0, max_tokens=260, swarm_return_ids=True),
+                                            timeout=nap + 60, on_chunk=on_chunk)
+                sw = next((x["swarm"] for x in chunks if isinstance(x, dict) and "swarm" in x), {})
+                c.ok(sw.get("token_ids") == ref and sw.get("recoveries") == [], "asleep for %.0f s in the middle of an answer: it goes on, the same tokens" % nap, raw[-400:])
+            else:
+                sleep()
+            time.sleep(8)
+            st = f.wait(2, 2, lambda s: all((n.get("health") or {}).get("state") == "healthy" for n in s["nodes"]))
+            c.ok(st["replans"] == 0 and loads(st) == before, "%s, 8 s after waking: nothing laid out or loaded again" % ("busy" if busy else "idle"), (st["replans"], st["events"]))
+            c.ok(len(kept(f.a)) >= 1, "and the conversations are still there", kept(f.a))
+    finally:
+        f.w.close()
+
+
+@test()
+def engine_check_only_observes(c):
+    """probe_observe: a hung engine is written down with what would have been done, and left alone."""
+    f = Faulty(2, SWARM_HEALTH_PROBE_OBSERVE="1", SWARM_HEALTH_PROBE_S="1", SWARM_HEALTH_PROBE_TIMEOUT_S="1")
+    try:
+        f.wait(2, 2)
+        b, log = f.macs[0], os.path.join(f.a.home, "run", "engine-check.log")
+        text = lambda: open(log).read() if os.path.exists(log) else ""                     # noqa: E731
+        time.sleep(3)
+        c.ok("mac-b: ok, took" in text(), "every check is logged with how long it took", text())
+        pids = b.pids()
+        b.hang_engine()
+        end = time.time() + 20
+        while "would have restarted" not in text() and time.time() < end:
+            time.sleep(0.3)
+        c.ok("would have restarted this worker" in text(), "what it would have done is logged", text()[-600:])
+        st = f.a.status()
+        c.ok(b.pids() == pids and st["replans"] == 0 and st["nodes"][1]["health"]["state"] == "healthy", "and not done", st["events"])
+        h = json.loads(f.a.run("health", "--json").stdout)
+        row = next(n["health"] for n in h["nodes"] if n["name"] == "mac-b").get("engine_check") or {}
+        c.ok(row.get("would_restart", 0) >= 1 and row.get("max_ms") is not None, "`health --json` has the numbers to paste back", row)
     finally:
         f.w.close()
 

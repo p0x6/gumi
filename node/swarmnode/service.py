@@ -546,12 +546,22 @@ class Service:
         for key in self.health.undecided():
             with self.lock:
                 rd = self.redial.setdefault(key, [0, 0.0])
-                addrs = list(self.accepts.get(key, ()))
+                addrs = self._accept_addrs(key)
                 if now < rd[1] or not addrs or (key not in self.links and key not in self.held):
                     continue
                 n = rd[0]
                 rd[:] = [n + 1, float("inf")]               # one attempt at a time
             threading.Thread(target=self._redial_link, args=(key, addrs[n % len(addrs)], n), daemon=True).start()
+
+    def _accept_addrs(self, key):
+        """lock held.  Addresses at which this worker accepts: where it has done so, or else where
+        another worker of the same Mac has (so no firewall is in the way), with this one's port."""
+        own = list(self.accepts.get(key, ()))
+        l = self.links.get(key) or self.held.get(key)
+        port = (l.info or (l.before.info if l.before is not None else {})).get("port") if l is not None and not own else None
+        if port:
+            own = list(dict.fromkeys((a[0], int(port)) for (d, _), v in self.accepts.items() if d == key[0] for a in v))
+        return own
 
     def _redial_link(self, key, addr, n):
         try:
