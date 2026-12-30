@@ -210,8 +210,9 @@ Other numbers from the tests (all on the stand-in / pretend devices, none on a M
   of a model whose layer 4 is split over two files fetched 64% (2 of 3 files; the layers
   themselves are 48%: the rest is the reported overhead); headers cost about 500 bytes per
   shard by ranged requests.
-- Loads: with a pretend disk of 250 kB/s, a cold load of a 591 kB slice took 2.4 s, the warmed
-  one of 508 kB 0.0 s (the files had been read in the 3.5 s between plan and load).
+- Loads: with a pretend disk of 250 kB/s, a cold load of a 591 kB slice took 2.39 s, the warmed
+  one of 508 kB 0.04 s instead of about 2.03 s (its files had been read, in 2.04 s, during the
+  3.5 s between plan and load).
 - Memory: a 47 MB slice (numpy): resident memory 97 MB loaded, back to the 46 MB from before
   the load after an unload, twice in a row.
 - Steady output on the stall pattern of the real hop test with AWDL up (gaps: p95 68, p99 229,
