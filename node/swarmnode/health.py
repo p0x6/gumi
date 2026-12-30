@@ -94,7 +94,7 @@ class Peer:
         self.boot = None                # id of the worker process we know
         self.last_heard = now
         self.state, self.since, self.why = HEALTHY, now, None
-        self.left = False               # said goodbye
+        self.left = None                # "goodbye" or "revoked": it is not coming back by itself
         self.refused = None             # its port refuses: no process there
         self.closed_at = None           # its end closed the standing link
         self.stuck = None               # connected, but its engine does not answer
@@ -121,7 +121,7 @@ class Peer:
         """-> (state, code word for the reason)"""
         c = self.cfg
         if self.left:
-            return GONE, "goodbye"
+            return GONE, self.left
         if self.refused:
             return GONE, "refused"
         if self.stuck:
@@ -176,7 +176,7 @@ class Monitor:
                     b.update(deepest=GONE, cause=b["cause"] if b["cause"] in ("stuck", "refused") else "restarted")
                 p.det = Detector(self.cfg)
             p.boot = boot or p.boot
-            p.left, p.refused, p.closed_at, p.stuck, p.unreachable = False, None, None, None, False
+            p.left, p.refused, p.closed_at, p.stuck, p.unreachable = None, None, None, None, False
             p.announced, p.last_heard, p.probe_at, p.probe_fails = -1e18, now, None, 0
             p.probe_last, p.probe_soon = now, False
             return new
@@ -185,9 +185,9 @@ class Monitor:
         """Valid traffic.  Not from a worker already judged gone or whose link closed: that is a
         late message of a dead connection, and only a new connection (attached) brings it back."""
         with self.lock:
-            p = self._p(key)
-            if p.state == GONE or p.closed_at is not None:
-                return
+            p = self.peers.get(key)
+            if p is None or p.state == GONE or p.closed_at is not None:
+                return                          # (unknown: it never got past the greeting; nobody waits for it)
             p.last_heard = self.clock()
             p.unreachable = False
             if beat:
@@ -195,7 +195,13 @@ class Monitor:
 
     def goodbye(self, key):
         with self.lock:
-            self._p(key).left = True
+            self._p(key).left = "goodbye"
+
+    def revoked(self, key):
+        """The owner removed this Mac: gone at once, and not an incident."""
+        with self.lock:
+            self._p(key).left = "revoked"
+            self.blips.pop(key[0], None)
 
     def announce(self, key, seconds=60.0):
         with self.lock:
@@ -218,7 +224,9 @@ class Monitor:
 
     def hint(self, key, risky=None, wired=None):
         with self.lock:
-            p = self._p(key)
+            p = self.peers.get(key)
+            if p is None:
+                return
             p.risky = p.risky if risky is None else bool(risky)
             p.wired = p.wired if wired is None else bool(wired)
 

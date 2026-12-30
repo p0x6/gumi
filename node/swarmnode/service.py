@@ -501,7 +501,7 @@ class Service:
     def _health_changed(self, key, was, st, why):
         device, slot = key
         name = self._name(device) + ("" if slot == 0 else " (its second worker)")
-        if why == "goodbye":
+        if why in ("goodbye", "revoked"):
             return                                          # said and handled where it arrived
         if st == HL.HEALTHY:
             self.events.append((time.time(), "%s answers again" % name))
@@ -996,7 +996,7 @@ class Service:
         except Exception:
             return
         with self.lock:
-            links = list(self.links.values())
+            links = list(self.links.values()) + list(self.held.values())     # (its own end may have closed first)
         try:
             crl, roles = sec.lists()
             for l in links:
@@ -1009,6 +1009,13 @@ class Service:
                     self.banned.add(l.device)
                     self.note("%s was revoked: dropped" % self._name(l.device))
                 l.close("revoked")
+                if self.health is not None:
+                    self.health.revoked((l.device, l.slot))
+                    with self.lock:
+                        held = self.held.pop((l.device, l.slot), None)
+                    if held is not None:                    # its place is not kept
+                        held.kept, held.why_closed = False, "revoked"
+                        self._farewell(held)
                 self.revoked_kick = True                    # the planner thread retires every Coordinator
         self._changed()
 
