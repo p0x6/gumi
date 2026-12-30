@@ -489,11 +489,29 @@ def run_chat(a, out=None, say=None):
         kw = dict(shadow=bool(stand), hedge=bool(stand) and not a.no_hedge)
         if engine != "standin":
             kw.update(hang_s=a.hang_s, detect_ms=5000.0, hedge_ms=a.hedge_ms)
+        spec = int(getattr(a, "spec", 0) or 0)
+        if spec:
+            # pipelined speculation (SPECULATION.md): off unless asked for
+            hint = a.spec_draft if a.spec_draft in ("lens", "mtp") else None
+            kw.update(spec=spec, spec_hint=hint, spec_adapt=not a.spec_no_adapt, spec_min_accept=a.spec_min_accept)
         kw = {k: v for k, v in kw.items() if hasattr(Cfg, k)}
         cls = T.make_sampling_coordinator(*sample) if a.temperature > 0 else Coordinator
         events = []
         co = cls([w.addr for w in prim], [w.addr for w in stand], [], Cfg(**kw),
                  log=(lambda s: events.append((time.time(), s))) if not a.verbose else say)
+        if spec:
+            from swarmchain.draft import NGramDraft
+            caps = [(s.primary.info.get("draft") or {}) for s in co.slices]
+            if a.spec_draft == "ngram":
+                co.draft = NGramDraft()
+            elif a.spec_draft == "lens+ngram":
+                co.cfg.spec_hint, co.draft = "lens", NGramDraft()
+            say("speculation    : depth %d, draft %s%s (first slice offers %s, last slice offers %s)" % (
+                spec, a.spec_draft, "" if not a.spec_no_adapt else ", adaptive switch off",
+                ",".join(k for k, v in caps[0].items() if v) or "nothing",
+                ",".join(k for k, v in caps[-1].items() if v) or "nothing"))
+            if a.spec_draft == "mtp" and not caps[-1].get("mtp"):
+                say("speculation    : the last slice has no multi-token head (run draft_diagnose.py): no guesses will come")
         killed = {}
 
         def on_token(t, i, now):
@@ -526,6 +544,9 @@ def run_chat(a, out=None, say=None):
             chain["kill"] = {x: killed[x] for x in ("at_token", "pid", "layers", "pause_ms")}
         try:
             chain["coordinator_stats"] = {k: v for k, v in co.stats.items() if v}
+            chain["timing"] = co.timing()
+            if spec:
+                chain["speculation"] = dict(co.spec_numbers(), depth=spec, draft=a.spec_draft)
             chain["state"] = {addr: {k: v for k, v in st.items() if k in ("state_nbytes", "outbuf_nbytes", "len", "slice", "role", "rollbacks", "resets")}
                               for addr, st in co.worker_stats().items()}
         except Exception as ex:
@@ -614,6 +635,20 @@ def print_report(rep, say):
         c["first_token_s"] or 0, "%.1f" % c["tokens_per_s"] if c["tokens_per_s"] else "n/a",
         "%.1f" % c["median_gap_ms"] if c["median_gap_ms"] is not None else "n/a",
         "%.0f" % c["max_gap_ms"] if c["max_gap_ms"] is not None else "n/a"))
+    for r in c.get("timing") or ():
+        if "worker_ms" in r:
+            say("  slice %d       : round trip %.2f ms = worker %.2f (model %.2f, unembed %.2f) + link and framing %.2f"
+                "   [%d steps]" % (r["slice"], r["round_trip_ms"], r["worker_ms"], r["engine_ms"], r["unembed_ms"],
+                                   r["link_and_framing_ms"], r["steps"]))
+    sp = c.get("speculation")
+    if sp:
+        g = sp["hits"] + sp["misses"]
+        say("speculation    : depth %d, draft %s: %d guesses checked, %s right; %d slice steps thrown away (%.2f per token); %s" % (
+            sp["depth"], sp["draft"], g, "%.0f%%" % (100.0 * sp["hits"] / g) if g else "n/a", sp["wasted_steps"],
+            sp["wasted_steps"] / float(max(1, c["n_tokens"])), "on at the end" if sp["on"] else "SWITCHED OFF by the adaptive switch"))
+        if sp.get("T0_ms"):
+            say("                 without speculation %.1f ms/token by the slices' round trips; all guesses right would be "
+                "%.1f; break-even acceptance %.0f%%" % (sp["T0_ms"], sp["H_ms"], 100 * sp["break_even"]))
     if "kill" in c:
         k = c["kill"]
         say("kill           : primary of layers %d:%d killed after token %d; next token took %s ms" % (
@@ -1132,7 +1167,8 @@ def cmd_selftest(a):
                 system=None, think=False, max_tokens=40, slices=3, cuts=None, standbys="all", kill_after=0,
                 kill_slice=None, temperature=0.0, top_p=1.0, seed=0, reference="both", save_text=False,
                 no_hedge=False, hedge_ms=30.0, hang_s=30.0, load_timeout=120.0, reference_timeout=600.0,
-                force=False, download=False, verbose=False, fake_mlx=False)
+                force=False, download=False, verbose=False, fake_mlx=False,
+                spec=0, spec_draft="lens", spec_no_adapt=False, spec_min_accept=0.30)
 
     class Sink:
         def __init__(self):
@@ -1178,6 +1214,19 @@ def cmd_selftest(a):
     judge("stand-in chain with kill -9 after 8 tokens == single process", rep, sink, kill=True)
     rep, sink = run("standin sampling", temperature=0.8, top_p=0.9, seed=11, kill_after=8)
     judge("sampling (T=0.8, top-p 0.9, seed 11) in the coordinator, with a kill == single process", rep, sink, kill=True)
+    # pipelined speculation: the guesses of the stand-in drafts are mostly wrong, the tokens must not be
+    for draft, extra in (("lens", {}), ("mtp", dict(temperature=0.8, top_p=0.9, seed=11)), ("ngram", {})):
+        rep_s, sink_s = run("standin speculation " + draft, spec=2, spec_draft=draft, spec_no_adapt=True,
+                            kill_after=8, **extra)
+        judge("speculation (depth 2, draft %s%s) with a kill == single process" % (
+            draft, ", sampling" if extra else ""), rep_s, sink_s, kill=True)
+        if rep_s:
+            sp = rep_s["chain"].get("speculation") or {}
+            st = rep_s["chain"]["coordinator_stats"]
+            check("  guesses were made and checked, wrong ones rolled back",
+                  sp.get("guesses", 0) > 0 and (draft == "ngram" or st.get("spec_hints", 0) > 0),
+                  "%d guesses, %d right, %d wrong, %d hints from workers" % (
+                      sp.get("guesses", 0), sp.get("hits", 0), sp.get("misses", 0), st.get("spec_hints", 0)))
     rep2, _ = run("standin sampling seed", temperature=0.8, top_p=0.9, seed=12)
     if rep and rep2:
         check("  a different seed gives a different answer", rep["_ids"] != rep2["_ids"])
@@ -1230,6 +1279,18 @@ def cmd_selftest(a):
                 check("  engine stats came back from every worker (load time, weights)",
                       all(w["engine_load_s"] is not None and (w["weights_bytes"] or 0) > 0 for w in rep["workers"]),
                       "dtype on the wire %s" % rep["workers"][0]["hidden_dtype"])
+            if family == "hybrid":
+                # drafts of the MLX engine (early exit; multi-token head from a sidecar file)
+                mdir2 = make_fake_model(os.path.join(fake_root, family + "-mtp"), family, tokenizer_from=tdir, mtp=True)
+                for draft in ("lens", "mtp"):
+                    rep_s, sink_s = run("%s speculation %s" % (tag, draft), spec=2, spec_draft=draft,
+                                        spec_no_adapt=True, kill_after=6, **dict(kw, model=mdir2))
+                    judge("%s: speculation with the engine's %s draft + kill == one process" % (tag, draft),
+                          rep_s, sink_s, names=("manual", "stock"), kill=True)
+                    if rep_s:
+                        st = rep_s["chain"]["coordinator_stats"]
+                        check("  the engine's %s draft produced hints" % draft, st.get("spec_hints", 0) > 5,
+                              "%d hints, %d guesses checked" % (st.get("spec_hints", 0), st.get("spec_hits", 0) + st.get("spec_misses", 0)))
             if not layout:
                 rep, sink = run(tag + " sampling", temperature=0.7, top_p=0.95, seed=5, **kw)
                 judge("%s: sampling in the coordinator == one process" % tag, rep, sink)
@@ -1357,6 +1418,14 @@ def main(argv=None):
     ap.add_argument("--engine", default="mlx", help="mlx (default) or standin")
     ap.add_argument("--engine-module", default="engines.mlx_engine")
     ap.add_argument("--tokenizer", default=None, help="tokenizer folder for --engine standin / --selftest")
+    ap.add_argument("--spec", type=int, default=0, metavar="DEPTH",
+                    help="pipelined speculation: guess this many tokens ahead (0 = off; see SPECULATION.md)")
+    ap.add_argument("--spec-draft", default="lens", choices=["lens", "mtp", "ngram", "lens+ngram"],
+                    help="--spec: where guesses come from: lens = the first slice's early exit, mtp = the last "
+                         "slice's multi-token head, ngram = repeat table in the coordinator")
+    ap.add_argument("--spec-no-adapt", action="store_true", help="--spec: never switch speculation off")
+    ap.add_argument("--spec-min-accept", type=float, default=0.30,
+                    help="--spec: switch off below this acceptance rate (default 0.30)")
     ap.add_argument("--no-hedge", action="store_true")
     ap.add_argument("--hedge-ms", type=float, default=250.0)
     ap.add_argument("--hang-s", type=float, default=300.0)
