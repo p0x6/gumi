@@ -3,7 +3,9 @@
 single-process reference, for every mechanism combination, under random kill -9, SIGSTOP/SIGCONT,
 SIGTERM, slow-network injection and rewinds (edits).
 
-    python3 tests/test_invariant.py                 # default suite: 32 combinations x 3 seeds
+    python3 tests/test_invariant.py                 # default suite: (32 relayed + 16 direct + 32 relayed with
+                                                    #   speculation) combinations x 3 seeds
+    python3 tests/test_invariant.py --spec 1 --direct 0   # only the runs with pipelined speculation
     python3 tests/test_invariant.py --seeds 10      # more
     python3 tests/test_invariant.py --selfcheck     # prove the test can fail: injected bugs must be caught
     python3 tests/test_invariant.py --combo 1,1,0,1,neighbour --seed 7 -v     # one run, verbose
@@ -26,6 +28,7 @@ sys.path.insert(0, HERE)
 from swarmchain.harness import Fleet, set_net          # noqa: E402
 from swarmchain.coordinator import Coordinator, Cfg, Hang   # noqa: E402
 from swarmchain.engine import reference_generate       # noqa: E402
+import spechelp as spectest                             # noqa: E402  (tests/spechelp.py)
 
 SPLITS = {3: [(0, 4), (4, 8), (8, 12)], 2: [(0, 6), (6, 12)], 4: [(0, 3), (3, 6), (6, 9), (9, 12)]}
 COMBOS = list(itertools.product((0, 1), (0, 1), (0, 1), (0, 1), ("coord", "neighbour")))
@@ -67,8 +70,11 @@ class Farm:
         self.fleet.reap()
 
 
-def one_run(farm, combo, seed, verbose=False, stress=False, direct=False):
-    """Returns (ok, info).  Never raises for a test failure: reports it."""
+def one_run(farm, combo, seed, verbose=False, stress=False, direct=False, spec=None):
+    """Returns (ok, info).  Never raises for a test failure: reports it.
+    spec: None, or True to run the same scenario with pipelined speculation switched on
+    (depth 1-3, a draft of accuracy 0 / 0.5 / 0.9 / 1 or a worker's hint, greedy or sampled:
+    all drawn from the seed).  The tokens must equal the non-speculative reference exactly."""
     shadow, hedge, spare, goodbye, log = combo
     rng = random.Random(repr((seed, combo)))
     n_slices = rng.choice([3, 3, 3, 2, 4])
@@ -79,6 +85,8 @@ def one_run(farm, combo, seed, verbose=False, stress=False, direct=False):
               hang_s=15, rejoin_s=0.15, hello_s=1.0, pull_timeout=1.0,
               output_rule=rng.random() < 0.5, max_lag=rng.choice([0, 0, 1, 4]),
               direct=direct, ensure_ms=80)
+    sp = spectest.Plan(random.Random(repr((seed, combo, "spec"))), cfg) if spec else None
+    refgen = sp.reference if sp else reference_generate
     standbys = layers if (shadow or not spare) else []
     specs = list(layers) + list(standbys) + ([None] if spare else [])
     ws = farm.get(specs)
@@ -97,8 +105,12 @@ def one_run(farm, combo, seed, verbose=False, stress=False, direct=False):
                     nack_prob=rng.choice([0, 0.03]), sec=farm.sec)
     logs = []
     say = (lambda s: (logs.append("%.3f %s" % (time.time(), s)), verbose and print("    ", s)))
-    co = Coordinator([w.pin for w in ws[:n_slices]], [w.pin for w in ws[n_slices:n_slices + len(standbys)]],
-                     [w.pin for w in ws[n_slices + len(standbys):]], cfg, log=say, sec=farm.sec)
+    co = (sp.cls if sp else Coordinator)(
+        [w.pin for w in ws[:n_slices]], [w.pin for w in ws[n_slices:n_slices + len(standbys)]],
+        [w.pin for w in ws[n_slices + len(standbys):]], cfg, log=say, sec=farm.sec)
+    if sp:
+        sp.attach(co)
+        say("SPEC %s" % sp.what)
     timers = []
     lock = threading.Lock()
 
@@ -160,10 +172,16 @@ def one_run(farm, combo, seed, verbose=False, stress=False, direct=False):
         co.start(prompt)
         tokens = list(prompt)
         for si, n in enumerate(seg_len):
-            want = reference_generate(tokens, n)
+            want = refgen(tokens, n + (4 if sp else 0))
+            if sp:
+                sp.future(tokens + want)        # the oracle draft may look past the segment's end
+                want = want[:n]
             got = co.generate(n, on_token)
             if got != want:
                 ok, why = False, "MISMATCH in segment %d: got %s want %s" % (si, got, want)
+                break
+            if sp and co.tokens != tokens + got:
+                ok, why = False, "the released log holds something else than what was handed out"
                 break
             tokens += got
             if si + 1 < n_seg and rng.random() < (0.9 if stress else 0.6):
@@ -191,7 +209,8 @@ def one_run(farm, combo, seed, verbose=False, stress=False, direct=False):
     with lock:
         farm.give_back(used)
     info = dict(combo=combo, seed=seed, n_slices=n_slices, net=net, faults=sorted(sum(fault_at.values(), [])),
-                tokens=total, secs=round(time.time() - t0, 2), stats=stats, why=why, logs=logs)
+                tokens=total, secs=round(time.time() - t0, 2), stats=stats, why=why, logs=logs,
+                spec=sp.what if sp else "")
     return ok, info
 
 
@@ -592,14 +611,14 @@ DIRECTED = (directed_protocol, directed_stale_reply, directed_stale_rejoin, dire
             directed_direct_lost_push, directed_spot_check)
 
 
-def name(combo, direct=False):
+def name(combo, direct=False, spec=False):
     sh, he, sp, gb, log = combo
     return "%s shadow=%d hedge=%d spare=%d goodbye=%d log=%-9s" % (
-        "direct " if direct else "relayed", sh, he, sp, gb, "-" if direct else log)
+        "direct " if direct else ("relayed+spec" if spec else "relayed"), sh, he, sp, gb, "-" if direct else log)
 
 
 def suite(seeds, first_seed, combos, verbose, stress=False, stop_on_fail=False, env=None, with_directed=True,
-          modes=(False, True)):
+          modes=(False, True), spec=(False, True)):
     farm = Farm(env=env)
     fails, runs = [], 0
     t0 = time.time()
@@ -622,12 +641,16 @@ def suite(seeds, first_seed, combos, verbose, stress=False, stop_on_fail=False, 
     threading.Thread(target=dog, daemon=True).start()
     try:
         # direct mode has no coordinator-side log of hidden states, so "log" does not apply to it
-        plan = [(c, d) for d in modes for c in combos if not d or c[4] == "neighbour" or len(combos) == 1]
-        for combo, direct in plan:
+        plan = [(c, d, False) for d in modes for c in combos if not d or c[4] == "neighbour" or len(combos) == 1]
+        # speculation exists on the relayed path only: every relayed combination once more with it on
+        plan += [(c, False, True) for c in combos if True in spec and False in modes]
+        if False not in spec:
+            plan = [x for x in plan if x[2]]
+        for combo, direct, with_spec in plan:
             c_ok = 0
             for seed in range(first_seed, first_seed + seeds):
                 watchdog[0] = time.time()
-                ok, info = one_run(farm, combo, seed, verbose, stress, direct)
+                ok, info = one_run(farm, combo, seed, verbose, stress, direct, spec=with_spec)
                 runs += 1
                 c_ok += ok
                 for k, v in info["stats"].items():
@@ -636,13 +659,14 @@ def suite(seeds, first_seed, combos, verbose, stress=False, stop_on_fail=False, 
                     agg["fault_" + f] = agg.get("fault_" + f, 0) + 1
                 if not ok:
                     fails.append(info)
-                    print("FAIL %s seed=%d slices=%d net=%s faults=%s\n     %s" % (
-                        name(combo, direct), seed, info["n_slices"], info["net"], info["faults"], info["why"]), flush=True)
+                    print("FAIL %s seed=%d slices=%d net=%s faults=%s %s\n     %s" % (
+                        name(combo, direct, with_spec), seed, info["n_slices"], info["net"], info["faults"],
+                        info["spec"], info["why"]), flush=True)
                     if verbose:
                         print("\n".join("       " + l for l in info["logs"][-40:]))
                     if stop_on_fail:
                         raise StopIteration
-            print("%s  %d/%d ok" % (name(combo, direct), c_ok, seeds), flush=True)
+            print("%s  %d/%d ok" % (name(combo, direct, with_spec), c_ok, seeds), flush=True)
     except StopIteration:
         pass
     finally:
@@ -692,6 +716,8 @@ def main():
     ap.add_argument("--no-directed", action="store_true")
     ap.add_argument("--direct", default="both", choices=["0", "1", "both"],
                     help="data path for the random runs: 0 relayed through the coordinator, 1 worker to worker")
+    ap.add_argument("--spec", default="both", choices=["0", "1", "both"],
+                    help="pipelined speculation in the relayed random runs: 0 without, 1 only with, both")
     ap.add_argument("-v", action="store_true")
     a = ap.parse_args()
     if a.selfcheck:
@@ -711,7 +737,8 @@ def main():
         combos = []
     nfail, runs = suite(seeds, first, combos, a.v, a.stress, a.stop_on_fail,
                         with_directed=not a.no_directed and a.combo is None,
-                        modes={"0": (False,), "1": (True,), "both": (False, True)}[a.direct])
+                        modes={"0": (False,), "1": (True,), "both": (False, True)}[a.direct],
+                        spec={"0": (False,), "1": (True,), "both": (False, True)}[a.spec])
     print("INVARIANT %s" % ("HOLDS in all %d runs" % runs if nfail == 0 else "VIOLATED"))
     sys.exit(1 if nfail else 0)
 
