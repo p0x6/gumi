@@ -64,7 +64,7 @@ class VMac:
                  OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
         e.pop("SWARM_FAKE_MLX", None)
         e.update(self.world.env)
-        e.update(self.extra_env)
+        e.update({k: str(v) for k, v in self.extra_env.items()})
         e.update({k: str(v) for k, v in kw.items()})
         return e
 

@@ -468,6 +468,227 @@ def openai_endpoint(c):
         w.close()
 
 
+# =========================================================================== several conversations at once
+def together(fns):
+    """Run the callables at the same moment; -> their results in order (an exception is a result)."""
+    out = [None] * len(fns)
+    go = threading.Event()
+
+    def run(i, fn):
+        go.wait()
+        try:
+            out[i] = fn()
+        except Exception as e:
+            out[i] = e
+    ths = [threading.Thread(target=run, args=(i, fn)) for i, fn in enumerate(fns)]
+    for t in ths:
+        t.start()
+    go.set()
+    for t in ths:
+        t.join(180)
+    return out
+
+
+@test(fast=True)
+def concurrent_conversations(c):
+    """Four conversations interleaved through two Macs: each answer equals its solo run (greedy
+    and sampled), so nothing of one conversation entered another; follow-ups re-use each
+    conversation's own state; conversations without an id are told apart by their prefix; idle
+    state is forgotten least-recently-used first when more are kept than allowed."""
+    w = World()
+    try:
+        a = w.found("mac-a", 8000, SWARM_MAX_KEPT_CONVERSATIONS=5)
+        a.up()
+        b = w.join(a, "mac-b", 9000, SWARM_TEST_COMPUTE_MS=2)     # a slow second slice: the answers must overlap
+        b.up()
+        w.wait_status(a, serving(2, 2), what="serving")
+        qs = ["Tell me about swarms.", "What is a bee?", "Count to ten slowly.", "Why is the sky blue?"]
+        seeds = [None, 5, None, 9]
+
+        def ask(i, msgs, n=40):
+            kw = dict(max_tokens=n, user="u%d" % i)
+            if seeds[i] is not None:
+                kw.update(temperature=1.0, top_p=0.9, seed=seeds[i])
+            return api_chat(a, msgs, **kw)
+
+        def solo(i, r, n=40):
+            p = r["swarm"]["prompt_token_ids"]
+            return reference_generate(p, n, MODEL) if seeds[i] is None else ref_sampled(p, n, 1.0, 0.9, seeds[i], 64)
+        m = [[{"role": "user", "content": q}] for q in qs]
+        r1 = together([lambda i=i: ask(i, m[i]) for i in range(4)])
+        bad = [x for x in r1 if isinstance(x, Exception)]
+        if bad:
+            raise Failed("a concurrent request failed: %s" % bad[0])
+        c.ok(all(r1[i]["swarm"]["token_ids"] == solo(i, r1[i]) for i in range(4)),
+             "four interleaved conversations (two greedy, two sampled): every answer == its solo run")
+        c.ok(max(r["swarm"]["concurrent"] for r in r1) >= 3 and len({r["swarm"]["conversation"] for r in r1}) == 4,
+             "they really ran at the same time, each in a conversation of its own",
+             [(r["swarm"]["conversation"], r["swarm"]["concurrent"]) for r in r1])
+        # second turns, again all at once: each continues from its OWN state
+        m2 = [m[i] + [{"role": "assistant", "content": r1[i]["choices"][0]["message"]["content"]},
+                      {"role": "user", "content": "And then? (%d)" % i}] for i in range(4)]
+        r2 = together([lambda i=i: ask(i, m2[i]) for i in range(4)])
+        if any(isinstance(x, Exception) for x in r2):
+            raise Failed("a concurrent follow-up failed: %s" % [x for x in r2 if isinstance(x, Exception)][0])
+        ok_reuse = all(r2[i]["usage"]["prompt_tokens_details"]["cached_tokens"] ==
+                       len(r1[i]["swarm"]["prompt_token_ids"]) + len(r1[i]["swarm"]["token_ids"]) - 1 for i in range(4))
+        c.ok(ok_reuse and all(r2[i]["swarm"]["conversation"] == r1[i]["swarm"]["conversation"] for i in range(4)),
+             "interleaved follow-ups: each re-uses everything its own conversation had computed")
+        c.ok(all(r2[i]["swarm"]["token_ids"] == solo(i, r2[i]) for i in range(4)),
+             "interleaved follow-ups: every answer == its solo run on the same ids")
+        st = a.status()["conversations"]
+        c.ok(st["kept"] == 4 and st["active"] == 0 and st["max_active"] == 4 and
+             all(x["state_bytes_est"] == st["per_conversation_bytes"] + st["per_token_bytes"] * x["tokens"] and
+                 x["state_bytes_measured"] > 0 and x["session"] for x in st["list"]) and
+             st["state_bytes_est"] == sum(x["state_bytes_est"] for x in st["list"]),
+             "status lists the kept conversations with tokens and state size (estimate and measured), never text", st)
+        c.ok("swarm" not in json.dumps(st).lower() and "u0" not in json.dumps(st),
+             "status does not carry prompts or the session ids clients chose")
+        # the same session id twice at once: one after the other, in the same conversation
+        rr = together([lambda: ask(0, m[0]), lambda: ask(0, m[0])])
+        c.ok(not any(isinstance(x, Exception) for x in rr) and rr[0]["swarm"]["conversation"] == rr[1]["swarm"]["conversation"]
+             and rr[0]["swarm"]["token_ids"] == rr[1]["swarm"]["token_ids"] == r1[0]["swarm"]["token_ids"],
+             "two requests with one session id are answered in turn by the same conversation")
+        # no ids: told apart by content
+        def anon(msgs, **kw):
+            body = dict(messages=msgs, swarm_return_ids=True, temperature=0, max_tokens=20)
+            body.update(kw)
+            code, r = a.http("POST", "/v1/chat/completions", body)
+            if code != 200:
+                raise Failed("HTTP %s: %s" % (code, r))
+            return r
+        x1 = anon([{"role": "user", "content": "Alpha question, quite long."}])
+        y1 = anon([{"role": "user", "content": "Something else entirely."}])
+        c.ok(x1["swarm"]["conversation"] != y1["swarm"]["conversation"],
+             "without ids: an unrelated request gets a conversation of its own instead of rolling another back")
+        x2 = anon([{"role": "user", "content": "Alpha question, quite long."},
+                   {"role": "assistant", "content": x1["choices"][0]["message"]["content"]},
+                   {"role": "user", "content": "more"}])
+        c.ok(x2["swarm"]["conversation"] == x1["swarm"]["conversation"] and
+             x2["usage"]["prompt_tokens_details"]["cached_tokens"] ==
+             len(x1["swarm"]["prompt_token_ids"]) + len(x1["swarm"]["token_ids"]) - 1,
+             "without ids: a follow-up finds its conversation and re-uses all of it", x2["usage"])
+        x3 = anon([{"role": "user", "content": "Something else entirely."}])
+        c.ok(x3["swarm"]["conversation"] == y1["swarm"]["conversation"] and
+             x3["usage"]["prompt_tokens_details"]["cached_tokens"] == len(y1["swarm"]["prompt_token_ids"]),
+             "without ids: the same question again goes to the conversation with the longest common prefix")
+        st = a.status()["conversations"]
+        c.ok(st["kept"] <= 5 and st["evicted"] >= 1,
+             "more conversations than may be kept: the least recently used idle ones were forgotten", st)
+        code, r = a.http("POST", "/v1/chat/completions", dict(messages=m[3], temperature=0, max_tokens=5),
+                         headers={"X-Swarm-Session": "hdr"})
+        code2, r2b = a.http("POST", "/v1/chat/completions", dict(messages=m[3], temperature=0, max_tokens=5),
+                            headers={"X-Swarm-Session": "hdr"})
+        c.ok(code == 200 and code2 == 200 and r2b["swarm"]["conversation"] == r["swarm"]["conversation"] and
+             r2b["usage"]["prompt_tokens_details"]["cached_tokens"] > 0,
+             "the X-Swarm-Session header names a conversation too", (code, code2))
+    finally:
+        w.close()
+
+
+def concurrent_streams(mac, prompts, n_tokens, after, action):
+    """Several streamed greedy answers at once; action() runs once, when the first of them has
+    shown `after` chunks.  -> list of dicts like stream_and's."""
+    fired = []
+
+    def one(i):
+        def on_chunk(obj, n):
+            if n == after and not fired:
+                fired.append(1)
+                threading.Thread(target=action, daemon=True).start()
+        body = dict(messages=[{"role": "user", "content": prompts[i]}], temperature=0, max_tokens=n_tokens,
+                    swarm_return_ids=True, user="s%d" % i)
+        code, chunks, raw = mac.sse(body, timeout=150, on_chunk=on_chunk)
+        err = next((x["error"]["message"] for x in chunks if isinstance(x, dict) and "error" in x), None)
+        if code != 200:
+            err = raw
+        sw = next((x["swarm"] for x in chunks if isinstance(x, dict) and "swarm" in x), None)
+        notes = [l[2:].strip() for l in raw.splitlines() if l.startswith(": ")]
+        return dict(ids=sw and sw.get("token_ids"), err=err, rec=sw and sw.get("recoveries"),
+                    prompt=sw and sw.get("prompt_token_ids"), notes=notes)
+    return together([lambda i=i: one(i) for i in range(len(prompts))])
+
+
+@test()
+def concurrent_conversations_survive_a_mac_leaving(c):
+    """Three conversations in flight when a Mac is killed: with no spare the model is laid out
+    again ONCE and all three continue to exactly their solo answers; when the Macs that remain
+    cannot hold the model all three stop with the message; with a spare all three carry on."""
+    prompts = ["Tell me a long story.", "Explain bees in detail.", "List many numbers."]
+    w = World()
+    try:
+        a, b, cc = three(w, "none")
+        for m_ in (b, cc):
+            m_.extra_env["SWARM_TEST_COMPUTE_MS"] = "1"
+        st = w.wait_status(a, serving(3, 2), what="serving on two of three Macs")
+        victim = b if layers_of(st, "mac-b") else cc
+        mark = len(a.output())
+        rs = concurrent_streams(a, prompts, 220, 30, victim.kill)
+        if any(isinstance(x, Exception) for x in rs):
+            raise Failed("a stream failed: %s" % [x for x in rs if isinstance(x, Exception)][0])
+        c.ok(all(r["err"] is None and r["ids"] == reference_generate(r["prompt"], 220, MODEL) for r in rs),
+             "a Mac killed under three conversations (no spare): all three finish with their solo answers",
+             [(r["err"], r["rec"]) for r in rs])
+        log = a.output()[mark:]
+        c.ok(log.count("re-plan: ") == 1 and sum(1 for r in rs if r["rec"]) == 3,
+             "the model was laid out again exactly once, and every conversation resumed on it",
+             (log.count("re-plan: "), [r["rec"] for r in rs]))
+        c.ok(sum(1 for r in rs if any("A Mac left" in n for n in r["notes"])) == 1 and
+             sum(1 for r in rs if any("laid out again" in n for n in r["notes"])) == 2,
+             "one conversation announces the re-plan, the others say they are replaying on it",
+             [r["notes"] for r in rs])
+        # now the remaining two cannot hold it once another leaves
+        st = w.wait_status(a, serving(2, 2), timeout=25, what="serving on the two that remain")
+        other = cc if victim is b else b
+        rs = concurrent_streams(a, prompts, 400, 30, other.kill)
+        c.ok(all(not isinstance(r, Exception) and r["err"] and "Not enough memory" in r["err"] for r in rs),
+             "when what remains cannot hold the model, every conversation in flight stops with the reason",
+             [r if isinstance(r, Exception) else r["err"] for r in rs])
+        st = w.wait_status(a, lambda s: s["conversations"]["active"] == 0, timeout=15, what="no conversation left active")
+        c.ok(st["serving"] is False and st["conversations"]["waiting"] == 0, "nothing is left running or waiting", st["conversations"])
+    finally:
+        w.close()
+    w = World()
+    try:
+        a, b, cc = three(w, "spare")
+        st = w.wait_status(a, lambda s: serving(3, 2)(s) and any(h["role"] == "spare" for n in s["nodes"] for h in n["held"]),
+                           timeout=30, what="serving with a warm spare")
+        victim = b if layers_of(st, "mac-b") else cc
+        for m_ in (b, cc):
+            m_.extra_env["SWARM_TEST_COMPUTE_MS"] = "1"
+        mark = len(a.output())
+        rs = concurrent_streams(a, prompts, 200, 30, victim.kill)
+        if any(isinstance(x, Exception) for x in rs):
+            raise Failed("a stream failed: %s" % [x for x in rs if isinstance(x, Exception)][0])
+        c.ok(all(r["err"] is None and r["ids"] == reference_generate(r["prompt"], 200, MODEL) for r in rs),
+             "a Mac killed under three conversations (warm spare): all three finish with their solo answers",
+             [(r["err"], r["rec"]) for r in rs])
+        c.ok("re-plan: " not in a.output()[mark:] and not any(r["rec"] for r in rs),
+             "the spare took over inside every conversation's chain: no re-plan, no reload",
+             a.output()[mark:][-800:])
+    finally:
+        w.close()
+
+
+
+@test()
+def concurrency_throughput_with_real_timings(c):
+    """The idle-time argument, measured: with 8 ms of compute per slice and 4.65 ms each way on
+    the link (the real Macs' numbers) four conversations give well over twice the tokens/s of
+    one, and they are served evenly."""
+    import bench_concurrency as B
+    rows = B.measure(2, [1, 4], 60, say=lambda s: None)
+    one, four = rows[0], rows[1]
+    c.ok(four["aggregate_tok_s"] >= 2.2 * one["aggregate_tok_s"],
+         "2 Macs: 4 conversations give %.1f tok/s against %.1f for one (ideal %.1f / %.1f)" % (
+             four["aggregate_tok_s"], one["aggregate_tok_s"], four["ideal_tok_s"], one["ideal_tok_s"]), rows)
+    c.ok(four["slowest_tok_s"] >= 0.85 * four["fastest_tok_s"],
+         "the four are served evenly (slowest %.1f, fastest %.1f tok/s)" % (four["slowest_tok_s"], four["fastest_tok_s"]))
+    c.ok(one["aggregate_tok_s"] >= 0.75 * one["ideal_tok_s"],
+         "one conversation alone is within 25%% of what the injected timings allow (%.1f of %.1f tok/s)" % (
+             one["aggregate_tok_s"], one["ideal_tok_s"]))
+
+
 # =========================================================================== M3
 def stream_and(mac, n_tokens, after, action, prompt="Tell me a long story."):
     """Start a streamed greedy answer; after `after` chunks run action() in the background.

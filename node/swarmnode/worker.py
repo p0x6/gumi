@@ -112,6 +112,16 @@ class NodeWorker(Worker):
         s.used = time.time()
         return s
 
+    def _tx(self, c, h, r, payload=b"", out=False):
+        """TEST ONLY path: swarmchain's artificial reply delay sleeps in the computing thread, which
+        holds the engine lock, so an emulated link would keep the emulated GPU busy.  Here the
+        delayed reply goes through the connection's own delay queue instead and the engine is free
+        for the next conversation, as with a real link."""
+        if out and (self.hop_delay or self.hop_jitter or self.stall_prob) and not (h.get("dm") or h.get("direct")):
+            c.send_later(self._delay(), r, payload)
+            return
+        super()._tx(c, h, r, payload, out)
+
     def _apply(self, c, s, pos, iids, x, tokens, conf):
         if self.test_compute:                   # TEST ONLY: the stand-in takes as long as a real slice would,
             time.sleep(self.test_compute)       # inside the engine lock (one GPU: one step at a time)
