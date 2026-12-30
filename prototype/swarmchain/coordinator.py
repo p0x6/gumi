@@ -1112,7 +1112,10 @@ class Coordinator:
                     ev = self.q.get_nowait()
                 except queue.Empty:
                     ev = None
-            if hang and time.time() - self.last_progress > self.cfg.hang_s:
+            t = time.time()
+            if t - now > 1.0:               # one round takes 50 ms: WE were not running (asleep, suspended), and
+                self.last_progress = min(t, self.last_progress + (t - now) - 0.25)    # that is not a lack of progress
+            if hang and t - self.last_progress > self.cfg.hang_s:
                 raise Hang("no progress for %.0f s waiting for %s; layout=%s pool=%s lost=%s" % (
                     self.cfg.hang_s, what, [(s.idx, s.done, s.primary, s.standby) for s in self.slices],
                     self.pool, list(self.lost)))

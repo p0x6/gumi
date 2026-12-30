@@ -306,6 +306,7 @@ class Service:
         self.health = None              # None: the fixed time-outs above (--old-timeouts)
         if health is not None:
             self.health = HL.Monitor(health, on_blip=self._hist_blip)
+            self.health.on_check = self._engine_checked
             self.detect_ms = 1e12       # silence is judged by self.health, not by one number
         self.held = {}                  # (device, slot) -> Link that broke off and whose place is kept
         self.accepts = {}               # (device, slot) -> addresses at which it has accepted us
@@ -381,8 +382,8 @@ class Service:
         if t == "attach":
             if device is None:
                 device = str(h.get("name") or "node")       # --insecure: whatever the node calls itself
-            slot = int(h.get("slot") or 0)
-            if device in self.banned:
+            slot = h.get("slot") or 0
+            if device in self.banned or type(slot) is not int or not 0 <= slot < 8:     # (two are used)
                 netio.close(sock)
                 return
             if h.get("nonce"):
@@ -407,7 +408,7 @@ class Service:
             old = self.links.get((device, slot)) or self.held.get((device, slot))
             self.links[(device, slot)] = link
             if self.health is not None and old is not None:
-                link.before = old if old.info else old.before                           # the same process on a new connection? (_same_as_before)
+                link.before = old if old.info else old.before      # the same process on a new connection? (_same_as_before)
         if old is not None and old.alive:
             old.close("replaced by a new connection")
         threading.Thread(target=self._link_reader, args=(link,), daemon=True).start()
@@ -425,7 +426,10 @@ class Service:
         except (EOFError, OSError, ValueError):
             pass
         finally:
-            keep = (self.health is not None and link.ready() and not link.leaving and link.why_closed is None
+            # whose place may be kept?  This link's; or, if it ended before its worker had said who it
+            # is, that of the link it was to replace
+            kept = link if link.ready() else link.before
+            keep = (self.health is not None and kept is not None and not kept.leaving and link.why_closed is None
                     and not self.stop.is_set() and link.device not in self.banned)
             link.alive = False
             for box in list(link.waits.values()):
@@ -438,13 +442,17 @@ class Service:
                 key = (link.device, link.slot)
                 if self.links.get(key) is link:
                     del self.links[key]
-                    if keep:                                # its end broke off without a word: is the Mac gone?
-                        link.kept = True
-                        self.held[key] = link
+                    if keep and self.health.state(key) != HL.GONE:      # its end broke off without a word: is the Mac gone?
+                        kept.kept, kept.why_closed = True, None
+                        self.held[key] = kept
                         self.redial[key] = [0, 0.0]
                         self.health.closed(key)
-            if not link.kept:
+            if not (keep and kept.kept):
                 self._farewell(link)
+                b = link.before
+                if b is not None and not link.ready():      # nobody will take its "online" over any more
+                    b.why_closed = link.why_closed
+                    self._hist_gone(b)
 
     def _farewell(self, link):
         self._hist_gone(link)
@@ -470,6 +478,9 @@ class Service:
         elif held is not None:
             held.kept, held.why_closed = False, "it started again" if new else held.why_closed
             self._farewell(held)
+        elif old is not None and old.hist_online:           # another process took the place of a link that still stood
+            old.why_closed = "it started again"
+            self._hist_gone(old)
         return same
 
     def _health_loop(self):
@@ -513,10 +524,13 @@ class Service:
             link, held = self.links.get(key), self.held.pop(key, None) if st == HL.GONE else None
         if st == HL.GONE:
             if why == "stuck" and link is not None:
-                self.note("%s is connected but its engine does not answer: starting its worker again" % name)
-                link.send({"t": "restart", "why": "no answer to the engine check"})
+                if self.net.sec is not None:
+                    self.note("%s is connected but its engine does not answer: starting its worker again" % name)
+                    link.send({"t": "restart", "why": "no answer to the engine check"})
+                else:                                       # (nobody can prove to be the coordinator: worker._dispatch2)
+                    self.note("%s is connected but its engine does not answer: start it again there" % name)
             text = {"stuck": "its engine is stuck", "announced": "it announced that it was leaving",
-                    "refused": None, "closed": None}.get(why, "no answer for %.0f s" % (
+                    "refused": None, "closed": "its connection ended and it did not come back"}.get(why, "no answer for %.0f s" % (
                         self.health.row(key)["last_heard_s"]))
             if held is not None:
                 held.kept, held.why_closed = False, text
@@ -572,27 +586,56 @@ class Service:
             a.insert(0, addr)
             del a[4:]
 
-    def _ask_others(self, key):
-        """Three Macs or more: can another one reach it?  Two: there is nobody to ask."""
+    def _helpers(self, key):
+        """Which other Macs can say something about this one?  -> [(link, addresses to try, port)].
+        Only one on the same network (the same first three numbers of an IPv4 address): that a Mac
+        cannot reach an address of a cable or a network it is not on says nothing."""
+        net = lambda a: str(a).rsplit(".", 1)[0]                                    # noqa: E731
+        usable = lambda info: [i["addr"] for i in info.get("ifaces") or []          # noqa: E731
+                               if i.get("addr") and i.get("kind") not in ("loopback", "thunderbolt", "link-local")]
         with self.lock:
-            addrs = self.accepts.get(key)
-            helpers = [l for (d, s), l in self.links.items() if s == 0 and l.ready() and l.info.get("boot")
-                       and d not in (key[0], self.local_device) and self.health.state((d, 0)) == HL.HEALTHY]
-        if not addrs or not helpers:
-            return
-        addr = addrs[0]
+            quiet = self.links.get(key) or self.held.get(key)
+            if quiet is not None and not quiet.info:
+                quiet = quiet.before
+            others = [l for (d, s), l in self.links.items() if s == 0 and l.ready() and l.info.get("boot")
+                      and d not in (key[0], self.local_device)]
+            ever = bool(self.accepts.get(key))
+        if quiet is None or not ever or self.net.sec is None:       # (it never accepted us: why should it accept them?)
+            return []
+        port = (quiet.info.get("ports") or {}).get(str(key[1])) or quiet.info.get("port")
+        out = []
+        for l in others:
+            near = {net(a) for a in usable(l.info)}
+            hosts = [a for a in usable(quiet.info) if net(a) in near]
+            if hosts and port and self.health.state((l.device, 0)) == HL.HEALTHY:
+                out.append((l, hosts[:3], int(port)))
+        return out
 
+    def _ask_others(self, key):
+        """Three Macs or more: can another one reach it?  Two: there is nobody to ask.  What others say
+        only shortens the wait, and only when nobody asked can reach it AND our own attempts since
+        it went quiet have failed too.  "Refused" counts only when we meet it ourselves."""
         def ask():
             while key in self.health.undecided() and not self.stop.is_set():
-                r = helpers[0].request({"t": "reach", "host": addr[0], "port": addr[1],
-                                        "device": key[0] if self.net.sec else None}, 2.0)
-                res = (r or {}).get("result")
-                if res == "refused":
-                    self.health.refused(key)
-                elif res is not None:
-                    self.health.unreachable(key, res == "no")
+                answers, threads = [], []
+                for l, hosts, port in self._helpers(key)[:3]:
+                    def one(l=l, hosts=hosts, port=port):
+                        r = l.request({"t": "reach", "hosts": hosts, "port": port, "device": key[0]}, 4.0)
+                        answers.append((r or {}).get("result"))
+                    threads.append(threading.Thread(target=one, daemon=True))
+                    threads[-1].start()
+                for t in threads:
+                    t.join(5.0)
+                self._heard_from_others(key, answers)
                 time.sleep(0.5)
-        threading.Thread(target=ask, daemon=True).start()
+        if self._helpers(key):
+            threading.Thread(target=ask, daemon=True).start()
+
+    def _heard_from_others(self, key, answers):
+        with self.lock:
+            tried = self.redial.get(key, [0])[0]
+        said = [a for a in answers if a is not None]        # (no answer, or "not allowed": no evidence)
+        self.health.unreachable(key, bool(said) and all(a in ("no", "refused") for a in said) and tried >= 3)
 
     def _check_engines(self):
         """Connected but stuck?  Ask each worker that holds layers to run one tiny step (idle), or
@@ -608,6 +651,25 @@ class Service:
             how = self.health.probe_due(key, self.busy)
             if how:
                 l.send({"t": "probe", "how": how})
+
+    def _engine_checked(self, rec):
+        """Every engine check in a file of its own; what is not as it should be also in the node's log."""
+        name = "%s%s" % (self._name(rec["device"]), "" if rec["slot"] == 0 else " (second worker)")
+        line = "%s %s: %s%s" % (time.strftime("%Y-%m-%d %H:%M:%S"), name,
+                                rec["bad"] or ("busy for %.1f s" % rec["running_s"] if rec["running_s"] is not None else "ok"),
+                                ", took %.1f ms" % rec["took_ms"] if rec["took_ms"] is not None else "")
+        if rec["action"]:
+            line += "; " + rec["action"]
+        try:
+            p = os.path.join(self.home.run, "engine-check.log")
+            if os.path.exists(p) and os.path.getsize(p) > 1 << 20:
+                os.replace(p, p + ".old")
+            with open(p, "a") as f:
+                f.write(line + "\n")
+        except OSError:
+            pass
+        if rec["action"]:
+            self.note("engine check: " + line.split(" ", 2)[2])
 
     def _hist_blip(self, rec):
         if self.history is not None:
@@ -689,7 +751,8 @@ class Service:
             return
         if t == "probe_ack":
             if self.health is not None:
-                self.health.probe_reply((link.device, link.slot), h.get("ok", True), h.get("busy_s"), h.get("busy_n") or 0)
+                self.health.probe_reply((link.device, link.slot), h.get("ok", True), h.get("busy_s"), h.get("busy_n") or 0,
+                                        h.get("took_s"), h.get("why"))
             return
         if t in ("load_ack", "unload_ack", "reach_ack"):
             if t == "load_ack" and h.get("ok"):
@@ -792,9 +855,11 @@ class Service:
 
     def _hist_gone(self, link):
         """The end of an "online": "offline" if it was announced or is our doing, else "dropped"."""
+        if link.why_closed == "replaced by a new connection":
+            return                                          # the new one takes the "online" over (_attached)
         with self.hist_lock:
             was, link.hist_online = link.hist_online, False
-        if not was or link.why_closed == "replaced by a new connection":
+        if not was:
             return
         why = link.why_closed or ""
         if link.leaving:

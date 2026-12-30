@@ -69,6 +69,17 @@ class VMac:
         t = time.time()
         self.net(**{"from": t, "to": t + seconds, "rto": rto})
 
+    def end(self, how="reset", side="both", away=0.0, down=False):
+        """Every connection of this Mac ends now (testnet.py), and for `away` seconds from now it is
+        off the network besides."""
+        t = time.time()
+        self.net(**{"end": t, "how": how, "side": side, "from": t, "to": t + away, "rto": 1.0, "down": down})
+
+    def away_then_end(self, seconds, how="reset", side="both"):
+        """Silence first; the connections end when it is back."""
+        t = time.time()
+        self.net(**{"from": t, "to": t + seconds, "rto": 1.0, "end": t + seconds, "how": how, "side": side})
+
     def half_open(self):
         self.net(cut=time.time())
 

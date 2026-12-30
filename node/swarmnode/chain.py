@@ -18,6 +18,7 @@
               GONE: NeedReplan.  Reconnected in time: "resume" says how far the worker's state
               goes and only what is missing is sent (../HEALTH.md)
 """
+import queue
 import threading
 import time
 
@@ -49,6 +50,19 @@ class NeedReplan(RuntimeError):
         self.device, self.leaving = device, leaving
 
 
+class _Over(queue.Queue):
+    """What a closed Coordinator's queue is replaced by: a connection that a dialling thread still
+    delivers is closed instead of being kept by nobody."""
+
+    def put(self, ev, *a, **kw):
+        for x in ev:
+            if hasattr(x, "recv") and hasattr(x, "close"):
+                try:
+                    x.close()
+                except OSError:
+                    pass
+
+
 class ChainCoordinator(Coordinator):
     def __init__(self, chain, standbys=(), spares=(), cfg=None, sec=None, log=None, dialer=None,
                  fits=None, top_k=64, grace_s=3.0, path_key=None, health=None, on_stall=None):
@@ -60,7 +74,7 @@ class ChainCoordinator(Coordinator):
         self.top_k = int(top_k)
         self.health = health            # health.Monitor, or None: the fixed time-outs of Cfg
         self.on_stall = on_stall or (lambda device: None)       # an answer is waiting for this Mac
-        self.stalled = {}               # slice index -> (peer key, tokens replayed before)
+        self.stalled = {}               # slice index -> [tokens replayed before, {peer key}]
         self.ticked = None              # when _timers last ran
         self.gone = {}                  # slice index -> why its worker was given up
         self.sample = None              # None = greedy, else (temperature, top_p, seed)
@@ -181,11 +195,15 @@ class ChainCoordinator(Coordinator):
         return (dev_of(rep.addr), rep.addr[1])
 
     def _hold(self, rep):
-        """Its connection ended: it keeps its slice while it is dialled again."""
+        """Its connection ended: it keeps its slice while it is dialled again.  How long depends on
+        how long the Mac has owed us something, not on when this connection was last used: between
+        questions that can be hours ago, and says nothing."""
         self.stats["holds"] = self.stats.get("holds", 0) + 1
         self._note("hold %s: its connection ended, dialling again" % (rep,))
         self.by_conn.pop(rep.conn, None)
         rep.conn.close()
+        now = time.time()
+        rep.last_heard = max(rep.last_heard, rep.wait_since) if rep.outstanding > 0 else now
         rep.broken, rep.next_dial = True, 0.0
         rep.outstanding, rep.synced = 0, False
         rep.asked = rep.due = None
@@ -194,12 +212,14 @@ class ChainCoordinator(Coordinator):
         if self.health is not None:
             away, self.ticked = now - (self.ticked or now), now
             if away > 1.0:                                   # WE were not running: that is not their silence
-                for r in {r for s in self.slices for r in (s.primary, s.standby) if r is not None}:
-                    r.last_heard += away
-                    r.wait_since += away
+                for r in {r for s in self.slices for r in (s.primary, s.standby) if r is not None} | set(self.greeting):
+                    r.last_heard = min(now, r.last_heard + away)     # (what was read since we are back is
+                    r.wait_since = min(now, r.wait_since + away)     # newer: never later than now)
         nxt = super()._timers(now)
         if self.health is not None:
             for s in self.slices:
+                if s.pending is None:
+                    self._moving(s.idx)                      # nobody waits for this slice any more
                 for r in (s.primary, s.standby):
                     if r is not None and not r.leaving:
                         self._watch(s, r, now)
@@ -217,8 +237,12 @@ class ChainCoordinator(Coordinator):
         broken = getattr(r, "broken", False)
         waiting = broken or r.outstanding > 0
         why = H.why(key)
-        if why == "goodbye":
-            return                                           # the planned hand-off is under way
+        if why == "goodbye":                                 # the planned hand-off is under way, unless this
+            if broken or waiting and H.grade(key, now - max(r.last_heard, r.wait_since)) >= HL.PROBABLY_GONE:
+                if r is s.primary and not self._ready_copy(s):      # connection cannot carry it any more
+                    self.gone[s.idx] = why
+                self._drop(r, "it said goodbye and its connection ended", hard=True)
+            return
         # the Mac as a whole, or this one connection: whichever looks worse
         st = max(H.state(key), H.grade(key, now - max(r.last_heard, 0 if broken else r.wait_since)) if waiting else 0,
                  HL.SUSPECT if broken else 0)
@@ -227,10 +251,11 @@ class ChainCoordinator(Coordinator):
             return
         P = r is s.primary
         if P and s.pending is not None:
-            if s.idx not in self.stalled:
-                self.stalled[s.idx] = (key, self.stats["replayed"])
+            st0 = self.stalled.setdefault(s.idx, [self.stats["replayed"], set()])
+            if key not in st0[1]:                            # (a second worker of the slice may stall after the first)
+                st0[1].add(key)
                 self.on_stall(key[0])
-            H.stall(key, id(self), st)
+            H.stall(key, (id(self), s.idx), st)
             s.suspect = True                                 # a spare with these layers gets ready (see _candidates)
         if st == HL.GONE or (st == HL.PROBABLY_GONE and P and self._ready_copy(s)):
             if P:
@@ -238,6 +263,7 @@ class ChainCoordinator(Coordinator):
                     H.outcome(key, "failed_over")
                 else:
                     self.gone[s.idx] = why or "silent"
+                    H.gave_up(key, why)
             self._drop(r, "%s (%s)" % (HL.NAMES[st], why or "this connection is silent"), hard=True)
             return
         if waiting and not getattr(r, "redialling", False) and now >= getattr(r, "next_dial", 0.0):
@@ -316,13 +342,22 @@ class ChainCoordinator(Coordinator):
     def _moving(self, idx):
         """The slice delivered (or nobody waits for it any more): the stall is over."""
         if idx in self.stalled:
-            key, n = self.stalled.pop(idx)
-            self.health.unstall(key, id(self), self.stats["replayed"] - n)
+            n, keys = self.stalled.pop(idx)
+            for key in keys:
+                self.health.unstall(key, (id(self), idx), self.stats["replayed"] - n)
 
     def close(self):
         for i in list(self.stalled):
             self._moving(i)
         super().close()
+        old, self.q = self.q, _Over()                        # a dial that succeeds from now on finds nobody here
+        while True:
+            try:
+                ev = old.get_nowait()
+            except queue.Empty:
+                break
+            if ev[0] in ("redial", "conn"):
+                self.q.put(ev)
 
     def _promote(self, s, why):
         P = s.primary
@@ -383,7 +418,7 @@ class ChainCoordinator(Coordinator):
                 continue
             if s.idx in self.gone:
                 raise NeedReplan("the Mac holding layers %d–%d went away" % (s.layers[0], s.layers[1]),
-                                 device=self.last_device.get(s.idx))
+                                 device=self.last_device.get(s.idx), leaving=self.gone[s.idx] == "goodbye")
             since = self._holes.setdefault(s.idx, now)
             if now - since >= self.grace_s and self.connecting and now - since < self.grace_s + 3.0:
                 continue                                     # a worker is being dialled again (perhaps over another

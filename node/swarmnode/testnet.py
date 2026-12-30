@@ -9,11 +9,20 @@ or dialled, then runs through a relay inside the process, and the relay obeys th
     "cut": t                 connections older than t never carry another byte, and are not closed:
                              half-open.  New ones work.
     "jitter": true           random delay per chunk, like Wi-Fi with AWDL on (AWDL_ON below)
+    "end": t                 connections made before t END at t (once; also in the middle of a blip), as
+    "how": "reset"|"close"   a reset (RST) or an orderly close (FIN), noticed by
+    "side": "both"|"far"|"near"   both ends, only the other Mac, or only this one; an end that is not told
+                             keeps an open connection that never carries another byte
+    "down": true             during a blip a new connection from this Mac fails at once ("network is
+                             unreachable", a Mac whose Wi-Fi is off) instead of waiting for a time-out
 """
+import errno
 import json
 import os
 import random
+import select
 import socket
+import struct
 import threading
 import time
 
@@ -53,15 +62,32 @@ def _blocked(born):
     return a <= now < b + ((b - a) * r.get("rto", 0) if born < a else 0)
 
 
-def _pump(src, dst, born):
+def _ended(born):
+    """The rules, if they say that this connection has ended."""
+    r = _rules()
+    t = r.get("end")
+    return r if t is not None and born < t <= time.time() else None
+
+
+class _End(Exception):
+    pass
+
+
+def _pump(src, dst, born, shut):
     rng = random.Random()
 
     def hold():
-        while _blocked(born):
+        while True:
+            if _ended(born) or shut.is_set():
+                raise _End
+            if not _blocked(born):
+                return
             time.sleep(0.01)
     try:
         while True:
             hold()
+            if not select.select([src], [], [], 0.05)[0]:
+                continue
             data = src.recv(1 << 16)
             hold()
             if data and _rules().get("jitter"):
@@ -69,8 +95,13 @@ def _pump(src, dst, born):
             if not data:
                 break
             dst.sendall(data)
-    except OSError:
-        hold()
+    except _End:
+        return
+    except (OSError, ValueError):
+        try:
+            hold()
+        except _End:
+            return
     for s, how in ((dst, socket.SHUT_WR), (src, socket.SHUT_RD)):
         try:
             s.shutdown(how)
@@ -78,19 +109,49 @@ def _pump(src, dst, born):
             pass
 
 
+def _finish(s, how):
+    """End one socket so that its other end notices: a FIN, or a RST with nothing before it."""
+    try:
+        if how == "reset":
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        else:
+            s.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    s.close()
+
+
 def _relay(real, inner):
-    born = time.time()
-    a = threading.Thread(target=_pump, args=(real, inner, born), daemon=True)
-    b = threading.Thread(target=_pump, args=(inner, real, born), daemon=True)
-    a.start()
-    b.start()
+    """real: towards the other Mac.  inner: towards this worker."""
+    born, shut = time.time(), threading.Event()
+    ths = [threading.Thread(target=_pump, args=(x, y, born, shut), daemon=True) for x, y in ((real, inner), (inner, real))]
+    for t in ths:
+        t.start()
 
     def end():
-        a.join()
-        b.join()
-        real.close()
-        inner.close()
+        for t in ths:
+            t.join()
+        r = _ended(born)
+        if r is None:
+            real.close()
+            inner.close()
+            return
+        how, side = r.get("how", "reset"), r.get("side", "both")
+        for s, name in ((real, "far"), (inner, "near")):
+            if side in ("both", name):
+                _finish(s, how)
+            else:                                       # this end is not told: keep it open, swallow what it sends
+                threading.Thread(target=_deaf, args=(s,), daemon=True).start()
     threading.Thread(target=end, daemon=True).start()
+
+
+def _deaf(s):
+    try:
+        while s.recv(1 << 16):
+            pass
+    except OSError:
+        pass
+    s.close()
 
 
 def _listen():
@@ -119,6 +180,8 @@ def via(addr, timeout):
         return addr
     end = time.time() + timeout
     while _blocked(time.time()):
+        if _rules().get("down"):
+            raise OSError(errno.ENETUNREACH, "Network is unreachable")
         if time.time() > end:
             raise TimeoutError("timed out")
         time.sleep(0.01)

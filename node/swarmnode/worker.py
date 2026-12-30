@@ -36,6 +36,7 @@ import argparse
 import collections
 import json
 import os
+import queue
 import secrets
 import sys
 import threading
@@ -50,6 +51,7 @@ from swarmchain.worker import Worker, _Conn, _Sess         # noqa: E402
 
 
 T_START = time.time()
+QUICK_S = 60.0          # so long after losing the standing link it is dialled with short tries and short pauses
 
 
 class FairRLock:
@@ -132,7 +134,7 @@ class NodeWorker(Worker):
         self.seen_addrs = set()
         self.boot = secrets.token_hex(6)        # another process, even on the same port, has another one
         self.op = None                          # (since, positions) of the engine call that is running
-        self.lost_at = None                     # when the standing link was last seen to die
+        self.lost_at = None                     # when the standing link was lost, however it ended
         self.test_hang = os.environ.get("SWARM_TEST_HANG_FILE")        # TEST ONLY
 
     def _sess(self, sid):
@@ -217,9 +219,11 @@ class NodeWorker(Worker):
             try:
                 eng = self.engine
                 if eng is not None:
-                    self.op = (time.monotonic(), 1)
+                    t0 = time.monotonic()
+                    self.op = (t0, 1)
                     self._test_hang()
                     np.asarray(eng.forward(eng.new_session(), np.zeros((1, eng.hidden_size), dtype=np.float32), 0))
+                    r["took_s"] = round(time.monotonic() - t0, 4)
             except Exception as e:
                 r.update(ok=False, why=type(e).__name__)
             finally:
@@ -238,12 +242,16 @@ class NodeWorker(Worker):
         c.send(r)
 
     def _reach(self, c, h):
-        """The coordinator cannot reach a Mac: can this one?  Connect as to any member, say nothing."""
-        try:
-            self._connect((str(h["host"]), int(h["port"])), h.get("device"), timeout=1.0).close()
-            res = "yes"
-        except Exception as e:
-            res = "refused" if netio.was_refused(e) else "no"
+        """The coordinator cannot reach a Mac: can this one?  Connect as to any member, say nothing.
+        Only yes or no: whether a port is closed or silent is nobody's business."""
+        res = "no"
+        for host in (h.get("hosts") or [])[:3]:
+            try:
+                self._connect((str(host), int(h["port"])), h["device"], timeout=1.0).close()
+                res = "yes"
+                break
+            except Exception:
+                pass
         c.send({"t": "reach_ack", "tag": h.get("tag"), "result": res})
 
     def _watch_monitor(self):
@@ -256,13 +264,12 @@ class NodeWorker(Worker):
             now = time.monotonic()
             c = self.monitor
             if c is not None and now - last > 1.0:
-                c.heard = getattr(c, "heard", now) + now - last       # this process was not running
+                c.heard = min(now, getattr(c, "heard", now) + now - last)       # this process was not running
             last = now
             hb = getattr(c, "hb", None)
             if hb and not c.closed and not c.working and now - c.heard > max(2.5, 10 * hb):
-                self.lost_at = now
                 try:
-                    c.sock.shutdown(2)
+                    c.sock.shutdown(2)                                # (_close notes when it was lost)
                 except OSError:
                     pass
 
@@ -523,22 +530,54 @@ class NodeWorker(Worker):
             self.link_state = st
             self._ctl(ev="link", up=up, dir=direction, why=why)
 
+    def _first_open(self, addrs, timeout):
+        """The first of these addresses at which the coordinator answers.  All are tried at once: with
+        one after the other, each dead one would cost a whole time-out."""
+        got = queue.Queue()
+
+        def one(addr):
+            try:
+                self._connect(addr, self.coord_device, timeout=timeout).close()
+                got.put((addr, None))
+            except Exception as e:           # OSError, swarmnet Rejected / SwarmnetError
+                got.put((None, e))
+        for addr in addrs:
+            threading.Thread(target=one, args=(addr,), daemon=True).start()
+        err = None
+        for _ in addrs:
+            addr, e = got.get()
+            if addr is not None:
+                return addr
+            err = e
+        raise err
+
+    def _quick(self):
+        """Was the standing link lost a moment ago?  Then the coordinator is probably about to be back."""
+        return self.lost_at is not None and time.monotonic() - self.lost_at < QUICK_S
+
     def _attach_loop(self):
         """Keep one standing link to the coordinator.  If the coordinator has dialled us there
         is nothing to do; otherwise try each of its known addresses, with back-off."""
-        back = 0.3
+        back, lost = 0.3, None
         while not self.leaving.is_set():
             if self._monitor_alive() or not self.coord_addrs:
-                time.sleep(0.2)
+                time.sleep(0.1)
                 continue
-            err = None
-            for addr in list(self.coord_addrs):
+            if self.lost_at != lost:                         # lost again: start with short pauses
+                back, lost = 0.1, self.lost_at
+            quick, err = self._quick(), None
+            addrs, limit = list(self.coord_addrs), 1.0 if quick else 3.0
+            if len(addrs) > 1:
+                try:
+                    addrs = [self._first_open(addrs, limit)]
+                except Exception as e:
+                    addrs, err = [], str(e) or type(e).__name__
+            for addr in addrs:
                 if self._monitor_alive() or self.leaving.is_set():
                     break
                 t0 = time.monotonic()
-                quick = self.lost_at is not None and t0 - self.lost_at < 60.0      # a blip: short tries, short pauses
                 try:
-                    self._attach(addr, timeout=1.0 if quick else 3.0)
+                    self._attach(addr, timeout=limit)
                     if time.monotonic() - t0 > 5.0:
                         back = 0.3
                     err = "the connection to the coordinator closed"
@@ -546,8 +585,10 @@ class NodeWorker(Worker):
                     err = str(e) or type(e).__name__
             if not self._monitor_alive():
                 self._link(False, None, why=err)
+            if self.lost_at != lost:                         # it was up in between: dial at once
+                continue
             time.sleep(back)
-            back = min(back * 1.7, 0.5 if self.lost_at is not None and time.monotonic() - self.lost_at < 60.0 else 5.0)
+            back = min(back * 1.7, 0.5 if self._quick() else 5.0)
 
     def _dialback(self, nonce, via=None):
         """Open another connection to the coordinator.  via = [host, port]: over exactly that
@@ -661,6 +702,11 @@ class NodeWorker(Worker):
     def _close(self, c):
         super()._close(c)
         if c is self.monitor:
+            now = time.monotonic()
+            # A link that worked was lost now.  One that ended right after the greeting was not a link
+            # (another release, a flapping network): the time since the last real one goes on.
+            if getattr(c, "hb", None):       # (not with --old-timeouts on the first Mac)
+                self.lost_at = now if now - c.since > 2.0 else c.lost_before
             self.monitor = None
             self._link(False, None, why="the connection to the coordinator closed")
 
@@ -689,7 +735,7 @@ class NodeWorker(Worker):
             c.send(self._node_msg())
             if h.get("monitor"):
                 old, self.monitor = self.monitor, c
-                c.hb, self.lost_at = h.get("hb"), None
+                c.hb, c.since, c.lost_before = h.get("hb"), time.monotonic(), self.lost_at
                 if old is not None and old is not c and not old.closed:
                     try:
                         old.sock.shutdown(2)                 # its reader thread closes it
@@ -701,6 +747,13 @@ class NodeWorker(Worker):
         if t in ("dialback", "unload", "status", "renew_ack", "warm", "probe", "resume", "reach", "restart") and not self._coord_ok(c):
             self.stats["unauth"] += 1
             raise EOFError("not an allowed coordinator")
+        if t in ("reach", "restart") and (self.sec is None or c is not self.monitor):
+            # They make this Mac dial somewhere, or end its worker: only over the standing link of a
+            # coordinator whose certificate says so.  With --insecure nobody can prove to be one.
+            self.stats["unauth"] += 1
+            if t == "reach":
+                c.send({"t": "reach_ack", "tag": h.get("tag"), "result": "not allowed"})
+            return
         if t == "dialback":
             threading.Thread(target=self._dialback, args=(h.get("nonce"), h.get("via")), daemon=True).start()
             return

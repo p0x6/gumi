@@ -629,7 +629,13 @@ class Agent:
             self.say("Failure detection: the old fixed time-outs (--old-timeouts).")
             return None
         from .health import Config
-        return Config(st.get("health") if isinstance(st.get("health"), dict) else None)
+        cfg = Config(st.get("health") if isinstance(st.get("health"), dict) else None)
+        for x in cfg.ignored:
+            self.say("Health setting not used, because it makes no sense: %s" % x)
+        if cfg.probe_every():
+            self.say("Engine check: %s (%s/engine-check.log)." % (
+                "only observing" if cfg.probe_observe else "ON, and it may restart a worker", self.home.run))
+        return cfg
 
     def _start_service(self, m, layout, secure, up_info):
         from .service import Service

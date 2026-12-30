@@ -25,34 +25,57 @@ DEFAULTS = dict(
     probable_max_s=6.0,
     grace_s=15.0,               # plain silence this long is GONE; until then its place is kept
     unreachable_gone_s=8.0,     # ... this long is enough when another Mac cannot reach it either
-    closed_probable_s=1.0,      # its end closed the connections (nothing refused, nothing reopened)
-    closed_gone_s=3.0,
     dial_timeout_s=1.0,         # one attempt to reconnect
     backoff_min_s=0.1,          # pause between attempts, doubling, with jitter
     backoff_max_s=0.5,
-    risky_factor=0.6,           # limits x this when the Mac's guard reports a risk of leaving
+    risky_factor=0.6,           # PROBABLY_GONE and GONE x this when the Mac's guard reports a risk of leaving
     wired_factor=1.25,          # limits x this when it is reached over a cable
-    probe_s=15.0,               # engine check of an idle worker this often (0 = never)
+    probe_s=0.0,                # engine check of an idle worker this often (0 = OFF: never tried on real MLX)
+    probe_observe=0.0,          # 1 = run the checks (every probe_s, or 15 s) but only log what they would have done
     probe_timeout_s=15.0,       # an engine call running or unanswered this long is stuck ...
     probe_token_s=0.05,         # ... plus this per position in the call (a long prompt is one call)
+    probe_strikes=3,            # so many bad checks in a row, at least probe_timeout_s apart, before anything is done
     rejoin_wait_s=5.0,          # after a crash, how long to wait for it to come back before an error
 )
+MAY_BE_0 = ("probe_s", "probe_observe", "rejoin_wait_s")
+ORDER = (("heartbeat_s", "suspect_min_s"), ("suspect_min_s", "suspect_max_s"),
+         ("probable_min_s", "probable_max_s"), ("backoff_min_s", "backoff_max_s"))
+PAUSE = 0.25                    # of a time in which WE were not running, this much counts as silence (see tick)
 WINDOW, WARM = 64, 8            # heartbeats remembered; fewer than WARM: the link is not known yet
 
 
 class Config:
-    """Defaults, then "health": {...} in settings.json, then SWARM_HEALTH_<NAME> in the environment."""
+    """Defaults, then "health": {...} in settings.json, then SWARM_HEALTH_<NAME> in the environment.
+    A value that makes no sense (not a number, zero or less, a lower bound above its upper bound) is
+    not used; .ignored says which, for the person who wrote it."""
 
     def __init__(self, settings=None, env=None, **kw):
         env = os.environ if env is None else env
+        self.ignored = []
         for k, v in DEFAULTS.items():
             for x in ((settings or {}).get(k), env.get("SWARM_HEALTH_" + k.upper()), kw.get(k)):
+                if x is None:
+                    continue
                 try:
-                    if x is not None and float(x) >= 0:
-                        v = float(x)
+                    f = float(x)
+                    good = 0 < f < 1e9 or (f == 0 and k in MAY_BE_0)
                 except (TypeError, ValueError):
-                    pass
+                    good = False
+                if good:
+                    v = f
+                else:
+                    self.ignored.append("%s = %s" % (k, x))
             setattr(self, k, v)
+        for lo, hi in ORDER:
+            if getattr(self, lo) > getattr(self, hi):
+                self.ignored.append("%s = %g with %s = %g" % (lo, getattr(self, lo), hi, getattr(self, hi)))
+                for k in {k for pair in ORDER for k in pair}:        # they depend on each other: all of them back
+                    setattr(self, k, DEFAULTS[k])
+                break
+
+    def probe_every(self):
+        """Seconds between engine checks; 0 = there are none."""
+        return self.probe_s or (15.0 if self.probe_observe else 0.0)
 
 
 def ids_sum(iids):
@@ -105,13 +128,17 @@ class Peer:
         self.probe_at = None            # engine check sent, not answered
         self.probe_last = now
         self.probe_soon = False         # it was in the middle of a call: look again soon
-        self.probe_fails = 0
+        self.strikes, self.strike_at = 0, None      # bad engine checks in a row; when the last one was counted
+        self.checks = dict(n=0, last_ms=None, max_ms=None, bad=0, would_restart=0)
 
     def limits(self):
+        """Silence before SUSPECT, PROBABLY_GONE, GONE.  A risk of leaving shortens the two later
+        ones only: how late a heartbeat can be is a property of the link, not of the Mac's plans."""
         c = self.cfg
         f = c.risky_factor if self.risky else c.wired_factor if self.wired else 1.0
-        s = self.det.limit()
-        return s * f, min(c.probable_max_s, max(c.probable_min_s, 2.5 * s)) * f, c.grace_s * f
+        s = self.det.limit() * max(1.0, f)
+        g = max(s, c.grace_s * f)
+        return s, min(g, max(s, min(c.probable_max_s, max(c.probable_min_s, 2.5 * self.det.limit())) * f)), g
 
     def grade(self, quiet):
         s, p, g = self.limits()
@@ -132,11 +159,8 @@ class Peer:
             return GONE, "announced"            # it said it was about to go, and then it went quiet
         if self.unreachable and quiet >= min(c.unreachable_gone_s, self.limits()[2]):
             st = GONE
-        if self.closed_at is not None:
-            t = now - self.closed_at
-            cl = GONE if t >= c.closed_gone_s else PROBABLY_GONE if t >= c.closed_probable_s else SUSPECT
-            if cl >= st:
-                st, why = cl, "closed"
+        if self.closed_at is not None:          # as patient as with silence: a Mac whose Wi-Fi goes off may well
+            st, why = max(st, SUSPECT), "closed"        # close its connections first, and come back like any other
         return st, why if st else None
 
 
@@ -146,6 +170,8 @@ class Monitor:
     def __init__(self, cfg=None, clock=time.monotonic, wall=time.time, on_blip=None, rng=None):
         self.cfg, self.clock, self.wall = cfg or Config(), clock, wall
         self.on_blip = on_blip or (lambda rec: None)
+        self.on_check = lambda rec: None        # every engine check: how long it took, what it leads to
+        self.said = collections.deque()         # ... those not told yet: on_check is called without the lock
         self.rng = rng or random.Random()
         self.lock = threading.RLock()
         self.peers = {}
@@ -153,18 +179,15 @@ class Monitor:
         self.written = set()            # devices that are gone and whose incident has been recorded
         self.ticked = None
 
-    def _p(self, key):
-        p = self.peers.get(key)
-        if p is None:
-            p = self.peers[key] = Peer(key, self.cfg, self.clock())
-        return p
-
     # ---- evidence
     def attached(self, key, boot=None):
         """A worker process introduced itself on a standing link.  -> True if it is another process
         than before (a crash or a restart): it holds nothing and is a fresh joiner."""
         with self.lock:
-            p, now = self._p(key), self.clock()
+            now = self.clock()                  # (only this makes a Peer: asking about one does not)
+            p = self.peers.get(key)
+            if p is None:
+                p = self.peers[key] = Peer(key, self.cfg, now)
             new = p.boot is not None and boot is not None and boot != p.boot
             if not new and (p.stuck or p.left) and p.boot is not None:
                 return False                    # the same process that hangs, or that is leaving
@@ -177,50 +200,55 @@ class Monitor:
                 p.det = Detector(self.cfg)
             p.boot = boot or p.boot
             p.left, p.refused, p.closed_at, p.stuck, p.unreachable = None, None, None, None, False
-            p.announced, p.last_heard, p.probe_at, p.probe_fails = -1e18, now, None, 0
+            p.announced, p.last_heard, p.probe_at, p.strikes, p.strike_at = -1e18, now, None, 0, None
             p.probe_last, p.probe_soon = now, False
             return new
 
     def heard(self, key, beat=False):
-        """Valid traffic.  Not from a worker already judged gone or whose link closed: that is a
-        late message of a dead connection, and only a new connection (attached) brings it back."""
+        """Valid traffic, on any connection to this worker: also when its standing link has closed, an
+        answer that keeps coming says that the Mac is there.  Not from a worker already judged gone:
+        that is a late message, and only a new connection (attached) brings it back."""
         with self.lock:
             p = self.peers.get(key)
-            if p is None or p.state == GONE or p.closed_at is not None:
+            if p is None or p.state == GONE:
                 return                          # (unknown: it never got past the greeting; nobody waits for it)
             p.last_heard = self.clock()
             p.unreachable = False
             if beat:
                 p.det.beat(p.last_heard)
 
-    def goodbye(self, key):
+    def _set(self, key, **kw):
         with self.lock:
-            self._p(key).left = "goodbye"
+            p = self.peers.get(key)
+            if p is not None:
+                for k, v in kw.items():
+                    setattr(p, k, v)
+
+    def goodbye(self, key):
+        self._set(key, left="goodbye")
 
     def revoked(self, key):
         """The owner removed this Mac: gone at once, and not an incident."""
         with self.lock:
-            self._p(key).left = "revoked"
+            self._set(key, left="revoked")
             self.blips.pop(key[0], None)
 
     def announce(self, key, seconds=60.0):
-        with self.lock:
-            self._p(key).announced = self.clock() + seconds
+        self._set(key, announced=self.clock() + seconds)
 
     def closed(self, key):
         with self.lock:
-            p = self._p(key)
-            if p.closed_at is None:
+            p = self.peers.get(key)
+            if p is not None and p.closed_at is None:
                 p.closed_at = self.clock()
 
     def refused(self, key):
-        """Its port refused us, although it accepted before: the Mac is up, the process is not."""
-        with self.lock:
-            self._p(key).refused = True
+        """Its port refused US, although it accepted before: the Mac is up, the process is not."""
+        self._set(key, refused=True)
 
     def unreachable(self, key, yes=True):
-        with self.lock:
-            self._p(key).unreachable = bool(yes)
+        """Neither we nor any other Mac asked can reach it (Service._ask_others)."""
+        self._set(key, unreachable=bool(yes))
 
     def hint(self, key, risky=None, wired=None):
         with self.lock:
@@ -230,36 +258,74 @@ class Monitor:
             p.risky = p.risky if risky is None else bool(risky)
             p.wired = p.wired if wired is None else bool(wired)
 
-    # ---- the engine check: "connected but stuck"
+    # ---- the engine check: "connected but stuck".  OFF unless probe_s or probe_observe is set: it has
+    # never run on real MLX, where a first call after loading or a call on a Mac that swaps can be
+    # slow without anything being wrong.  One bad check is only a strike.
     def probe_due(self, key, busy):
         """None, "full" (run one tiny step on a scratch conversation) or, while answers are being
         generated, "ask" (only say how long the current engine call has been running)."""
-        c = self.cfg
+        c, every = self.cfg, self.cfg.probe_every()
         with self.lock:
-            p, now = self._p(key), self.clock()
-            often = c.probe_timeout_s / 3 if busy or p.probe_soon else c.probe_s
-            if not c.probe_s or p.state != HEALTHY or p.probe_at is not None or now - p.probe_last < min(often, c.probe_s):
+            p, now = self.peers.get(key), self.clock()
+            if p is None or not every or p.state != HEALTHY or p.probe_at is not None:
+                return None
+            often = c.probe_timeout_s / 3 if busy or p.probe_soon else every
+            if now - p.probe_last < min(often, every):
                 return None
             p.probe_at = p.probe_last = now
             return "ask" if busy else "full"
 
     def probe_skip(self, key):
         """It is loading or unloading: that has its own time-out."""
-        with self.lock:
-            p = self._p(key)
-            p.probe_at, p.probe_last = None, self.clock()
+        self._set(key, probe_at=None, probe_last=self.clock(), strikes=0, strike_at=None)
 
-    def probe_reply(self, key, ok=True, busy_s=None, busy_n=0):
+    def probe_reply(self, key, ok=True, busy_s=None, busy_n=0, took_s=None, why=None):
+        """busy_s: the engine call that is running has run for so long; took_s: the check's own step."""
         with self.lock:
-            p, c = self._p(key), self.cfg
-            p.probe_at, p.probe_soon = None, busy_s is not None
-            if busy_s is not None:
-                if busy_s > c.probe_timeout_s + c.probe_token_s * (busy_n or 0):
-                    p.stuck = True
+            p, c, now = self.peers.get(key), self.cfg, self.clock()
+            if p is None:
                 return
-            p.probe_fails = 0 if ok else p.probe_fails + 1
-            if p.probe_fails >= 2:
-                p.stuck = True
+            trip = now - p.probe_at if p.probe_at is not None else None
+            p.probe_at, p.probe_soon = None, busy_s is not None
+            if busy_s is None:
+                bad = None if ok else "the check failed (%s)" % (why or "error")
+            else:
+                bad = "one engine call has been running for %.1f s" % busy_s \
+                    if busy_s > c.probe_timeout_s + c.probe_token_s * (busy_n or 0) else None
+            self._checked(p, now, bad, took_s if took_s is not None else trip if busy_s is None else None, busy_s)
+        self._tell()
+
+    def _checked(self, p, now, bad, took_s=None, busy_s=None):
+        """One engine check is finished.  Bad ones count at most once per probe_timeout_s; only
+        probe_strikes of them with no good one in between mean stuck, and then only if we may act."""
+        c, n, does = self.cfg, p.checks, None
+        n["n"] += 1
+        if took_s is not None:
+            n["last_ms"] = round(took_s * 1e3, 1)
+            n["max_ms"] = max(n["max_ms"] or 0.0, n["last_ms"])
+        if bad is None:
+            p.strikes, p.strike_at = 0, None
+        else:
+            n["bad"] += 1
+            if p.strike_at is None or now - p.strike_at >= c.probe_timeout_s:
+                p.strikes, p.strike_at = p.strikes + 1, now
+            if p.strikes < c.probe_strikes:
+                does = "nothing yet (%d of %d)" % (p.strikes, c.probe_strikes)
+            elif c.probe_observe:
+                does = "would have restarted this worker (observing only)"
+                n["would_restart"] += 1
+                p.strikes, p.strike_at = 0, None
+            else:
+                does, p.stuck = "restart this worker", True
+        self.said.append(dict(device=p.key[0], slot=p.key[1], took_ms=n["last_ms"] if took_s is not None else None,
+                           running_s=busy_s, bad=bad, action=does))
+
+    def _tell(self):
+        while self.said:
+            try:
+                self.on_check(self.said.popleft())
+            except IndexError:
+                return
 
     # ---- what the callers ask
     def state(self, key):
@@ -269,7 +335,8 @@ class Monitor:
 
     def grade(self, key, quiet):
         with self.lock:
-            return self._p(key).grade(quiet)
+            p = self.peers.get(key)
+            return (p if p is not None else Peer(key, self.cfg, self.clock())).grade(quiet)
 
     def why(self, key):
         with self.lock:
@@ -306,12 +373,28 @@ class Monitor:
     # ---- a conversation's own connection to the peer, and the record of the incident
     def stall(self, key, who, state):
         with self.lock:
-            self._p(key).stalls[who] = state
+            p = self.peers.get(key)
+            if p is not None:
+                p.stalls[who] = state
+
+    def gave_up(self, key, why=None):
+        """A conversation's own connection to it did not come back in time, whatever the standing
+        link says: that is part of the record too."""
+        with self.lock:
+            p = self.peers.get(key)
+            if p is None or p.left or (key[0] in self.written and p.state == GONE):
+                return
+            if key[0] not in self.blips:
+                self._open(p, self.clock())
+            b = self.blips[key[0]]
+            b["deepest"], b["cause"] = GONE, b["cause"] or why or "connection"
+            if p.state != GONE and b["outcome"] is None:
+                b["outcome"] = "replanned"                  # (there was no copy: a new layout is the only way on)
 
     def unstall(self, key, who, replayed=0):
         with self.lock:
-            p = self._p(key)
-            if p.stalls.pop(who, None) is not None and key[0] in self.blips:
+            p = self.peers.get(key)
+            if p is not None and p.stalls.pop(who, None) is not None and key[0] in self.blips:
                 self.blips[key[0]]["replayed"] += max(0, int(replayed))
 
     def outcome(self, key, what, going_on=False):
@@ -357,21 +440,23 @@ class Monitor:
             now = self.clock()
             away = now - self.ticked if self.ticked is not None else 0.0
             self.ticked = now
-            if away > 1.0:                      # WE were not running (asleep, starved): that is not their silence
-                for p in self.peers.values():
-                    p.last_heard += away
+            if away > 1.0:                      # WE were not running (asleep, starved): that is not their silence,
+                skip = away - PAUSE             # but for a moment of it, so that being held up again and again
+                for p in self.peers.values():   # does not hide a Mac that is gone
+                    p.last_heard = min(now, p.last_heard + skip)    # (heard since we woke: not in the future)
                     p.det.last = None
-                    p.closed_at = p.closed_at and p.closed_at + away
-                    p.probe_at = p.probe_at and p.probe_at + away
+                    p.probe_at = p.probe_at and min(now, p.probe_at + skip)
             for p in self.peers.values():
                 if p.probe_at is not None and now - p.probe_at > self.cfg.probe_timeout_s and p.state == HEALTHY:
-                    p.stuck = True              # it answers pings but not this
+                    p.probe_at, p.probe_last, p.probe_soon = None, now, True        # it answers pings but not this
+                    self._checked(p, now, "no answer to the check for %.0f s" % self.cfg.probe_timeout_s)
                 st, why = p.judge(now)
                 if st != p.state:
                     out.append((p.key, p.state, st, why))
                     p.state, p.since, p.why = st, now, why
             for device in {k[0] for k in self.peers}:
                 self._record([p for k, p in self.peers.items() if k[0] == device], device, now)
+        self._tell()
         return out
 
     def _record(self, ps, device, now):
@@ -412,8 +497,5 @@ class Monitor:
             s, pr, g = p.limits()
             return dict(state=NAMES[self.shown(p)], why=p.why, last_heard_s=round(max(0.0, now - p.last_heard), 2),
                         since_s=round(now - p.since, 1), jitter_ms=round(sd * 1e3, 1) if len(p.det.gaps) >= WARM else None,
-                        suspect_after_s=round(s, 2), probably_gone_after_s=round(pr, 2), gone_after_s=round(g, 1))
-
-    def forget(self, key):
-        with self.lock:
-            self.peers.pop(key, None)
+                        suspect_after_s=round(s, 2), probably_gone_after_s=round(pr, 2), gone_after_s=round(g, 1),
+                        engine_check=dict(p.checks, acts=not self.cfg.probe_observe) if self.cfg.probe_every() else None)
