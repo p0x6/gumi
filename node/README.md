@@ -102,7 +102,7 @@ worker stderr is in `~/.swarm/run/worker-N.log`.
 
 ## Tests
 
-    python3 node/tests/run_tests.py            # everything, about 3 minutes on 2 cores
+    python3 node/tests/run_tests.py            # everything, about 3.5 minutes on 2 cores
     python3 node/tests/run_tests.py --fast     # the subset in ./swarm test, under a minute
     python3 node/tests/run_tests.py --list
 
@@ -112,10 +112,10 @@ worker stderr is in `~/.swarm/run/worker-N.log`.
 
 | suite | command | result |
 |---|---|---|
-| beta end to end | `python3 node/tests/run_tests.py` | **134 of 134 checks in 19 tests** (175 s) |
-| beta, fast subset (in `./swarm test`) | `python3 node/tests/run_tests.py --fast` | 96 of 96 checks in 11 tests (47 s) |
+| beta end to end | `python3 node/tests/run_tests.py` | **173 of 173 checks in 21 tests** (191 s) |
+| beta, fast subset (in `./swarm test`) | `python3 node/tests/run_tests.py --fast` | 129 of 129 checks in 12 tests (59 s) |
 
-What the 19 tests cover: init → join → up on two and three virtual Macs; join when only the
+What the 21 tests cover: the control API (first run on two Macs through the API alone, token / Host / Origin defences, the dashboard's HTML and script, reverse join, exit with the parent); init → join → up on two and three virtual Macs; join when only the
 joiner, only the first Mac, or neither can accept connections (refused and silently dropped);
 the plan against budgets, with equal and unequal layer sizes; one-shot and interactive chat;
 prefix re-use (the first slice's own step counter), rollback after an edit; the HTTP endpoint
@@ -130,4 +130,5 @@ processes after Ctrl-C (checked with `ps`).
 Bugs these tests found in this package while it was written (all fixed): a child process
 started with `preexec_fn` from a threaded parent could hang before exec; the worker's `READY`
 line could interleave with another thread's output and never be seen; a name clash made every
-sampled request fail; a returning Mac pushed a working one out of the chain.
+sampled request fail; a returning Mac pushed a working one out of the chain; the service and
+the chain shared a one-shot "revocation list changed" check, so a revoked Mac could stay linked.
