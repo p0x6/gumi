@@ -482,21 +482,29 @@ class Control:
         info = M.find(name)
         if info["complete"]:
             raise ApiError(409, "already_present", "The model is already on this Mac.")
+        # what to fetch: everything (default), {"layers": [a, b]}, or {"for_plan": true} = the layers the
+        # plan gives this Mac.  Asking this endpoint IS the owner's yes: nothing downloads without it.
+        b = b or {}
+        extra = []
+        if b.get("layers") is not None:
+            ly = b["layers"]
+            if not (isinstance(ly, list) and len(ly) == 2 and all(isinstance(x, int) for x in ly) and 0 <= ly[0] < ly[1]):
+                raise ApiError(400, "bad_request", "`layers` must be [first, end].")
+            extra = ["--for-layers", "%d:%d" % (ly[0], ly[1])]
+        elif b.get("for_plan"):
+            extra = ["--for-plan"]
         with self.lock:
             if self.download["running"]:
                 return dict(started=False, running=True)
             dest = os.path.join(home.BUNDLE, "models", os.path.basename(name.rstrip("/")))
             self.download = dict(done_bytes=0, total_bytes=None, running=True, error=None, dest=dest)
-        code = ("import sys\nfrom huggingface_hub import snapshot_download, HfApi\n"
-                "try:\n    print('TOTAL', sum((s.size or 0) for s in HfApi().model_info(sys.argv[1], files_metadata=True).siblings), flush=True)\n"
-                "except Exception:\n    pass\n"
-                "snapshot_download(sys.argv[1], local_dir=sys.argv[2])\nopen(sys.argv[2] + '/%s', 'w').close()\n" % M.MARKER)
 
         def run():
             err = None
             try:
-                p = subprocess.Popen([sys.executable, "-c", code, name, dest], stdout=subprocess.PIPE,
-                                     stderr=subprocess.PIPE, text=True, env=home.child_env())
+                p = subprocess.Popen([sys.executable, "-m", "swarmnode", "get-model", name, "--yes"] + extra,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                     env=dict(home.child_env(), SWARM_FETCH_TOTAL="1"))
                 self._dl_proc = p
                 for line in p.stdout:
                     if line.startswith("TOTAL "):

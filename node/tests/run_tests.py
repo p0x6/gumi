@@ -840,6 +840,184 @@ def links_and_paths(c):
 
 
 
+# =========================================================================== only the files a Mac needs
+def sharded_model(root, name="repo", layer_kb=120):
+    """A fake-MLX model (6 layers) whose weights are three shard files that do NOT follow the
+    layers exactly (layer 4 is split over two files), an index, and a vision tower in a
+    sub-folder that no text slice loads.  -> (folder, {file: size})"""
+    d = fake_model(root, name)
+    os.unlink(os.path.join(d, "model.safetensors"))
+    K = layer_kb * 1000
+    L = lambda i: {"model.layers.%d.self_attn.q_proj.weight" % i: K // 2, "model.layers.%d.mlp.w" % i: K // 2}   # noqa: E731
+    s1 = {"model.embed_tokens.weight": 50000}
+    s1.update(L(0))
+    s1.update(L(1))
+    s2 = dict(L(2))
+    s2.update(L(3))
+    s2["model.layers.4.self_attn.q_proj.weight"] = K // 2
+    s3 = {"model.layers.4.mlp.w": K // 2, "model.norm.weight": 100, "lm_head.weight": 20000, "extra_head.weight": 7000}
+    s3.update(L(5))
+    files = {}
+    wm = {}
+    for i, t in enumerate((s1, s2, s3)):
+        fn = "model-0000%d-of-00003.safetensors" % (i + 1)
+        write_safetensors(os.path.join(d, fn), t)
+        files[fn] = os.path.getsize(os.path.join(d, fn))
+        wm.update({k: fn for k in t})
+    with open(os.path.join(d, "model.safetensors.index.json"), "w") as f:
+        json.dump({"metadata": {}, "weight_map": wm}, f)
+    os.makedirs(os.path.join(d, "optiq"))
+    write_safetensors(os.path.join(d, "optiq", "vision.safetensors"),
+                      {"vision_tower.encoder.layers.%d.w" % i: 30000 for i in range(4)})
+    files["optiq/vision.safetensors"] = os.path.getsize(os.path.join(d, "optiq", "vision.safetensors"))
+    return d, files
+
+
+def hub_env(hub, root):
+    return dict(HF_ENDPOINT=hub.url, NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost",
+                HF_HOME=os.path.join(root, "hf-home"), HF_HUB_DISABLE_XET="1", HF_HUB_DISABLE_TELEMETRY="1",
+                HF_HUB_OFFLINE="0", SWARM_MODEL_CHECK_S="0.5")
+
+
+@test(fast=True)
+def only_the_files_a_mac_needs(c):
+    """Which weight file holds which layers (headers, index); tensors no slice loads are not
+    counted; `get-model --for-layers` against a local stand-in hub fetches only the shards of
+    those layers, asks first, resumes a dropped download, checks size and hash; a Mac with some
+    of the files is planned only for the layers it has; a Mac with none is told what the plan
+    would give it, fetches just that (`--for-plan`) and joins the chain without a restart."""
+    import shutil
+    from fakehub import FakeHub
+    from swarmnode import model as M
+    w = World(env={"SWARM_FAKE_MLX": "1"})
+    os.environ["SWARM_FAKE_MLX"] = "1"
+    hub = None
+    try:
+        repo, sizes = sharded_model(w.root)
+        shard = lambda i: "model-0000%d-of-00003.safetensors" % i       # noqa: E731
+        whole = sum(v for k, v in sizes.items() if not k.startswith("optiq"))
+        man = M.local_manifest(repo)
+        L = M.layout(repo)
+        c.ok(man["n_layers"] == 6 and man["text_prefix"] == "model." and not man["tied"] and
+             [sorted(int(i) for i in e["layers"]) for e in man["shards"]] == [[0, 1], [2, 3, 4], [4, 5]],
+             "the manifest says which shard holds which layers (layer 4 is split over two files)")
+        c.ok(L.layer_bytes == [120000] * 6 and L.embed == 50000 and L.head == 20100 and L.not_loaded == {"extra_head.weight": 7000}
+             and L.total == 6 * 120000 + 50000 + 20100,
+             "layer sizes count only what a slice loads: the extra head is listed as not loaded, the vision tower "
+             "in optiq/ is not counted into the last slice", L.as_dict())
+        c.ok(M.need_files(man, 0, 2) == [shard(1)] and M.need_files(man, 4, 6) == [shard(2), shard(3)] and M.need_files(man, 5, 6, coordinator=True) == [shard(1), shard(3)] and
+             M.need_files(man, 2, 4) == [shard(2)] and M.need_files(man, 3, 5) == [shard(2), shard(3)],
+             "files per slice: the first slice needs the embedding's shard, the last the head's; a split layer needs both its files")
+        cost = M.slice_cost(man, 2, 4)
+        c.ok(cost["download_bytes"] == sizes[shard(2)] and cost["needed_bytes"] == 240000 and
+             cost["overhead_bytes"] == sizes[shard(2)] - 240000 > 59000,
+             "the overhead of sharding that does not follow the layers is reported per slice (half of layer 4 rides along)", cost)
+        hub = FakeHub({"org/fake6": repo}).start()
+        env = hub_env(hub, w.root)
+        x = w.mac("mac-x", 1)
+        dest = os.path.join(w.root, "x-model")
+        p = x.run("get-model", dest, "--repo", "org/fake6", "--for-layers", "2:4", "--dry-run", **env)
+        got = sum(hub.served.values())
+        c.ok(p.returncode == 0 and "need 1 of the model's 3 weight files" in p.stdout and not os.path.exists(os.path.join(dest, shard(2)))
+             and got < 4000, "--dry-run reads only the headers (%d bytes by ranged requests) and says what it would fetch" % got,
+             p.stdout + p.stderr)
+        c.ok(any(r[2] and r[2].startswith("bytes=0-") for r in hub.requests if r[0] == "GET" and "resolve" in r[1]),
+             "the shard headers are fetched with Range requests")
+        p = x.run("get-model", dest, "--repo", "org/fake6", "--for-layers", "2:4", input="", **env)
+        c.ok("no terminal" in p.stdout and not os.path.exists(os.path.join(dest, shard(2))) and p.returncode == 1,
+             "without a yes nothing is downloaded", p.stdout + p.stderr)
+        hub.served.clear()
+        p = x.run("get-model", dest, "--repo", "org/fake6", "--for-layers", "2:4", "--yes", timeout=120, **env)
+        wb = sum(v for k, v in hub.served.items() if k.endswith(".safetensors"))
+        c.ok(p.returncode == 0 and os.path.getsize(os.path.join(dest, shard(2))) == sizes[shard(2)]
+             and not os.path.exists(os.path.join(dest, shard(1))) and not os.path.exists(os.path.join(dest, "optiq")),
+             "--for-layers 2:4 fetched shard 2 only (not shard 1, not shard 3, not the vision tower)", p.stdout + p.stderr)
+        # interrupted in the middle of the next file: what is whole stays, the rest is fetched by the same command
+        dest2 = os.path.join(w.root, "y-model")
+        hub.rate = 400000
+        pp = x.popen("get-model", dest2, "--repo", "org/fake6", "--for-layers", "3:5", "--yes", **env)
+        end = time.time() + 30
+        while time.time() < end and not (os.path.exists(os.path.join(dest2, shard(2))) and hub.served.get(shard(3), 0) > 60000):
+            time.sleep(0.02)
+        pp.kill()
+        pp.wait()
+        hub.rate = 0
+        n0 = len(hub.requests)
+        half = M.find(dest2)
+        p = x.run("get-model", dest2, "--repo", "org/fake6", "--for-layers", "3:5", "--yes", timeout=120, **env)
+        again = [r[1].rsplit("/", 1)[-1] for r in hub.requests[n0:] if r[0] == "GET" and "resolve" in r[1] and not r[2]]
+        c.ok(half["have"]["ranges"] == [[2, 4]] and not half["complete"] and p.returncode == 0 and again == [shard(3)]
+             and M.find(dest2)["have"]["ranges"] == [[2, 6]] and "To download now: 1 file" in p.stdout,
+             "killed in the middle of the second shard: the half-fetched file is not taken for a whole one, and the "
+             "same command fetches only what is missing", (half["have"], again, p.stdout[-400:] + p.stderr[-400:]))
+        c.ok(100.0 * wb / whole < 45 and os.path.isfile(os.path.join(dest, "config.json")),
+             "a Mac holding 2 of 6 layers downloaded %.0f%% of the weight bytes (plus the small files)" % (100.0 * wb / whole))
+        rec = json.load(open(os.path.join(dest, M.RECORD)))
+        info = M.find(dest)
+        c.ok(rec[shard(2)]["checked"] == "sha256" and rec[shard(2)]["size"] == sizes[shard(2)] and rec["config.json"]["checked"] == "size"
+             and not os.path.exists(os.path.join(dest, M.MARKER)) and not info["complete"] and info["usable"]
+             and info["have"]["ranges"] == [[2, 4]] and not info["have"]["embed"] and not info["have"]["head"],
+             "each file is recorded with how it was checked; the folder is known to hold layers 2–4 only, not the whole model",
+             (rec.get(shard(2)), info["why"]))
+        c.ok(info["fp"] == M.find(repo)["fp"], "a partial folder has the same fingerprint as the whole model it is part of")
+        p = x.run("model-layout", repo)
+        c.ok(p.returncode == 0 and "layers split over two files: 4" in p.stdout and "extra_head.weight 7000 bytes" in p.stdout
+             and "optiq/vision.safetensors" in p.stdout and "cut in 2" in p.stdout and
+             any(f.startswith("swarm-model-layout-") for f in os.listdir(os.path.join(w.root, "results"))),
+             "model-layout prints shard / layer sizes from the files and saves the numbers", p.stdout[-1500:] + p.stderr)
+        # ---- two Macs: the first has everything, the second nothing
+        a = w.mac("mac-a", 520000)
+        a.enrol_port = vmac.free_port()
+        a.run("init", "--name", "mac-a", "--model", repo, "--port", a.port, "--enrol-port", a.enrol_port, check=True)
+        a.up()
+        bdir = os.path.join(w.root, "b-model")
+        b = w.mac("mac-b", 520000, **env)
+        b.run("join", w.invite(a), "--name", "mac-b", "--port", b.port, "--model", bdir, check=True)
+        b.up()
+        st = w.wait_status(a, lambda s: len(s["nodes"]) == 2 and s["nodes"][1]["connected"] and s.get("proposal"),
+                           what="a proposal while mac-b has no files")
+        nb = node_of(st, "mac-b")
+        c.ok(not st["serving"] and "not all the model files" in st["problem"] and "./swarm get-model --for-plan" in st["problem"]
+             and nb["needs"]["layers"] == [3, 6] and nb["needs"]["missing_files"] == [shard(2), shard(3)],
+             "not serving: the status says which Mac needs which files for the plan that would work", st["problem"])
+        b.wait_log("This Mac needs 2 more weight files for layers 3–6", 10)
+        c.ok("asks before it starts" in b.output(), "the Mac itself says what it needs and how much; nothing downloads by itself")
+        hub.served.clear()
+        p = b.run("get-model", "--for-plan", "--repo", "org/fake6", "--yes", timeout=120)
+        c.ok(p.returncode == 0 and "The plan gives this Mac layers %d–%d" % tuple(nb["needs"]["layers"]) in p.stdout,
+             "get-model --for-plan asks the swarm which layers this Mac gets", p.stdout[-800:] + p.stderr[-800:])
+        st = w.wait_status(a, serving(2, 2), timeout=40, what="serving on two Macs after the download")
+        c.ok(layers_of(st, "mac-b") == nb["needs"]["layers"] and "Starting this Mac's workers again" in b.output(),
+             "the node notices the files, restarts its workers with the model and gets the layers of the proposal", st["plan"])
+        got_b = sum(v for k, v in hub.served.items() if k.endswith(".safetensors"))
+        nbf = node_of(st, "mac-b")["model_files"]
+        c.ok(0 <= got_b - nb["needs"]["missing_bytes"] < 4000 and got_b < 0.7 * whole and not nbf["complete"] and nbf["files"] == 2 and nbf["layers"] == [[2, 6]]
+             and st["shards"]["slices"][1]["overhead_bytes"] == nb["needs"]["overhead_bytes"] and st["proposal"] is None,
+             "it downloaded %d of %d weight bytes (%.0f%%); status shows files held and the per-slice overhead" % (
+                 got_b, whole, 100.0 * got_b / whole), (nbf, st["shards"]))
+        code, r = a.http("POST", "/v1/chat/completions", dict(messages=[{"role": "user", "content": "partial"}],
+                                                               temperature=0, max_tokens=12, swarm_return_ids=True))
+        c.ok(code == 200 and r["swarm"]["token_ids"] == fake_reference(repo, r["swarm"]["prompt_token_ids"], 12),
+             "the swarm answers with the second Mac holding only its own shards", (code, r if code != 200 else ""))
+        # a Mac that holds only SOME layers is never given others: the first Mac loses room, the plan
+        # would move layer 2 or 3 to the second Mac... which has their files (shard 2), but never layers 0-1
+        from swarmnode import plan as P
+        V = lambda i, bud, have=None, local=False: P.NodeView(i, i, bud, local=local, have=have, rtt_ms=1.0)     # noqa: E731
+        hb = dict(ranges=nbf["layers"], embed=False, head=True)
+        p1 = P.make_plan(L, [V("a", 400000, local=True), V("b", 700000, hb)], redundancy="none")
+        p2 = P.make_plan(L, [V("a", 200000, local=True), V("b", 900000, hb)], redundancy="none")
+        c.ok(p1.ok and p1.cuts() == [("a", 0, 2), ("b", 2, 6)] and not p2.ok and p2.proposal is not None and
+             "not all the model files" in p2.message,
+             "planner: a Mac is given only layers it has the files for; otherwise the plan says what would have to be fetched",
+             (p1.text(), p2.message))
+    finally:
+        os.environ.pop("SWARM_FAKE_MLX", None)
+        if hub is not None:
+            hub.stop()
+        w.close()
+
+
+
 # =========================================================================== M3
 def stream_and(mac, n_tokens, after, action, prompt="Tell me a long story."):
     """Start a streamed greedy answer; after `after` chunks run action() in the background.

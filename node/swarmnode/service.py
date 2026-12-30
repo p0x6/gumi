@@ -216,6 +216,15 @@ class Service:
         self.plan_gen = 0               # goes up whenever the layout is (re)built: older Coordinators are finished
         self.build_lock = threading.RLock()     # planning, loading, building: one thread at a time
         self.revoked_kick = False
+        # which weight files hold which layers (None for the stand-in, or when it cannot be told)
+        self.manifest = None
+        if model_info.get("kind") == "mlx" and model_info.get("path"):
+            try:
+                from . import model as M
+                self.manifest = M.local_manifest(model_info["path"])
+            except Exception:
+                self.manifest = None
+        self.proposal = None            # dict(text, needs={device: ...}) when files are what is missing
         self.cfg_kw = {}
         self.recover_fail = None        # (plan_gen, message): the recovery for that layout failed
         # conversations
@@ -923,10 +932,14 @@ class Service:
             info, g = l.info, l.guard
             why = None
             ok_model = bool(info.get("has_model"))
+            could = False
+            have = info.get("model_have") if self.manifest is not None else None
             if ok_model and info.get("model_fp") != self.model["fp"]:
                 ok_model, why = False, "has different model files than the coordinator (%s)" % info.get("model_id")
             elif not ok_model:
                 why = "model files not complete: %s (run ./swarm get-model there)" % (info.get("model_why") or "missing")
+                # with no files at all it could still fetch the ones a plan gives it
+                could = self.manifest is not None and info.get("model_fp") in (None, self.model["fp"])
             stage = g.get("stage", 3)
             if why is None and (stage > 0 or not l.intake):
                 rs = ", ".join(info.get("reasons") or [])
@@ -939,7 +952,7 @@ class Service:
             rtt = 0.0 if device == self.local_device else (best["rtt_ms"] if best is not None else l.rtt)
             out.append(P.NodeView(device, info.get("name") or device, info.get("node_budget") or 0, ok_model,
                                   stage, l.intake, device == self.local_device, g.get("risk"), slots, why,
-                                  rtt, connected))
+                                  rtt, connected, have=have, could=could))
         return out
 
     def _fits(self, rep, layers):
@@ -1028,9 +1041,11 @@ class Service:
             new = P.make_plan(self.layout, views, redundancy=self.redundancy)
             if not new.ok:
                 self.missing = new.missing
-                self._set_problem(new.message)
+                self.proposal = self._needs(new.proposal)
+                self._set_problem(new.message + self._needs_text(self.proposal))
                 return
             self.missing = 0
+            self.proposal = None
             if settled:
                 self._build(new, "plan")
             return
@@ -1067,6 +1082,37 @@ class Service:
         add = [e for e in new.extras if (e.node, e.slice) not in have]
         if add:
             self._add_extras(new, add)
+
+    def _needs(self, prop):
+        """For a proposal (the plan that would work if files were fetched): what each Mac would
+        have to download.  -> dict(text, needs={device: {...}}) or None."""
+        if prop is None or self.manifest is None:
+            return None
+        from . import model as M
+        with self.lock:
+            infos = {d: l.info for (d, s), l in self.links.items() if s == 0}
+        by = {e["file"]: e["size"] for e in self.manifest["shards"]}
+        needs = {}
+        for s in prop.slices:
+            info = infos.get(s.node) or {}
+            here = set((info.get("model_have") or {}).get("present") or []) if not info.get("model_complete") else set(by)
+            cost = M.slice_cost(self.manifest, s.a, s.b)
+            miss = [f for f in cost["files"] if f not in here]
+            needs[s.node] = dict(layers=[s.a, s.b], files=cost["files"], bytes=cost["download_bytes"],
+                                 needed_bytes=cost["needed_bytes"], overhead_bytes=cost["overhead_bytes"],
+                                 missing_files=miss, missing_bytes=sum(by[f] for f in miss), name=self._name(s.node))
+        return dict(text=prop.text(), needs=needs, link_ms=prop.link_ms)
+
+    def _needs_text(self, prop):
+        if not prop:
+            return ""
+        lines = []
+        for d, n in prop["needs"].items():
+            if n["missing_files"]:
+                lines.append("  %s needs %d more weight file%s for layers %d–%d: %s. On that Mac: ./swarm get-model --for-plan" % (
+                    n["name"], len(n["missing_files"]), "" if len(n["missing_files"]) == 1 else "s", n["layers"][0],
+                    n["layers"][1], fmt_gb(n["missing_bytes"])))
+        return ("\n" + "\n".join(lines)) if lines else ""
 
     def _set_problem(self, msg):
         """Remember why the swarm is not serving (status shows it at once) and say it once it
@@ -1687,6 +1733,33 @@ class Service:
             for v in [v for v in self.convs.values() if not v.busy]:
                 self._forget(v)
 
+    def _files_row(self, info):
+        """Which of the model's weight files a Mac has: counts and layer ranges."""
+        h = info.get("model_have")
+        if info.get("model_complete") or (h is None and info.get("has_model")):
+            return dict(complete=True, layers=[[0, self.layout.n_layers]], files=None, of_files=None, bytes=None)
+        if not h:
+            return dict(complete=False, layers=[], files=0, of_files=None, bytes=0)
+        return dict(complete=False, layers=h.get("ranges"), files=h.get("files"), of_files=h.get("of_files"),
+                    bytes=h.get("bytes"), embed=h.get("embed"), head=h.get("head"))
+
+    def _shards_row(self, plan):
+        """For the plan in force: per slice, the weight files it needs and how many bytes of
+        them are not its own layers (sharding that does not follow the layers)."""
+        if self.manifest is None:
+            return None
+        from . import model as M
+        rows = []
+        try:
+            for s in (plan.slices if plan is not None else []):
+                c = M.slice_cost(self.manifest, s.a, s.b)
+                rows.append(dict(node=s.node, layers=[s.a, s.b], files=len(c["files"]), file_bytes=c["download_bytes"],
+                                 needed_bytes=c["needed_bytes"], overhead_bytes=c["overhead_bytes"]))
+        except Exception:
+            return None
+        return dict(weight_files=len(self.manifest["shards"]), whole_model_bytes=sum(e["size"] for e in self.manifest["shards"]),
+                    not_loaded=self.manifest.get("not_loaded") or {}, slices=rows)
+
     def conversations(self):
         """Numbers only: no text, no ids, not even the session id a client chose."""
         now = time.monotonic()
@@ -1735,7 +1808,11 @@ class Service:
                     used += l2.slice_bytes or 0
             warn = []
             stage = g.get("stage", 3)
-            if not info.get("has_model"):
+            need = ((self.proposal or {}).get("needs") or {}).get(device) if co is None else None
+            if need and need["missing_files"]:
+                warn.append("needs %s of weight files for layers %d–%d (./swarm get-model --for-plan there)" % (
+                    fmt_gb(need["missing_bytes"]), need["layers"][0], need["layers"][1]))
+            elif not info.get("has_model"):
                 warn.append("model files not complete (run ./swarm get-model there)")
             elif info.get("model_fp") != self.model["fp"]:
                 warn.append("different model files than the coordinator")
@@ -1752,6 +1829,7 @@ class Service:
                 connected=l.ready(), via=self._via(l), held=held, mem_used=used,
                 mem_offered=info.get("node_budget"), rtt_ms=round(l.rtt, 2) if l.rtt is not None else None,
                 path=self.path_status(device, l), ifaces=info.get("ifaces"),
+                model_files=self._files_row(info), needs=need,
                 awdl=("up" if info.get("awdl_up") else "down") if info.get("awdl_up") is not None else "n/a",
                 awdl_helper=bool(info.get("awdl_helper")), stage=stage, stage_name=STAGES[min(stage, 4)],
                 chip=info.get("chip"), os=info.get("os"), has_model=bool(info.get("has_model")), warnings=warn))
@@ -1759,7 +1837,7 @@ class Service:
             if device not in seen and device != self.local_device:
                 nodes.append(dict(device=device, name=p.get("name") or device, role="worker", connected=False,
                                   via=None, held=[], mem_used=0, mem_offered=None, rtt_ms=None, awdl="n/a",
-                                  path=None, ifaces=None,
+                                  path=None, ifaces=None, model_files=None, needs=None,
                                   awdl_helper=False, stage=None, stage_name="not connected", chip=None, os=None,
                                   has_model=None, last_seen=p.get("last_seen"),
                                   warnings=["revoked" if p.get("revoked") else "not connected"]))
@@ -1770,6 +1848,8 @@ class Service:
         return dict(time=now, network=self.node.get("network"), model=self.model["id"],
                     coordinator=self.node.get("name"), serving=co is not None, busy=self.busy, waiting=self.waiting,
                     conversations=self.conversations(),
+                    proposal=(dict(text=self.proposal["text"]) if self.proposal and co is None else None),
+                    shards=self._shards_row(plan),
                     plan=plan.text() if plan is not None else None, problem=None if co is not None else self.problem,
                     link_ms_per_token=getattr(plan, "link_ms", None) if plan is not None else None,
                     paths_probed_s_ago=round(time.monotonic() - self.probed_at, 1) if self.probed_at else None,

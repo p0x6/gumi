@@ -272,6 +272,184 @@ def cmd_open(a):
     return 0
 
 
+# --------------------------------------------------------------------------- model files
+def _model_name(a):
+    from . import model as M
+    node = home.Home().node() or {}
+    return getattr(a, "model", None) or node.get("model") or M.default_model_name()
+
+
+def _results_dir():
+    return os.environ.get("SWARM_RESULTS_DIR") or os.path.expanduser("~/swarm-results")
+
+
+def cmd_get_model(a):
+    """Download the whole model, or only the weight files this Mac's layers are in.  Always says
+    what it will fetch and asks first (--yes answers for you)."""
+    from . import fetch, model as M
+    name = _model_name(a)
+    if not name:
+        return _die("No model is set. Pass a name, or set TARGET_MODEL in models.env.")
+    if M.is_standin(name):
+        return _die("%s is a built-in stand-in: there is nothing to download." % name)
+    info = M.find(name)
+    if info["complete"]:
+        print("Already here, whole: %s" % info["path"])
+        return 0
+    repo = name
+    if os.path.isdir(os.path.expanduser(name)) and not a.repo:
+        return _die("%s is a folder on this Mac and it is not complete (%s). Pass the repository to fetch from: "
+                    "./swarm get-model --repo ORG/NAME ..." % (name, info["why"]))
+    if a.repo:
+        repo = a.repo
+    dest = info["path"] or os.path.join(home.BUNDLE, "models", os.path.basename(repo.rstrip("/")))
+    if a.repo and info["path"] is None and (os.sep in name or name.startswith(("~", "."))):
+        dest = os.path.abspath(os.path.expanduser(name))    # the model was named by a folder that is still empty
+    layers, coordinator = None, bool(a.coordinator)
+    if a.for_layers:
+        try:
+            x, y = a.for_layers.replace("-", ":").split(":")
+            layers = [int(x), int(y)]
+        except ValueError:
+            return _die("--for-layers wants A:B, for example 21:40 (layers 21 up to, not including, 40)")
+    elif a.for_plan:
+        from . import client
+        try:
+            data, age = client.status(insecure=a.insecure)
+        except client.ClientError as e:
+            return _die("--for-plan asks the running swarm what this Mac should hold, and it cannot be asked:\n%s\n"
+                        "Start ./swarm up here first, or name the layers: ./swarm get-model --for-layers A:B" % e)
+        me = (home.Home().node() or {}).get("device") or (home.Home().node() or {}).get("name")
+        row = next((n for n in data.get("nodes", []) if n.get("device") == me or n.get("name") == (home.Home().node() or {}).get("name")), None)
+        need = (row or {}).get("needs")
+        if need is None and row is not None:
+            held = [h for h in row.get("held", []) if h.get("role") == "primary"]
+            if held:
+                need = dict(layers=held[0]["layers"])
+        if need is None:
+            return _die("The coordinator has no plan that gives this Mac layers right now%s." % (
+                ": " + str(data.get("problem")).split("\n")[0] if data.get("problem") else ""))
+        layers = list(need["layers"])
+        print("The plan gives this Mac layers %d–%d." % tuple(layers))
+    if not sys.stdin.isatty() and not a.yes and not a.dry_run:
+        ask = lambda q: (print(q + "(not asked: no terminal; pass --yes to download)") or False)    # noqa: E731
+    elif a.yes:
+        ask = None
+    else:
+        def ask(q):
+            try:
+                return input(q).strip().lower() in ("y", "yes")
+            except (EOFError, KeyboardInterrupt):
+                return False
+    try:
+        res = fetch.get(repo, dest, layers, coordinator, ask=ask, check_hash=not a.no_hash, dry_run=a.dry_run)
+    except fetch.FetchError as e:
+        return _die("Download failed: %s\nRun the same command again: it continues where it stopped." % e)
+    except KeyboardInterrupt:
+        return _die("\nStopped. Run the same command again: it continues where it stopped.", 130)
+    return 0 if (res["done"] or a.dry_run) else 1
+
+
+def name_patterns(names):
+    """Tensor names with every number replaced by #: the structure of a checkpoint, nothing of
+    its content.  -> [(pattern, tensors, bytes)] largest first."""
+    import re
+    by = {}
+    for n, nb in names:
+        k = re.sub(r"\d+", "#", n)
+        c = by.setdefault(k, [0, 0])
+        c[0] += 1
+        c[1] += nb
+    return sorted(((k, v[0], v[1]) for k, v in by.items()), key=lambda r: -r[2])
+
+
+def cmd_model_layout(a):
+    """From the files on this Mac: each weight file's layers and bytes, every layer's bytes,
+    what no slice loads, and what cutting the model in two or three would cost in files.
+    Numbers and file names only; saved in ~/swarm-results so it can be sent back."""
+    from . import model as M
+    name = _model_name(a)
+    info = M.find(name) if name else None
+    if not info or not info.get("path") or info["kind"] != "mlx":
+        return _die("No model folder found on this Mac%s." % (" for " + name if name else ""))
+    d = info["path"]
+    man = M.local_manifest(d)
+    out = dict(kind="swarm-model-layout", time=int(time.time()), model=info["id"], complete=info["complete"],
+               index=M.index_files(d) is not None)
+    names = []
+    for p in M._shards(d):
+        sizes, _ = M.read_safetensors_header(p)
+        names += list((sizes or {}).items())
+    out["name_patterns"] = [dict(pattern=k, tensors=n, bytes=b) for k, n, b in name_patterns(names)[:60]]
+    others = []
+    for root, _, fs in os.walk(d):
+        for f in fs:
+            if f.endswith(".safetensors") and os.path.abspath(root) != os.path.abspath(d) and ".cache" not in root:
+                others.append(dict(file=os.path.relpath(os.path.join(root, f), d), size=os.path.getsize(os.path.join(root, f))))
+    out["other_weight_files"] = others
+    if man is None:
+        print("The layout of %s cannot be told from its files (%s)." % (info["id"], info["why"] or "tensor names not recognised"))
+        print("Tensor name patterns (numbers replaced by #), largest first:")
+        for r in out["name_patterns"][:25]:
+            print("  %12d bytes  %5d tensors  %s" % (r["bytes"], r["tensors"], r["pattern"]))
+    else:
+        lay = M.layout_of(man)
+        here = M.present(d, man)
+        whole = sum(e["size"] for e in man["shards"])
+        print("%s: %d layers, %d weight files, %s (text prefix '%s', %s)" % (
+            info["id"], man["n_layers"], len(man["shards"]), fmt_gb(whole), man["text_prefix"],
+            "tied embeddings" if man.get("tied") else "separate head"))
+        print("")
+        print("%-40s %14s  %-9s %14s %12s %12s %12s  %s" % ("weight file", "bytes", "layers", "layer bytes", "embed", "head+norm", "not loaded", ""))
+        for e in man["shards"]:
+            ids = sorted(int(i) for i in e["layers"])
+            rng = "%d–%d" % (ids[0], ids[-1] + 1) if ids else "-"
+            if ids and ids != list(range(ids[0], ids[-1] + 1)):
+                rng += "*"
+            print("%-40s %14d  %-9s %14d %12d %12d %12d  %s" % (
+                e["file"], e["size"], rng, sum(e["layers"].values()), e["embed"], e["head"] + e["norm"], e["not_loaded"],
+                "" if e["file"] in here else "NOT HERE"))
+        split = [i for i in range(man["n_layers"]) if sum(1 for e in man["shards"] if str(i) in e["layers"]) > 1]
+        print("")
+        print("bytes per layer: %s" % " ".join(str(x) for x in lay.layer_bytes))
+        print("embedding %d · head and final norm %d%s" % (lay.embed, lay.head, " (includes the tied embedding)" if man.get("tied") else ""))
+        if split:
+            print("layers split over two files: %s" % " ".join(str(i) for i in split))
+        if man.get("not_loaded"):
+            print("not loaded by any slice: " + ", ".join("%s %d bytes" % kv for kv in sorted(man["not_loaded"].items())))
+        for o in others:
+            print("not loaded by any slice: file %s, %d bytes" % (o["file"], o["size"]))
+        cuts = {}
+        for k in (2, 3, 4):
+            from .plan import _split
+            c = _split(lay, [1 << 62] * k, 1.0)
+            if c is None:
+                continue
+            rows = [M.slice_cost(man, x, y) for x, y in zip(c[:-1], c[1:])]
+            cuts[str(k)] = [dict(layers=r["layers"], files=len(r["files"]), file_bytes=r["download_bytes"],
+                                 needed_bytes=r["needed_bytes"], overhead_bytes=r["overhead_bytes"]) for r in rows]
+            print("")
+            print("cut in %d (equal shares): %s" % (k, " · ".join(
+                "layers %d–%d: %d files, %s to keep for %s of layers (%.0f%% of the model; %s extra)" % (
+                    r["layers"][0], r["layers"][1], len(r["files"]), fmt_gb(r["download_bytes"]), fmt_gb(r["needed_bytes"]),
+                    100.0 * r["download_bytes"] / max(1, whole), fmt_gb(r["overhead_bytes"])) for r in rows)))
+        out.update(n_layers=man["n_layers"], text_prefix=man["text_prefix"], tied=bool(man.get("tied")),
+                   whole_bytes=whole, layer_bytes=lay.layer_bytes, embed=lay.embed, head=lay.head,
+                   shards=[dict(e, here=e["file"] in here) for e in man["shards"]], not_loaded=man.get("not_loaded"),
+                   layers_split_over_files=split, cuts=cuts)
+    try:
+        rd = _results_dir()
+        os.makedirs(rd, exist_ok=True)
+        path = os.path.join(rd, "swarm-model-layout-%s.json" % time.strftime("%Y%m%d-%H%M%S"))
+        with open(path, "w") as f:
+            json.dump(out, f, indent=1)
+        print("")
+        print("[numbers saved in %s (file names, tensor name patterns and sizes; nothing of the weights)]" % path)
+    except OSError:
+        pass
+    return 0
+
+
 # --------------------------------------------------------------------------- chat
 def _ask(messages, opts, a, out):
     """One turn.  Streams the answer to `out`; returns (text, result) or raises ClientError."""
@@ -511,6 +689,22 @@ def main(argv=None):
                                     "is set up); prints CONTROL {\"port\",\"token\"} when ready")):
         s = sub.add_parser(name, help=hlp)
         up_options(s, name)
+
+    s = sub.add_parser("get-model", help="download the model: all of it, or only the weight files this Mac's layers are in")
+    s.add_argument("model", nargs="?", help="repository or folder (default: the swarm's model, else TARGET_MODEL in models.env)")
+    s.add_argument("--repo", help="the repository to fetch from, when the model is named by a folder")
+    s.add_argument("--for-layers", metavar="A:B", help="only the files holding layers A up to (not including) B")
+    s.add_argument("--for-plan", action="store_true", help="only the files for the layers the running swarm's plan gives this Mac")
+    s.add_argument("--coordinator", action="store_true", help="also the files holding the embedding and the head")
+    s.add_argument("--yes", action="store_true", help="do not ask before downloading")
+    s.add_argument("--dry-run", action="store_true", help="say what would be downloaded and stop")
+    s.add_argument("--no-hash", action="store_true", help="check sizes only (skip the SHA-256 of each weight file)")
+    s.add_argument("--insecure", metavar="HOST:PORT", default=None, help=argparse.SUPPRESS)
+    s.set_defaults(fn=cmd_get_model)
+
+    s = sub.add_parser("model-layout", help="print which weight file holds which layers, and every layer's size (numbers only)")
+    s.add_argument("model", nargs="?")
+    s.set_defaults(fn=cmd_model_layout)
 
     s = sub.add_parser("chat", help="talk to the model (no prompt: interactive; with a prompt: one answer)")
     s.add_argument("prompt", nargs="*")

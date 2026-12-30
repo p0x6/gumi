@@ -214,9 +214,74 @@ class Agent:
         m = self.model
         ports = {str(s.slot): s.port for s in self.slots if s.port}
         return dict(name=self.node.get("name"), node_budget=int(self.node_budget), reasons=list(self.reasons),
-                    has_model=bool(m["complete"]), model_id=m["id"], model_fp=m["fp"], model_why=m["why"],
+                    has_model=bool(m["complete"] or m.get("usable")), model_complete=bool(m["complete"]),
+                    model_have=None if m["complete"] else m.get("have"),
+                    model_id=m["id"], model_fp=m["fp"], model_why=m["why"],
                     awdl_up=self.awdl_up, awdl_helper=self.awdl_helper, addrs=self.addrs(), ifaces=self.ifaces,
                     ports=ports, guard=self.guard_kind, version=1, **home.machine_info())
+
+    def say_needs(self):
+        """The coordinator worked out a plan that needs weight files this Mac does not have: say
+        so once, with the size.  Nothing is downloaded until the owner says yes."""
+        st = None
+        if self.svc is not None:
+            p = self.svc.proposal
+            need = ((p or {}).get("needs") or {}).get(self.svc.local_device) if self.svc.chain is None else None
+        else:
+            st = self.status if time.monotonic() - self.status_at < 10 else None
+            me = self.node.get("device")
+            need = next((n.get("needs") for n in (st or {}).get("nodes", []) if n.get("device") == me), None)
+        key = (tuple(need["layers"]), tuple(need["missing_files"])) if need and need.get("missing_files") else None
+        if key == getattr(self, "_need_said", None):
+            return
+        self._need_said = key
+        if key is None:
+            return
+        self.say("This Mac needs %d more weight file%s for layers %d–%d (%s): %s.\n"
+                 "Download them with:  ./swarm get-model --for-plan   (in another Terminal window; it shows the size "
+                 "again and asks before it starts)" % (
+                     len(need["missing_files"]), "" if len(need["missing_files"]) == 1 else "s", need["layers"][0],
+                     need["layers"][1], ", ".join(need["missing_files"]), fmt_gb(need["missing_bytes"])))
+
+    def look_model(self):
+        """Weight files may arrive while the node runs (./swarm get-model in another window).
+        More files of a model this Mac already had part of: tell the coordinator.  The first
+        files of a model it had nothing of: the worker processes are started again, now with
+        the model."""
+        m = M.find(self.node.get("model"))
+        old = self.model
+        if (m["complete"], m.get("usable"), (m.get("have") or {}).get("present")) == (
+                old["complete"], old.get("usable"), (old.get("have") or {}).get("present")):
+            return
+        self.model = m
+        usable = m["complete"] or m.get("usable")
+        if (m.get("path"), bool(usable)) != self._model_key and usable:
+            self._model_key = (m.get("path"), True)
+            layout = M.layout(m["path"])
+            lf = os.path.join(self.home.run, "layout.json")
+            self.home.write(lf, layout.as_dict())
+            self.say("Model files arrived (%s). Starting this Mac's workers again with them." % (
+                "the whole model" if m["complete"] else m["why"]))
+            for s in self.slots:
+                drop = False
+                args = []
+                for x in s.args:                             # the old engine/layout options go, the new ones come
+                    if x in ("--layout", "--engine", "--engine-module", "--model"):
+                        drop = True
+                        continue
+                    if drop:
+                        drop = False
+                        continue
+                    args.append(x)
+                s.args = args + ["--layout", lf] + M.engine_args(m)
+                s.quiet_restart = True
+                try:
+                    s.child.kill()
+                except Exception:
+                    pass
+            return
+        self.say("More model files are here now (%s)." % ("the whole model" if m["complete"] else m["why"]))
+        self.push_info()
 
     def look_ifaces(self):
         """Every interface address with a guess at its kind (links.py).  -> True if it changed."""
@@ -343,20 +408,27 @@ class Agent:
         from guard.runner import GuardRunner
         self.model = M.find(node.get("model"))
         m = self.model
-        if not m["complete"]:
+        usable = m["complete"] or m.get("usable")
+        if not m["complete"] and usable:
+            self.say("Part of the model %s is on this Mac (%s). It can hold those layers; the coordinator plans "
+                     "with that. `./swarm get-model --for-plan` fetches what the plan needs here." % (m["id"], m["why"]))
+        elif not usable:
             self.say("The model %s is not complete on this Mac (%s)." % (m["id"], m["why"]))
             self.say("Get it with:  ./swarm get-model   (about 23 GB for the default model; or copy the models/ "
-                     "folder from another Mac). Then run ./swarm up again.")
+                     "folder from another Mac), or only this Mac's share with ./swarm get-model --for-plan while "
+                     "this node runs (it then says how much that is and asks).")
             if self.is_coord:
+                self.say("Then run ./swarm up again.")
                 return 3
-            self.say("This Mac stays connected so the coordinator can see it, but it will hold no layers.")
+            self.say("This Mac stays connected so the coordinator can see it, but it holds no layers until then.")
         layout = None
         layout_args = []
-        if m["complete"]:
+        if usable:
             layout = M.layout(m["path"])
             lf = os.path.join(hm.run, "layout.json")
             hm.write(lf, layout.as_dict())
             layout_args = ["--layout", lf]
+        self._model_key = (m.get("path"), bool(usable))
 
         # ---- the guard
         test_budget = os.environ.get("SWARM_TEST_BUDGET")
@@ -440,7 +512,7 @@ class Agent:
 
         # ---- the worker slots
         common = ["--name", node.get("name") or "mac", "--grace-ms", str(a.grace_ms)] + layout_args
-        if m["complete"]:
+        if usable:
             common += M.engine_args(m)
         if secure:
             common += ["--net-home", hm.net_home, "--network", node["network"], "--coord-device", coord.get("device") or ""]
@@ -482,7 +554,8 @@ class Agent:
         self.say("Node %s is up%s. Press Ctrl-C to stop." % (
             node.get("name"), " (coordinator of network %s, model %s)" % (node.get("network"), m["id"])
             if self.is_coord else ", worker in network %s" % node.get("network")))
-        t_awdl = t_if = 0.0
+        t_awdl = t_if = t_model = t_need = 0.0
+        model_every = float(os.environ.get("SWARM_MODEL_CHECK_S") or 5.0)
         if_every = float(os.environ.get("SWARM_IFACE_S") or 3.0)
         while not self.stop.is_set():
             now = time.monotonic()
@@ -503,10 +576,22 @@ class Agent:
             if q and self.stage == 0:                           # macOS only: restore the guard's normal waits
                 self.runner.cfg.budget_grow_hold_s, self.runner.cfg.dwell_s = q["budget_grow_hold_s"], q["dwell_s"]
                 self._quick = None
+            if not self.model["complete"] and now - t_model > model_every:
+                t_model = now
+                try:
+                    self.look_model()
+                except Exception as e:
+                    self.say("could not look at the model files: %s" % e)
+            if now - t_need > 2.0:
+                t_need = now
+                self.say_needs()
             for s in self.slots:
                 if s.child is not None and s.child.poll() is not None and self.stage < 4 and not self.stop.is_set():
-                    self.say("worker process %d stopped unexpectedly (see %s/worker-%d.log); starting it again"
-                             % (s.slot, hm.run, s.slot))
+                    if getattr(s, "quiet_restart", False):
+                        s.quiet_restart = False
+                    else:
+                        self.say("worker process %d stopped unexpectedly (see %s/worker-%d.log); starting it again"
+                                 % (s.slot, hm.run, s.slot))
                     try:
                         s.start_child()
                         s.send("resume_intake" if self.stage == 0 else "pause_intake")

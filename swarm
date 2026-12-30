@@ -61,8 +61,12 @@ case "$cmd" in
       echo "uses command-line readings only), or ./swarm up --no-guard --budget-gb N. Worker logs: ~/.swarm/run/"
     fi
     exit $rc ;;
-  init|invite|join|admit|chat|status|devices|revoke|role|awdl-helper|app-serve|open)
+  init|invite|join|admit|chat|status|devices|revoke|role|awdl-helper|app-serve|open|model-layout|bench)
     beta "$cmd" "$@" ;;
+  get-model)
+    # The whole model, or only the weight files this Mac's layers are in (--for-layers A:B,
+    # --for-plan). Always says what it will fetch and asks first; resumes; checks sizes and hashes.
+    beta get-model "$@" ;;
   beta-test)
     # End-to-end tests of the beta with virtual Macs on this machine (stand-in model; about 2.5 min).
     ensure_env
@@ -98,19 +102,6 @@ EOF
     exit $rc ;;
 
   # ------------------------------------------------- real model (Apple Silicon)
-  get-model)
-    # Download a model into models/<name> inside this folder. With no argument
-    # it fetches the target model named in models.env.
-    need_mlx
-    repo="${1:-${TARGET_REPO:-}}"; need_model "$repo" TARGET_MODEL
-    if [[ -d "$repo" ]]; then echo "Already here: $repo"; exit 0; fi
-    dest="$ROOT/models/${repo##*/}"
-    if [[ -f "$dest/.download-complete" ]]; then echo "Already here: $dest"; exit 0; fi
-    echo "Downloading $repo into $dest (resumes if interrupted)"
-    # The marker is written only after every file has arrived, so a partial
-    # download is never mistaken for a finished one.
-    "$PY" -c 'import sys; from huggingface_hub import snapshot_download; print("Saved to", snapshot_download(sys.argv[1], local_dir=sys.argv[2]))' "$repo" "$dest" \
-      && touch "$dest/.download-complete" ;;
   smoke)
     need_mlx; need_model "${SMOKE_MODEL:-}" SMOKE_MODEL
     exec "$PY" "$KIT/replay_cost.py" --model "$SMOKE_MODEL" --contexts 200 --steps 10 "$@" ;;

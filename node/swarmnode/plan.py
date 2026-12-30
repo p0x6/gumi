@@ -6,8 +6,11 @@ Output: contiguous slices, one per chosen Mac, sized in proportion to the budget
 memory is left over, redundancy: one warm spare for the riskiest Mac's slice, then standbys.
 
 Rules, in order:
-  1. Never a slice on a Mac that lacks the model files, is backing off (guard stage > 0), or
-     whose budget is smaller than the slice plus working room (`margin`).
+  1. Never a slice on a Mac that lacks the model files FOR THAT SLICE (a Mac may hold only some
+     of the weight files: NodeView.have says which layers it can load), is backing off (guard
+     stage > 0), or whose budget is smaller than the slice plus working room (`margin`).
+     When the Macs have the memory but not the files, the Plan carries a `proposal`: the plan
+     that would work if the files were fetched, so each Mac can be told what to download.
   2. The coordinator's own Mac first: it gets the first slice, so the embedding and the token
      loop start locally and its slice costs no network round trip.
   3. As few other Macs as possible (each one adds a network round trip per token).
@@ -33,7 +36,10 @@ class NodeView:
     """One Mac as the planner sees it."""
 
     def __init__(self, id, name=None, budget=0, has_model=True, stage=0, intake=True, local=False,
-                 risk=None, slots=2, why=None, rtt_ms=None, connected=True):
+                 risk=None, slots=2, why=None, rtt_ms=None, connected=True, have=None, could=False):
+        # have: None = every weight file is here; else {"ranges": [[a, b], ...], "embed": bool, "head": bool}
+        # could: has_model is False only because files are missing (it could download them)
+        self.have, self.could = have, could
         self.id, self.name = id, name or id
         self.budget = int(budget or 0)
         self.has_model, self.stage, self.intake, self.local = has_model, stage, intake, local
@@ -41,6 +47,24 @@ class NodeView:
 
     def usable(self):
         return self.cannot() is None
+
+    def can(self, a, b, n):
+        """Does this Mac have the files to load layers [a, b) of n?"""
+        h = self.have
+        if h is None:
+            return True
+        if (a == 0 and not h.get("embed", True)) or (b == n and not h.get("head", True)):
+            return False
+        return any(x <= a and b <= y for x, y in h.get("ranges") or [])
+
+    def as_if_downloaded(self):
+        """The same Mac once it has fetched whatever files a plan gives it."""
+        v = NodeView(self.id, self.name, self.budget, True, self.stage, self.intake, self.local, self.risk, self.slots,
+                     None if (self.could or self.have is not None) and self.stage == 0 and self.intake else self.why,
+                     self.rtt_ms, self.connected)
+        if not (self.has_model or self.could):
+            v.has_model, v.why = False, self.why
+        return v
 
     def cannot(self):
         """None, or the reason this Mac cannot be given a slice right now (plain words)."""
@@ -82,6 +106,7 @@ class Plan:
     def __init__(self, ok, slices=(), extras=(), message="", need=0, offered=0, missing=0, reasons=None, names=None,
                  link_ms=None):
         self.link_ms = link_ms          # measured network round trips per token, summed over the chain (ms)
+        self.proposal = None            # a failed plan: the Plan that would work if the Macs fetched the files
         self.ok, self.slices, self.extras = ok, list(slices), list(extras)
         self.message, self.need, self.offered, self.missing = message, need, offered, missing
         self.reasons = reasons or {}
@@ -128,7 +153,7 @@ def need_bytes(layout, a, b, margin=MARGIN):
     return int(math.ceil(layout.slice_bytes(a, b) * margin))
 
 
-def _split(layout, budgets, margin):
+def _split(layout, budgets, margin, cans=None):
     """Cut layers [0, n) into len(budgets) contiguous non-empty slices, slice i within
     budgets[i], minimising the largest need/budget ratio.  Returns the cut points or None."""
     n, k = layout.n_layers, len(budgets)
@@ -147,6 +172,8 @@ def _split(layout, budgets, margin):
             for m in range(i - 1, j):
                 if f[i - 1][m] == INF:
                     continue
+                if cans is not None and not cans[i - 1](m, j):
+                    continue                    # that Mac does not have the files for those layers
                 u = need(m, j) / B if B > 0 else INF
                 v = max(f[i - 1][m], u)
                 if v < f[i][j]:
@@ -178,12 +205,23 @@ def make_plan(layout, nodes, margin=MARGIN, redundancy="auto", keep=None):
         for combo in itertools.islice(itertools.combinations(order, k), 400):
             if have_local and not combo[0].local:
                 continue
-            c = _split(layout, [n.budget for n in combo], margin)
-            if c is None:
-                continue
-            cost = link_ms(combo)
-            if best is None or cost < 0.8 * best[0] - 0.5:
-                best = (cost, list(combo), c)
+            # Macs holding only some files can only take the layers they have: their place along
+            # the chain is then given by the files, so every order of the others is tried
+            if all(n.have is None for n in combo):
+                orders = [combo]
+            else:
+                head = combo[:1] if have_local else ()
+                orders = [head + p for p in itertools.islice(itertools.permutations(combo[len(head):]), 120)]
+            for cand in orders:
+                cans = None if all(n.have is None for n in cand) else [
+                    (lambda a, b, n=n: n.can(a, b, layout.n_layers)) for n in cand]
+                c = _split(layout, [n.budget for n in cand], margin, cans)
+                if c is None:
+                    continue
+                cost = link_ms(cand)
+                if best is None or cost < 0.8 * best[0] - 0.5:
+                    best = (cost, list(cand), c)
+                break
         if best is not None:
             chosen, cuts = best[1], best[2]
             break
@@ -192,7 +230,8 @@ def make_plan(layout, nodes, margin=MARGIN, redundancy="auto", keep=None):
         # still hold its slice, unless starting afresh is really better: fewer Macs in the
         # chain, or the first slice coming home to the coordinator's own Mac.
         by = {n.id: n for n in usable}
-        if all(s.node in by and need_bytes(layout, s.a, s.b, margin) <= by[s.node].budget for s in keep.slices):
+        if all(s.node in by and need_bytes(layout, s.a, s.b, margin) <= by[s.node].budget
+               and by[s.node].can(s.a, s.b, layout.n_layers) for s in keep.slices):
             kept = [by[s.node] for s in keep.slices]
             fresh_better = (len(chosen) < len(keep.slices) or (chosen[0].local and not kept[0].local)
                             or (len(chosen) == len(kept) and link_ms(chosen) < 0.7 * link_ms(kept) - 2.0))
@@ -214,8 +253,17 @@ def make_plan(layout, nodes, margin=MARGIN, redundancy="auto", keep=None):
             head = ("The Macs offer %s in total and the model needs %s, but no way of cutting its %d layers fits "
                     "every Mac's own budget." % (fmt_gb(offered), fmt_gb(total_need), layout.n_layers))
             missing = 1
-        return Plan(False, message="\n".join([head] + lines), need=total_need, offered=offered, missing=missing,
-                    reasons=reasons, names=names)
+        bad = Plan(False, message="\n".join([head] + lines), need=total_need, offered=offered, missing=missing,
+                   reasons=reasons, names=names)
+        if any(n.have is not None or n.could for n in nodes):
+            # would it work if every Mac fetched the files its slice needs?
+            prop = make_plan(layout, [n.as_if_downloaded() for n in nodes], margin, "none")
+            if prop.ok:
+                bad.proposal = prop
+                bad.missing = 0
+                bad.message = ("The Macs have the memory, but not all the model files where they are needed.\n"
+                               "It would work as: %s" % prop.text())
+        return bad
     slices = [Assign(n.id, a, b, layout.slice_bytes(a, b)) for n, a, b in zip(chosen, cuts[:-1], cuts[1:])]
     plan = Plan(True, slices, need=total_need, offered=sum(n.budget for n in usable), reasons=reasons, names=names,
                 link_ms=link_ms(chosen))

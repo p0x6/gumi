@@ -441,7 +441,15 @@ class NodeWorker(Worker):
                         "why": "over budget", "need": need, "budget": budget})
                 return
             was = self.layers
-            super()._dispatch(c, h, payload)
+            try:
+                super()._dispatch(c, h, payload)
+            except (EOFError, OSError):
+                raise
+            except Exception as e:                           # the engine could not load them (a weight file missing,
+                self.engine, self.layers = None, None        # for example): say so instead of dropping the link
+                c.send({"t": "load_ack", "ok": False, "layers": None, "tag": h.get("tag"),
+                        "why": "could not load: %s" % (str(e).strip().splitlines() or [type(e).__name__])[-1][:300]})
+                return
             if self.layers == want and was != want:
                 self.report()                                # every coordinator connection learns the new layers
             return
