@@ -1838,6 +1838,95 @@ def control_api_reverse_join_and_parent_death(c):
         w.close()
 
 
+# =========================================================================== history
+def history_of(mac):
+    d = os.path.join(mac.home, "history")
+    recs, blob = [], ""
+    for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        text = open(os.path.join(d, f)).read()
+        blob += text
+        recs += [json.loads(line) for line in text.splitlines()]
+    return recs, blob
+
+
+@test(fast=True)
+def history_one_mac(c):
+    """One Mac, one answer: records are written, hold no text or session id, and `history` prints."""
+    w = World()
+    try:
+        a = w.found("mac-a", 14000)
+        a.up()
+        w.wait_status(a, serving(1, 1), what="serving on one Mac")
+        r = a.chat("ZQXMARKER", "--temperature", 0, "--max-tokens", 4, "--session", "sess-ZQXMARKER")
+        a.stop()
+        recs, blob = history_of(a)
+        c.ok("error" not in r and {"answer", "node", "plan", "sample"} <= {x["kind"] for x in recs} and "ZQXMARKER" not in blob,
+             "history has all record kinds and no text or session id", (r.get("error"), blob))
+        p = a.run("history")
+        c.ok(p.returncode == 0 and "Per model" in p.stdout, "`history` prints", p.stdout + p.stderr)
+    finally:
+        w.close()
+
+
+@test()
+def history_numbers_only(c):
+    """Join, two answers from different origins, one Mac leaves politely, one is killed: the
+    coordinator's history has the records and no text or client session id; --no-history writes nothing."""
+    import stat
+    mark = "ZQXMARKER"
+    w = World()
+    try:
+        a = w.found("mac-a", 14000)
+        a.up("--no-history")
+        a.chat(mark, "--temperature", 0, "--max-tokens", 4)
+        a.stop()
+        c.ok(not os.path.exists(os.path.join(a.home, "history")), "up --no-history writes nothing")
+        a.up()
+        b = w.join(a, "mac-b", 9000)
+        b.up()
+        w.wait_status(a, lambda s: s["serving"] and sum(n["connected"] for n in s["nodes"]) == 2, what="two Macs")
+        r = a.chat(mark, "--temperature", 0, "--max-tokens", 6, "--session", "sess-" + mark)
+        code, body = a.http("POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": mark}],
+                            "max_tokens": 5}, headers={"X-Swarm-Session": "http-" + mark})
+        c.ok("error" not in r and code == 200, "two answers", (r.get("error"), code))
+        b.stop()
+        w.wait_status(a, lambda s: sum(n["connected"] for n in s["nodes"]) == 1, what="mac-b gone")
+        b.up()
+        w.wait_status(a, lambda s: sum(n["connected"] for n in s["nodes"]) == 2, what="mac-b back")
+        time.sleep(0.5)
+        b.kill()
+        w.wait_status(a, lambda s: sum(n["connected"] for n in s["nodes"]) == 1, what="mac-b killed")
+        time.sleep(0.5)
+        recs, blob = history_of(a)
+        by = {k: [x for x in recs if x["kind"] == k] for k in ("answer", "node", "plan", "sample")}
+        ans = by["answer"]
+        want = {"model", "origin", "via", "prompt_tokens", "reused_tokens", "new_tokens", "seconds", "first_token_s",
+                "tok_s", "concurrent", "handlers", "ok", "stop"}
+        c.ok(len(ans) == 2 and all(want <= set(x) and x["ok"] and x["handlers"] for x in ans) and
+             [x["via"] for x in ans] == ["chat", "api"] and ans[0]["origin"].startswith("mac-a") and
+             ans[1]["origin"] == "api" and ans[0]["new_tokens"] == 6 and ans[0]["stop"] == "max_tokens",
+             "answer records: fields, origins, handlers", ans)
+        ev = [(x["event"], x["why"]) for x in by["node"] if x["device"].startswith("mac-b")]
+        c.ok(ev[:3] == [("online", None), ("goodbye", None), ("offline", "goodbye")] and ev[3] == ("online", None)
+             and ev[-1][0] == "dropped", "node records: join, polite leave, kill", ev)
+        c.ok(by["plan"] and by["plan"][0]["why"] == "start" and by["plan"][0]["slices"][0]["bytes"] > 0
+             and by["sample"] and "per_node" in by["sample"][0], "plan and sample records", (by["plan"], by["sample"][:1]))
+        c.ok(mark not in blob and "127.0.0.1" not in blob, "no prompt, session id or address in the history")
+        d = os.path.join(a.home, "history")
+        c.ok(stat.S_IMODE(os.stat(d).st_mode) == 0o700 and
+             all(stat.S_IMODE(os.stat(os.path.join(d, f)).st_mode) == 0o600 for f in os.listdir(d)), "0700 folder, 0600 files")
+        p = a.run("history")
+        j = a.run("history", "--json", "--days", "1")
+        s = json.loads(j.stdout) if j.returncode == 0 else {}
+        mb = [m for d, m in s.get("macs", {}).items() if d.startswith("mac-b")]
+        c.ok(p.returncode == 0 and "Per model" in p.stdout and s["totals"]["answers"] == 2 and mb and mb[0]["drops"] == 1
+             and mb[0]["sessions"] == 2, "`history` summarises", p.stdout + p.stderr + j.stdout)
+        a.stop()
+        c.ok(not os.path.exists(os.path.join(b.home, "history")), "a worker records nothing")
+    finally:
+        w.close()
+
+
 # =========================================================================== runner
 def main():
     ap = argparse.ArgumentParser()

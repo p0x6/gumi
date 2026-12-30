@@ -266,6 +266,15 @@ Control. While it is up on *any* Mac of the swarm, Wi-Fi stalls and speed roughl
 Universal Control and Sidecar do not work on that Mac. A cable between the Macs (Thunderbolt
 or Ethernet) avoids the problem altogether.
 
+## Usage history (numbers only)
+
+While `up` runs, the first Mac records numbers in `~/.swarm/history/`: when each Mac was online or
+left, the layer layout, and for each answer the model, which Mac asked (or the HTTP endpoint), token
+counts and times. No prompt or answer text, no token ids, no addresses, and nothing is sent anywhere.
+Device ids are recorded, and those include the Mac's name in the swarm. Summary: `./swarm history`
+(`--days 7`, `--json`). Turn it off with `./swarm up --no-history` or `SWARM_HISTORY=0`; delete it
+by deleting that folder. At most 12 monthly files are kept.
+
 ## Managing the network (on Mac A)
 
     ./swarm devices                    # who is enrolled, roles, last seen

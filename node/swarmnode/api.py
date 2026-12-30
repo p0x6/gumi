@@ -166,7 +166,7 @@ def make_server(svc, host="127.0.0.1", port=8080, api_key=None):
                 session = self.headers.get("X-Swarm-Session") or opts.pop("session", None)
                 opts.pop("session", None)
                 try:
-                    job = svc.chat(msgs, opts, session=session)
+                    job = svc.chat(msgs, opts, session=session, origin="api", via="api")
                 except Busy as e:
                     raise _Bad(429, str(e), "rate_limit_error", "busy")
                 except ValueError as e:

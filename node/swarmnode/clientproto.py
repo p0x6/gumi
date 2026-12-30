@@ -41,7 +41,8 @@ def serve(svc, sock, device, h):
             return
         opts = {k: h[k] for k in OPT_KEYS if h.get(k) is not None}
         try:
-            job = svc.chat(h.get("messages"), opts, prompt_ids=h.get("prompt_ids"), session=h.get("session"))
+            job = svc.chat(h.get("messages"), opts, prompt_ids=h.get("prompt_ids"), session=h.get("session"),
+                           origin=device, via="chat")
         except Exception as e:
             wire.send_msg(sock, {"t": "error", "message": str(e)})
             return

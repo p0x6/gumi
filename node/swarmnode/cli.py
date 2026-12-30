@@ -771,6 +771,20 @@ def cmd_chat(a):
         msgs.append({"role": "assistant", "content": text})
 
 
+def cmd_history(a):
+    from . import history
+    records = history.read(home.swarm_home())
+    if not records:
+        if a.json:
+            print(json.dumps(history.summary([], a.days)))
+        else:
+            print("No history here. The first Mac records it (numbers only) while `./swarm up` runs.")
+        return 0
+    s = history.summary(records, a.days)
+    print(json.dumps(s) if a.json else history.render(s))
+    return 0
+
+
 # --------------------------------------------------------------------------- main
 def up_options(s, name):
     s.add_argument("--no-guard", action="store_true", help="do not run the owner guard; offer a fixed memory budget")
@@ -784,6 +798,7 @@ def up_options(s, name):
     s.add_argument("--api-port", type=int, default=None, help="coordinator: HTTP endpoint port (default %d)" % home.DEFAULT_API_PORT)
     s.add_argument("--api-key", default=None, help="coordinator: require this key on the HTTP endpoint (or set SWARM_API_KEY)")
     s.add_argument("--no-api", action="store_true", help="coordinator: do not start the HTTP endpoint")
+    s.add_argument("--no-history", action="store_true", help="coordinator: do not record the numbers-only usage history")
     s.add_argument("--redundancy", choices=["auto", "spare", "none"], default="auto",
                    help="what to do with memory left over: auto = one warm spare, then standbys (default)")
     s.add_argument("--top-k", type=int, default=64, help="sampling: the last slice sends this many candidates (0 = whole vocabulary)")
@@ -888,6 +903,11 @@ def main(argv=None):
     s.add_argument("--json", action="store_true")
     s.add_argument("--insecure", metavar="HOST:PORT", default=None)
     s.set_defaults(fn=cmd_status)
+
+    s = sub.add_parser("history", help="first Mac: summary of the numbers-only usage history")
+    s.add_argument("--days", type=float, default=None, help="only the last N days")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_history)
 
     s = sub.add_parser("devices", help="first Mac: list enrolled Macs with roles and last seen")
     s.add_argument("--json", action="store_true")

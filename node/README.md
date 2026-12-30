@@ -151,6 +151,18 @@ Mac A (ran init): ./swarm up                         Mac B (ran join): ./swarm u
   new range, or dropped). `NodeWorker._dispatch("load")` would call it when the new range
   overlaps `self.layers` and fall back to today's unload + load otherwise.
 
+## History (numbers only)
+
+The coordinator appends JSON lines to `$SWARM_HOME/history/usage-YYYY-MM.jsonl` (folder 0700, files
+0600, newest 12 monthly files kept) for a future placement planner. Workers write nothing, and
+nothing is sent anywhere. Kinds: `answer` (model, asking Mac or `api`, token counts, times, the Macs
+that held slices; `new_tokens` = generated; `stop` is `replanned` when it finished after a re-plan),
+`node` (online / goodbye / offline / dropped), `plan` (slices and spares, on change) and `sample`
+(every 10 minutes, and at start and stop). Never text, token ids, addresses or client session ids
+(`session` is the coordinator's own counter). Device ids and model names are recorded as they are.
+Off: `up --no-history`, `SWARM_HISTORY=0` or `"history": false` in `settings.json`. Read it with
+`./swarm history [--days N] [--json]`; delete it by deleting the folder.
+
 ## Environment switches
 
 `SWARM_HOME` (default `~/.swarm`), `SWARM_RESULTS_DIR`, `SWARM_API_KEY`, `SWARM_PYTHON` (launcher).

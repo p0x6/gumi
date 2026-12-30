@@ -612,6 +612,15 @@ class Agent:
             self.stop.wait(0.5 if self.tty else 0.25)
         return self.shutdown()
 
+    def _history(self):
+        """The coordinator's numbers-only log, unless switched off (--no-history, SWARM_HISTORY=0,
+        or "history": false in settings.json)."""
+        st = self.home.read(self.home.settings_json) or {}
+        if getattr(self.a, "no_history", False) or os.environ.get("SWARM_HISTORY") == "0" or st.get("history") is False:
+            return None
+        from .history import History
+        return History(self.home.dir)
+
     def _start_service(self, m, layout, secure, up_info):
         from .service import Service
         from . import api, enrol
@@ -634,7 +643,7 @@ class Agent:
                      "start the other Macs with `./swarm up --coordinator <this Mac's address>:N`." % port)
             return 4
         self.svc = Service(hm, node, net, m, layout, tok, say=self.say, port=port, redundancy=a.redundancy,
-                           top_k=a.top_k)
+                           top_k=a.top_k, history=self._history())
         if getattr(a, "max_conversations", None):
             self.svc.max_conv = max(1, int(a.max_conversations))
         self.svc.start()

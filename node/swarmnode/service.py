@@ -28,7 +28,7 @@ import secrets
 import threading
 import time
 
-from . import home, netio, plan as P, chatfmt
+from . import home, netio, plan as P, chatfmt, history as H
 from .chain import ChainCoordinator, NeedReplan, Cfg, Superseded, node_addr, dev_of
 from .home import fmt_gb
 
@@ -78,6 +78,7 @@ class Link:
         self.tag = 0
         self.lock = threading.Lock()
         self.why_closed = None
+        self.hist_online = False        # an "online" history record awaits its end
 
     def send(self, hdr, payload=b""):
         try:
@@ -118,6 +119,9 @@ class Job:
         self.result = None
         self.conv = None                # the conversation this request runs in
         self.late = False               # ids are worked out when its turn comes (the conversation was busy)
+        self.origin, self.via = "local", "control"      # for the history: who asked, through what
+        self.run = {}                   # numbers filled in while it runs (history)
+        self.stop_hit = False           # a stop string ended it
 
     def events(self):
         """Run in the requester's thread: yields ("text", piece), ("note", words) and finally
@@ -138,6 +142,7 @@ class Job:
                         shown.append(text)
                         yield "text", text
                     if hit:
+                        self.stop_hit = True
                         self.cancel.set()
             elif kind == "note":
                 yield "note", data
@@ -183,7 +188,11 @@ class Conv:
 
 class Service:
     def __init__(self, hm, node, net, model_info, layout, tok, say=None, port=0, redundancy="auto",
-                 top_k=64, founder=None):
+                 top_k=64, founder=None,
+                 history=None):
+        self.history = history          # history.History, or None: nothing is recorded
+        self.hist_lock = threading.Lock()
+        self.hist_plan = None           # (layout signature, what the fleet looked like) last recorded
         self.home, self.node, self.net = hm, node, net
         self.model, self.layout, self.tok = model_info, layout, tok
         self.prompter = chatfmt.Prompter(tok)
@@ -288,6 +297,11 @@ class Service:
         self.stop.set()
         with self.lock:
             links = list(self.links.values())
+        if self.history is not None:
+            for l in links:
+                self._hist_gone(l)
+            self._hist_sample()
+            self.history = None
         for l in links:
             l.close("coordinator stopping")
         for sk in (self.lsock, self.local_sock):
@@ -387,6 +401,7 @@ class Service:
             with self.lock:
                 if self.links.get((link.device, link.slot)) is link:
                     del self.links[(link.device, link.slot)]
+            self._hist_gone(link)
             if link.slot == 0 and link.hello is not None and link.why_closed != "replaced by a new connection":
                 self.note("%s disconnected%s" % (self._name(link.device),
                                                  " (%s)" % link.why_closed if link.why_closed else ""))
@@ -430,6 +445,8 @@ class Service:
                 self.note("%s connected (%s)" % (self._name(link.device), self._via(link)))
                 if link.device != self.local_device:
                     self._remember(link)
+                link.hist_online = True
+                self._hist_node(link, "online", None)
             if first or old != (h.get("node_budget"), h.get("has_model")):
                 self._changed()
             return
@@ -450,6 +467,7 @@ class Service:
             if not h.get("stay"):
                 if not link.leaving and link.slot == 0:
                     self.note("%s says goodbye" % self._name(link.device))
+                    self._hist_node(link, "goodbye", None)
                 link.leaving = True
                 self._changed()
             link.send({"t": "bye_ack"})
@@ -530,9 +548,129 @@ class Service:
             return "this Mac"
         return "it dialled in" if link.direction == "in" else "dialled out to it"
 
+    # ================================================================== history (numbers only, history.py)
+    def _hist_path(self, device, link):
+        best = self._best(device)
+        if device == self.local_device:
+            kind = "loopback"
+        elif best is None:
+            kind = None
+        else:
+            kind = best["kind"] if best["kind"] in ("wifi", "ethernet", "thunderbolt", "loopback") else "other"
+        rtt = best["rtt_ms"] if best is not None else link.rtt
+        return kind, None if rtt is None else round(rtt, 3)
+
+    def _hist_node(self, link, event, why):
+        h = self.history
+        if h is None or link.slot != 0:
+            return
+        try:
+            kind, rtt = self._hist_path(link.device, link)
+            h.write("node", device=link.device, event=event, why=why, link=kind, rtt_ms=rtt,
+                    offered_bytes=link.info.get("node_budget"))
+        except Exception:
+            pass
+
+    def _hist_gone(self, link):
+        """The end of an "online": "offline" if it was announced or is our doing, else "dropped"."""
+        with self.hist_lock:
+            was, link.hist_online = link.hist_online, False
+        if not was or link.why_closed == "replaced by a new connection":
+            return
+        why = link.why_closed or ""
+        if link.leaving:
+            event, why = "offline", "goodbye"
+        elif self.stop.is_set():
+            event, why = "offline", "coordinator_stopping"
+        else:
+            event = "dropped"
+            why = ("timeout" if why.startswith("no answer") else "revoked" if why == "revoked"
+                   else "version" if why.startswith("different") else "connection_lost")
+        self._hist_node(link, event, why)
+
+    def _hist_sample(self):
+        h = self.history
+        if h is None:
+            return
+        try:
+            with self.lock:
+                links = sorted((d, l) for (d, s), l in self.links.items() if s == 0 and l.ready())
+            members = {d for d, p in self.home.peers().items() if not p.get("revoked")}
+            members |= {d for d, _ in links} | {self.local_device}
+            rows = [dict(device=d, offered_bytes=l.info.get("node_budget"), stage=l.guard.get("stage"),
+                         rtt_ms=self._hist_path(d, l)[1]) for d, l in links]
+            h.write("sample", online=len(rows), members=len(members),
+                    offered_bytes_total=sum(r["offered_bytes"] or 0 for r in rows), per_node=rows,
+                    active=self.n_active, waiting=self.waiting)
+        except Exception:
+            pass
+
+    def _hist_plan(self):
+        """Record the arrangement in force if it differs from the last one recorded."""
+        h, co = self.history, self.chain
+        if h is None or co is None:
+            return
+        try:
+            arr = co.arrangement()
+            slices = [(d, ly[0], ly[1]) for d, ly, role, _ in arr if role == "primary"]
+            if len(slices) != len(co.slices):
+                return                                      # in the middle of a take-over
+            spares = sorted(d for d, ly, role, _ in arr if role != "primary")
+            with self.lock:
+                up = {d: l.info for (d, s), l in self.links.items() if s == 0 and l.ready() and not l.leaving}
+            seen = (set(up), {d: i.get("node_budget") for d, i in up.items()},
+                    {d: i.get("has_model") for d, i in up.items()}, self.path_gen)
+            sig = (tuple(slices), tuple(spares))
+            with self.hist_lock:
+                old = self.hist_plan
+                if old is not None and old[0] == sig:
+                    return
+                self.hist_plan = (sig, seen)
+            if old is None:
+                why = "start"
+            else:
+                was = old[1]
+                why = ("leave" if was[0] - seen[0] else "join" if seen[0] - was[0] else "budget" if was[1] != seen[1]
+                       else "files" if was[2] != seen[2] else "link" if was[3] != seen[3] else None)
+            h.write("plan", model=H.model_name(self.model["id"]),
+                    slices=[dict(device=d, layers=[a, b], bytes=self.layout.slice_bytes(a, b)) for d, a, b in slices],
+                    spares=spares, why=why)
+        except Exception:
+            pass
+
+    def _hist_holders(self, job, co):
+        try:
+            job.run.setdefault("handlers", set()).update(d for d, _, role, _ in co.arrangement() if role == "primary")
+        except Exception:
+            pass
+
+    def _hist_answer(self, conv, job):
+        h = self.history
+        if h is None:
+            return
+        try:
+            r = job.run
+            gen, stamps = r.get("gen", []), r.get("stamps", [])
+            finish = r.get("finish")                        # None: it did not get to the end
+            stop = ("error" if finish is None else "replanned" if r.get("recoveries") else
+                    "eos" if finish == "stop" or job.stop_hit else
+                    "cancelled" if finish == "cancelled" else "max_tokens")
+            tps = (len(stamps) - 1) / (stamps[-1] - stamps[0]) if len(stamps) > 1 and stamps[-1] > stamps[0] else None
+            h.write("answer", model=H.model_name(self.model["id"]), origin=job.origin, via=job.via,
+                    session=int(conv.id[1:]) if conv.key is not None else None,   # our counter, not the client's id
+                    prompt_tokens=len(job.ids), reused_tokens=r.get("reused"), new_tokens=len(gen),
+                    seconds=round(time.monotonic() - r["t0"], 3) if "t0" in r else None,
+                    first_token_s=round(stamps[0], 3) if stamps else None,
+                    tok_s=None if tps is None else round(tps, 2), concurrent=r.get("peak", self.n_active),
+                    handlers=sorted(r.get("handlers", ())), ok=finish is not None, stop=stop)
+        except Exception:
+            pass
+
     # ================================================================== housekeeping
     def _house_loop(self):
         last_ping = last_push = last_crl = 0.0
+        last_sample = -1e18
+        sample_s = _f("SWARM_HISTORY_SAMPLE_S", H.SAMPLE_S)
         while not self.stop.wait(0.2):
             now = time.monotonic()
             try:
@@ -548,6 +686,10 @@ class Service:
                     for l in links:
                         l.send({"t": "status", "data": snap})
                     self._touch_seen(links)
+                    self._hist_plan()
+                if now - last_sample >= sample_s:
+                    last_sample = now
+                    self._hist_sample()
                 if self.net.sec is not None and now - last_crl >= 1.0:
                     last_crl = now
                     self._check_revoked()
@@ -1251,6 +1393,7 @@ class Service:
         self.last_build = dict(seconds=round(time.monotonic() - t0, 2), load_s=round(load_s, 2), what=what)
         self.note("%s: %s  (ready in %.1f s, weights loaded in %.1f s)" % (
             what, plan.text(), time.monotonic() - t0, load_s))
+        self._hist_plan()
         return True
 
     def _add_extras(self, plan, add):
@@ -1468,6 +1611,7 @@ class Service:
                     job.out.put(("error", "internal error: %s" % e))
                     self._close_chain(conv)
                 finally:
+                    self._hist_answer(conv, job)
                     self._job_done(conv)
         finally:
             self._close_chain(conv)
@@ -1582,6 +1726,7 @@ class Service:
         res_frames = {}
         co = None
         peak = self.n_active
+        job.run = dict(gen=gen, stamps=stamps, t0=t0, peak=peak)
         while True:
             try:
                 if co is None:
@@ -1592,6 +1737,8 @@ class Service:
                 r = self._feed(co, ids + gen)
                 if reused is None:
                     reused = r
+                    job.run["reused"] = r
+                self._hist_holders(job, co)
                 snap0 = frames0 = None
                 while len(gen) < max_tokens:
                     if job.cancel.is_set():
@@ -1602,6 +1749,7 @@ class Service:
                     stamps.append(now - t0)
                     self.tok_stamps.append(now)
                     peak = max(peak, self.n_active)
+                    job.run["peak"] = peak
                     if snap0 is None:                       # after the first token: the prompt is behind us
                         try:
                             snap0 = co.timing_snapshot()
@@ -1638,6 +1786,9 @@ class Service:
                     self.events.append((time.time(), "recovery: %s" % e2))
                     continue
                 recoveries.append(round(dt, 2))
+                job.run["recoveries"] = len(recoveries)
+        job.run["finish"] = finish
+        self._hist_holders(job, co)
         first = stamps[0] if stamps else None
         tps = (len(stamps) - 1) / (stamps[-1] - stamps[0]) if len(stamps) > 1 and stamps[-1] > stamps[0] else None
         res = dict(finish=finish, prompt_tokens=len(ids), completion_tokens=len(gen), reused_tokens=reused or 0,
@@ -1708,7 +1859,7 @@ class Service:
                           "comes back." % msg)
 
     # ================================================================== public: requests
-    def chat(self, messages=None, opts=None, prompt_ids=None, session=None):
+    def chat(self, messages=None, opts=None, prompt_ids=None, session=None, origin="local", via="control"):
         """Queue one generation.  Returns a Job (iterate job.events()).  Raises Busy.
         session: the conversation's id, if the client gave one (see _pick)."""
         opts = dict(opts or {})
@@ -1735,6 +1886,7 @@ class Service:
                 raise ValueError("empty prompt")
             job = Job(ids, text, messages, opts, self.tok)
             job.conv, job.late = conv, late
+            job.origin, job.via = origin, via
             if conv.busy:
                 conv.pending.append(job)
             elif self.n_active < self.max_conv:
