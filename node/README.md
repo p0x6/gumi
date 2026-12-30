@@ -189,8 +189,8 @@ worker stderr is in `~/.swarm/run/worker-N.log`.
 
 ## Tests
 
-    python3 node/tests/run_tests.py            # everything, about TIMEFULL minutes on 2 cores
-    python3 node/tests/run_tests.py --fast     # the subset in ./swarm test, a little over a minute
+    python3 node/tests/run_tests.py            # everything, about 15 minutes on 2 cores
+    python3 node/tests/run_tests.py --fast     # the subset in ./swarm test, a little over 2 minutes
     python3 node/tests/run_tests.py --list
     python3 node/tests/bench_concurrency.py    # throughput against conversations at once, real Macs' timings injected
 

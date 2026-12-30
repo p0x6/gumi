@@ -179,6 +179,8 @@ be brought back is recorded as `gone`, `replanned` too. No text, no addresses. `
   minutes only by moving the clock that the chain reads. A real Mac that sleeps also turns
   its network off, and has to rejoin it within the 15 s after waking.
 - The engine check has run on the stand-in engine and the numpy fake of MLX only.
+  While it is off, an engine that hangs in a living process is noticed only during an answer, after
+  `SWARM_HANG_S` (120 s) without progress, and may then be offered the same layers again, as before.
 - A Mac that vanishes, silently or by closing its connections, with no spare, is replaced after 15 s
   (8 with a third Mac on the same network, 9 at risk of leaving). With
   `--old-timeouts` it is about 7 to 10 s of silence, and a reset costs the slice at once. That is the
