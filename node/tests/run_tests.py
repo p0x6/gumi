@@ -2183,6 +2183,9 @@ def blip_short_resumes(c):
         c.ok(r["ids"] == ref and r["rec"] == [] and r["replans"] == 0, "0.3 s: the same tokens as undisturbed", r["err"] or r["notes"])
         c.ok(not r["notes"] and all(s.get("mac-b") in ("healthy", "suspect") for s in r["states"]), "0.3 s: nobody is told anything", (r["notes"], r["states"]))
         n0 = len(f.blips(0))
+        # the link remembers its last 64 heartbeats (16 s): until the gap just made is forgotten, 2 s of
+        # silence is hardly late and "suspect" lasts a tenth of a second, too short to be seen in `status`
+        f.wait(2, 2, lambda s: all(n["health"]["suspect_after_s"] < 1.3 for n in s["nodes"]))
         r = f.run(lambda: b.blip(2.0), n=140)
         c.ok(r["ids"] == ref and r["rec"] == [] and r["replans"] == 0, "2 s: the same tokens as undisturbed, no re-plan", r["err"] or r["notes"])
         c.ok(r["notes"] == ["reconnecting to mac-b ..."], "2 s: one short notice", r["notes"])
