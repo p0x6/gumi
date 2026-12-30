@@ -122,6 +122,17 @@ EOF
       MODEL_DIR="$("$PY" -c 'import sys; from huggingface_hub import snapshot_download; print(snapshot_download(sys.argv[1]))' "$TARGET_MODEL")"
     fi
     exec "$PY" "$KIT/slice_selftest.py" --model "$MODEL_DIR" "$@" ;;
+  draft-diagnose)
+    ensure_env; need_model "${TARGET_MODEL:-}" TARGET_MODEL
+    cd "$PROTO" && TARGET_MODEL="${TARGET_MODEL:-}" exec "$PY" draft_diagnose.py "$@" ;;
+  draft-measure)
+    need_mlx; need_model "${TARGET_MODEL:-}" TARGET_MODEL
+    cd "$PROTO" && TARGET_MODEL="${TARGET_MODEL:-}" exec "$PY" draft_measure.py "$@" ;;
+  spec-test)    ensure_env; cd "$PROTO" && exec "$PY" tests/test_spec.py "$@" ;;
+  spec-measure) ensure_env; cd "$PROTO" && exec "$PY" measure_spec.py "$@" ;;
+  attest-test)     exec "$(light_py)" "$ROOT/attest/tests/run_tests.py" "$@" ;;
+  attest-selftest) exec "$(light_py)" "$ROOT/attest/cli.py" selftest "$@" ;;
+  attest-status)   exec "$(light_py)" "$ROOT/attest/cli.py" status "$@" ;;
   slice-bench)
     need_mlx; need_model "${TARGET_MODEL:-}" TARGET_MODEL
     if [[ -d "$TARGET_MODEL" ]]; then
@@ -280,6 +291,10 @@ Real model (Apple Silicon; models are stored in this folder under models/):
                            (or only part of it: see the beta commands above)
   smoke                    quick check with a tiny model
   slice-test               run the real model as 2 and 3 layer slices and check the output matches
+  draft-diagnose           what the model folder holds for a send-ahead draft (headers only, 2 s); writes one file to send back
+  draft-measure            on a Mac: how often the drafts guess the next token right, their cost and memory
+  spec-test / spec-measure send-ahead: tests; ms per token on emulated links (prototype/SPECULATION.md)
+  attest-test / attest-selftest / attest-status   attested-worker admission checks (attest/README.md)
   slice-bench              time the model unsliced and sliced several ways, to find where slicing costs time
   replay                   weight load time, replay cost and state size per token
   hash                     fingerprint this Mac's output; run on both Macs
