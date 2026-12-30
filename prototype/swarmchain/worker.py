@@ -971,6 +971,7 @@ class Worker:
             self.nack_prob = h.get("nack_prob", 0)       # refuse a forward now and then (forces a resync)
             self.in_delay = h.get("in_delay_ms", 0) / 1e3
             self.bw = h.get("bw_mbps", 0) * 1e6 / 8.0
+            self.rb_link = bool(h.get("rb_link"))       # a rollback and its ack travel the artificial link too
             self.rng = random.Random(h.get("seed", 0))
             c.send({"t": "net_ack"})
             return
@@ -1083,7 +1084,12 @@ class Worker:
                 c.send(self._reply(h, "ack", len=len(s.iids)))
             elif t == "rollback":
                 was = len(s.iids)
+                rb_link = getattr(self, "rb_link", False)
+                if rb_link and self.in_delay:
+                    time.sleep(self.in_delay)
                 self._truncate(s, h["pos"])
+                if rb_link:
+                    self._net_delay()
                 c.send(self._reply(h, "rb_ack", len=len(s.iids), was=was, keep=h["pos"]))
             elif t == "fwd":
                 self._fwd(c, h, payload, s)

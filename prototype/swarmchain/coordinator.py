@@ -855,7 +855,7 @@ class Coordinator:
         n = len(self.tokens)
         s0 = self.slices[0]
         W = n + len(self.wtok)
-        if (s0.pending is None and s0.done >= W and len(self.wtok) - self.wconf < self.cfg.spec
+        if (s0.pending is None and s0.done >= W and len(self.wtok) - self.wconf < self._spec_depth()
                 and (not self.wtok or self._feedable(W - 1, self.wtok[-1])) and self._spec_allowed(time.time())):
             g = self._guess(W)
             if g is not None and self._feedable(W, g):
@@ -882,6 +882,24 @@ class Coordinator:
                 self.stats["spec_fed"] += 1
             self.calls.setdefault(lo, hi - lo)
             s.pending = Pending(lo, hi - lo, self._wi(lo, hi))
+
+    def _spec_depth(self):
+        """How many guesses deep to go right now.  Cfg.spec exactly when the adaptive switch is
+        off.  With it on: never deeper than there are slices to keep busy (slices - 1: deeper
+        only wastes compute and makes a wrong guess wait for a step that will be thrown away),
+        and only as deep as the whole run of guesses is still more likely right than wrong at
+        the measured acceptance rate p:  p ** depth >= 1/2."""
+        cfg = self.cfg
+        if not cfg.spec_adapt:
+            return cfg.spec
+        d = max(1, min(cfg.spec, len(self.slices) - 1))
+        if d > 1 and len(self._sp_hist) >= cfg.spec_min_n:
+            p = sum(self._sp_hist) / float(len(self._sp_hist))
+            k = 1
+            while k < d and p ** (k + 1) >= 0.5:
+                k += 1
+            d = k
+        return d
 
     def _sp_score(self, hit):
         self._sp_hist.append(1 if hit else 0)
@@ -916,6 +934,7 @@ class Coordinator:
         n_steps = [self.rt.get(s.idx, (0, 0.0)) for s in self.slices]
         out = dict(on=self._sp_on, recent=len(self._sp_hist),
                    recent_rate=(sum(self._sp_hist) / float(len(self._sp_hist))) if self._sp_hist else None,
+                   depth_now=self._spec_depth() if self.slices else 0,
                    guesses=self.stats["spec_guesses"], hits=self.stats["spec_hits"],
                    misses=self.stats["spec_misses"], wasted_steps=self.stats["spec_wasted"])
         if any(k < 8 for k, _ in n_steps):
@@ -926,7 +945,7 @@ class Coordinator:
         from .draft import spec_period
         rts = [sec / k * 1e3 for k, sec in n_steps]
         T0 = sum(rts)
-        H = spec_period(rts, self.cfg.spec)
+        H = spec_period(rts, max(1, min(self.cfg.spec, len(rts) - 1)))
         R = self.sp["rb_s"] / self.sp["rb_n"] * 1e3 if self.sp["rb_n"] else 0.0
         m = dict(round_trips_ms=rts, T0_ms=T0, H_ms=H, rollback_ms=R,
                  break_even=(R / (T0 - H + R)) if T0 - H + R > 0 else 1.0)
