@@ -1,0 +1,51 @@
+# XcodeGen spec: generates Swarm.xcodeproj, a normal macOS app target.
+#   brew install xcodegen      (once)
+#   cd macapp && xcodegen generate && open Swarm.xcodeproj
+# The generated project is not checked in; regenerate it after adding files.
+# ./build.sh (Swift Package, no Xcode project) remains the scripted build.
+name: Swarm
+options:
+  bundleIdPrefix: local.swarm
+  deploymentTarget:
+    macOS: "13.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MACOSX_DEPLOYMENT_TARGET: "13.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+targets:
+  Swarm:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/Swarm
+    info:
+      path: Resources/Info-Xcode.plist        # written by xcodegen from the keys below
+      properties:
+        CFBundleName: Swarm
+        CFBundleDisplayName: Swarm
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        LSMinimumSystemVersion: "13.0"
+        LSUIElement: true
+        NSHighResolutionCapable: true
+        NSPrincipalClass: NSApplication
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSHumanReadableCopyright: "Local build. Not for distribution."
+        # The folder that holds the `swarm` launcher: the parent of macapp/.
+        SwarmProjectFolder: "$(SRCROOT)/.."
+    entitlements:
+      path: Resources/Swarm.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.swarm.app
+        PRODUCT_NAME: Swarm
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"                # ad-hoc: runs on the Mac that built it
+        DEVELOPMENT_TEAM: ""                   # set your team id here to sign for other Macs
+        ENABLE_HARDENED_RUNTIME: NO
+        ENABLE_APP_SANDBOX: NO
+        COMBINE_HIDPI_IMAGES: YES

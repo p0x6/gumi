@@ -144,10 +144,14 @@ not count as windows.
 **B10. Size.** About 2,200 lines of Swift, above the 1,500 aimed for: explicit types on
 everything and one statement per line were preferred over brevity.
 
+**B11. Result alert after the helper install.** It is shown from a main-thread callback; while
+it is on screen the status polling waits. Harmless; it resumes when the alert is dismissed.
+
 ## C. Contract with the service: what was assumed
 
-`node/CONTROL_API.md` did not exist while this was written; the code was checked against
-`node/swarmnode/control.py` instead. Everything is in `Sources/Swarm/ServiceAPI.swift`.
+Checked against `node/CONTROL_API.md` and `node/swarmnode/control.py` as they stood when this
+was finished; nothing in them contradicts the app. Everything the app assumes is in
+`Sources/Swarm/ServiceAPI.swift`.
 
 - Launch `./swarm app-serve --foreground`, stdin a pipe that stays open. (The launcher
   `exec`s Python, so the child's pid is the service's pid.)
@@ -155,15 +159,17 @@ everything and one statement per line were preferred over brevity.
   than the launch whose pid is alive (checked every second; gives up after 2 minutes).
 - Status keys used: `state`, `state_detail`, `me.layers`, `me.awdl_helper`, `network.name`,
   `network.members`, `network.online` (number or list), `last_answer.tokens_per_s`,
-  `warnings[].text`, `settings.start_at_login`, and **`api.openai_url`** for Copy Local API
-  Address (not in the written contract; taken from control.py. `api.url`, `api.base_url` are
-  also accepted).
+  `warnings[].text`, `settings.start_at_login`, and `api.openai_url` for Copy Local API
+  Address (null on a Mac that has not heard from the coordinator: the item is then hidden).
 - `start_at_login` is read from the status's embedded `settings`; only if that is absent does
   the app call `GET /api/settings` (accepting `{"settings": {...}}` or a flat object).
   It is written with `POST /api/settings {"start_at_login": bool}` (one key).
 - Menu extras not in the brief: **Start Serving** (`POST /api/start`) when the state is
   `stopped`; the `state_detail` sentence as a second line for `error`, `ineligible`,
   `not_set_up`, `waiting_for_peers`, `stopped`. `POST /api/stop` is not used by the app.
+- A second control process for the same `SWARM_HOME` exits with status 5. The app attaches
+  first, so it should not meet this; if it does, it shows as a failed start with that message
+  in the log lines.
 - `GET /api/events` is not used; the app polls `/api/status` every 2 s and once on wake.
 
 ## D. Test checklist
