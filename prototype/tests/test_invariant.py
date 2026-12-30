@@ -74,7 +74,8 @@ def one_run(farm, combo, seed, verbose=False, stress=False, direct=False, spec=N
     """Returns (ok, info).  Never raises for a test failure: reports it.
     spec: None, or True to run the same scenario with pipelined speculation switched on
     (depth 1-3, a draft of accuracy 0 / 0.5 / 0.9 / 1 or a worker's hint, greedy or sampled:
-    all drawn from the seed).  The tokens must equal the non-speculative reference exactly."""
+    all drawn from the seed), or a dict fixing some of those (spechelp.Plan's arguments).
+    The tokens must equal the non-speculative reference exactly."""
     shadow, hedge, spare, goodbye, log = combo
     rng = random.Random(repr((seed, combo)))
     n_slices = rng.choice([3, 3, 3, 2, 4])
@@ -85,7 +86,8 @@ def one_run(farm, combo, seed, verbose=False, stress=False, direct=False, spec=N
               hang_s=15, rejoin_s=0.15, hello_s=1.0, pull_timeout=1.0,
               output_rule=rng.random() < 0.5, max_lag=rng.choice([0, 0, 1, 4]),
               direct=direct, ensure_ms=80)
-    sp = spectest.Plan(random.Random(repr((seed, combo, "spec"))), cfg) if spec else None
+    sp = spectest.Plan(random.Random(repr((seed, combo, "spec"))), cfg,
+                       **(spec if isinstance(spec, dict) else {})) if spec else None
     refgen = sp.reference if sp else reference_generate
     standbys = layers if (shadow or not spare) else []
     specs = list(layers) + list(standbys) + ([None] if spare else [])

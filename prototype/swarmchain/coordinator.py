@@ -1396,10 +1396,14 @@ class Coordinator:
         nxt = now + 0.05
         for s in self.slices:
             p, P = s.pending, s.primary
-            if cfg.hedge and p is not None and not p.hedged and P is not None and P.asked == p.id and (
+            # With speculation a primary is often waiting to acknowledge a rollback (a wrong guess)
+            # when the next step for it already exists; if it stalls right there it has not been
+            # asked for that step yet, and the step is hedged all the same.
+            rb_wait = bool(cfg.spec) and P is not None and not P.synced and not P.loading
+            if cfg.hedge and p is not None and not p.hedged and P is not None and (P.asked == p.id or rb_wait) and (
                     not cfg.direct or s.idx == 0 or self.slices[s.idx - 1].done >= p.pos + p.T) and (
                     p.pos + p.T <= len(self.tokens)):       # never a step on unreleased (guessed) input
-                if p.simple:
+                if p.simple and not rb_wait:
                     due = p.t0 + cfg.hedge_ms / 1e3
                 else:
                     due = max(p.t0, P.last_heard) + max(cfg.hedge_ms, cfg.long_ms) / 1e3
