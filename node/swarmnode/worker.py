@@ -24,6 +24,10 @@ Added here (the chain protocol itself is untouched: see swarmchain/worker.py):
   memory           what the process holds before and after an unload (resident memory and, with
                    MLX, its active and cached bytes); after dropping an engine the engine's own
                    cleanup hook is called if it has one and MLX's buffer cache is cleared
+  health           a boot id (which process is this?); "resume": how far a conversation's state goes,
+                   so that a coordinator that lost the connection continues instead of replaying;
+                   "probe": is the engine working?; "reach": can this Mac reach that one?; and the
+                   standing link is dialled again when nothing has come over it for a while (../HEALTH.md)
   taking turns     several conversations (each with its own coordinator connection and its own
                    session here) are served in the order their requests arrive: the engine lock
                    is first-come-first-served (FairRLock), so no conversation is starved
@@ -32,16 +36,20 @@ import argparse
 import collections
 import json
 import os
+import secrets
 import sys
 import threading
 import time
 
-from . import home, netio
+from . import health, home, netio, testnet
 
 home.add_paths()
 import numpy as np                                         # noqa: E402
 from swarmchain import wire                                # noqa: E402
 from swarmchain.worker import Worker, _Conn, _Sess         # noqa: E402
+
+
+T_START = time.time()
 
 
 class FairRLock:
@@ -122,6 +130,10 @@ class NodeWorker(Worker):
                 self.addr_ms.append((part.split("=")[0].strip(), float(part.split("=")[1])))
         self.dead_prefixes = set()
         self.seen_addrs = set()
+        self.boot = secrets.token_hex(6)        # another process, even on the same port, has another one
+        self.op = None                          # (since, positions) of the engine call that is running
+        self.lost_at = None                     # when the standing link was last seen to die
+        self.test_hang = os.environ.get("SWARM_TEST_HANG_FILE")        # TEST ONLY
 
     def _sess(self, sid):
         s = self.sessions.get(sid)
@@ -186,7 +198,93 @@ class NodeWorker(Worker):
                 except OSError:
                     pass
 
+    # ---- health (see ../HEALTH.md) ----------------------------------------------------------
+    def _fwd(self, c, h, payload, s):
+        self.op = (time.monotonic(), h.get("T") or 1)
+        try:
+            super()._fwd(c, h, payload, s)
+        finally:
+            self.op = None
+
+    def _probe_engine(self, c, h):
+        """Is the engine working?  Free: one position on a scratch session, through the same lock,
+        thread and GPU as a real step.  Not free (or only asked): how long has the call run?"""
+        r = dict(t="probe_ack", tag=h.get("tag"), ok=True)
+        op = self.op
+        if op is not None:
+            r.update(busy_s=round(time.monotonic() - op[0], 3), busy_n=op[1])
+        elif h.get("how") == "full" and self.lock.acquire(blocking=False):
+            try:
+                eng = self.engine
+                if eng is not None:
+                    self.op = (time.monotonic(), 1)
+                    self._test_hang()
+                    np.asarray(eng.forward(eng.new_session(), np.zeros((1, eng.hidden_size), dtype=np.float32), 0))
+            except Exception as e:
+                r.update(ok=False, why=type(e).__name__)
+            finally:
+                self.op = None
+                self.lock.release()
+        c.send(r)
+
+    def _resume(self, c, h):
+        """How far this conversation's state goes here: nothing is changed, the coordinator decides."""
+        r = self._reply(h, "resume_ack", len=-1)
+        with self.lock:                         # a step that is still being computed counts: wait for it
+            s = self.sessions.get(h["sid"])
+            if s is not None and self.engine is not None and self._may_control(c, s) and h["epoch"] >= s.epoch:
+                s.used, s.epoch, s.ctrl = time.time(), h["epoch"], c
+                r.update(len=len(s.iids), sum=health.ids_sum(s.iids))
+        c.send(r)
+
+    def _reach(self, c, h):
+        """The coordinator cannot reach a Mac: can this one?  Connect as to any member, say nothing."""
+        try:
+            self._connect((str(h["host"]), int(h["port"])), h.get("device"), timeout=1.0).close()
+            res = "yes"
+        except Exception as e:
+            res = "refused" if isinstance(e, ConnectionRefusedError) else "no"
+        c.send({"t": "reach_ack", "tag": h.get("tag"), "result": res})
+
+    def _watch_monitor(self):
+        """The coordinator pings the standing link several times a second.  When nothing at all
+        has come for a while the connection is dead whatever TCP says: end it, so that the
+        attach loop dials a new one (the only way back when the coordinator cannot dial us)."""
+        last = time.monotonic()
+        while not self.leaving.is_set():
+            time.sleep(0.2)
+            now = time.monotonic()
+            c = self.monitor
+            if c is not None and now - last > 1.0:
+                c.heard = getattr(c, "heard", now) + now - last       # this process was not running
+            last = now
+            hb = getattr(c, "hb", None)
+            if hb and not c.closed and not c.working and now - c.heard > max(2.5, 10 * hb):
+                self.lost_at = now
+                try:
+                    c.sock.shutdown(2)
+                except OSError:
+                    pass
+
+    def _connect(self, addr, device=None, timeout=3.0):
+        return super()._connect(testnet.via(addr, timeout), device, timeout)
+
+    def _accept_secure(self, sock):
+        super()._accept_secure(testnet.wrap(sock))
+
+    def _test_hang(self):
+        """TEST ONLY: the engine never comes back, in processes started before the time in the file."""
+        if self.test_hang:
+            try:
+                with open(self.test_hang) as f:
+                    t = float(f.read() or 0)
+            except (OSError, ValueError):
+                return
+            while T_START < t:
+                time.sleep(1)
+
     def _apply(self, c, s, pos, iids, x, tokens, conf):
+        self._test_hang()
         if self.test_compute:                   # TEST ONLY: the stand-in takes as long as a real slice would,
             time.sleep(self.test_compute)       # inside the engine lock (one GPU: one step at a time)
             self.stats["engine_s"] += self.test_compute
@@ -372,7 +470,7 @@ class NodeWorker(Worker):
     def _node_msg(self):
         w = self.warm
         return dict(self.node_info, t="node", slot=self.slot, pid=os.getpid(), last_load_s=self.last_load,
-                    accepting=self.accepting, port=self.port,
+                    accepting=self.accepting, port=self.port, boot=self.boot,
                     warm=dict(w) if w is not None else None, last_load=self.last_load_info,
                     memory=dict(now=self.mem_now() if self.engine is None or not hasattr(self.engine, "_exec") else None,
                                 loaded=self.mem_loaded, before_load=self.mem_before_load, last_unload=self.last_unload))
@@ -438,8 +536,9 @@ class NodeWorker(Worker):
                 if self._monitor_alive() or self.leaving.is_set():
                     break
                 t0 = time.monotonic()
+                quick = self.lost_at is not None and t0 - self.lost_at < 60.0      # a blip: short tries, short pauses
                 try:
-                    self._attach(addr)
+                    self._attach(addr, timeout=1.0 if quick else 3.0)
                     if time.monotonic() - t0 > 5.0:
                         back = 0.3
                     err = "the connection to the coordinator closed"
@@ -448,7 +547,7 @@ class NodeWorker(Worker):
             if not self._monitor_alive():
                 self._link(False, None, why=err)
             time.sleep(back)
-            back = min(back * 1.7, 5.0)
+            back = min(back * 1.7, 0.5 if self.lost_at is not None and time.monotonic() - self.lost_at < 60.0 else 5.0)
 
     def _dialback(self, nonce, via=None):
         """Open another connection to the coordinator.  via = [host, port]: over exactly that
@@ -538,6 +637,7 @@ class NodeWorker(Worker):
         threading.Thread(target=self._goodbye, daemon=True).start()
         print("READY %d" % self.port, flush=True)
         threading.Thread(target=self._attach_loop, daemon=True).start()
+        threading.Thread(target=self._watch_monitor, daemon=True).start()
         if self.sec is not None and self.slot == 0:
             threading.Thread(target=self._renew_loop, daemon=True).start()
         while not self.accepting:
@@ -552,7 +652,7 @@ class NodeWorker(Worker):
                 sock.close()                                 # TEST ONLY: that interface is gone
                 continue
             if self.sec is None:
-                c = _Conn(sock)
+                c = _Conn(testnet.wrap(sock))
                 self.conns.add(c)
                 threading.Thread(target=self._handle_conn, args=(c,), daemon=True).start()
             else:                           # the TLS handshake must not hold up the accept loop
@@ -565,6 +665,17 @@ class NodeWorker(Worker):
             self._link(False, None, why="the connection to the coordinator closed")
 
     def _dispatch(self, c, h, payload):
+        c.working = True                        # (its reader is busy: silence on it means nothing)
+        c.heard = time.monotonic()
+        if h["t"] in ("fwd", "get", "sync", "resume", "stats", "unload") and c.busy_since is None:
+            c.busy_since = time.time()          # also while it waits for its turn behind another conversation
+        try:
+            self._dispatch2(c, h, payload)
+        finally:
+            c.busy_since = None
+            c.working, c.heard = False, time.monotonic()
+
+    def _dispatch2(self, c, h, payload):
         t = h["t"]
         if self.addr_ms and t in ("fwd", "get", "pull", "ping"):     # TEST ONLY: this connection's link delay
             d = self._cdelay(c)
@@ -578,6 +689,7 @@ class NodeWorker(Worker):
             c.send(self._node_msg())
             if h.get("monitor"):
                 old, self.monitor = self.monitor, c
+                c.hb, self.lost_at = h.get("hb"), None
                 if old is not None and old is not c and not old.closed:
                     try:
                         old.sock.shutdown(2)                 # its reader thread closes it
@@ -586,12 +698,29 @@ class NodeWorker(Worker):
                 if self.link_state is None or not self.link_state[0]:
                     self._link(True, "in")
             return
-        if t in ("dialback", "unload", "status", "renew_ack", "warm") and not self._coord_ok(c):
+        if t in ("dialback", "unload", "status", "renew_ack", "warm", "probe", "resume", "reach", "restart") and not self._coord_ok(c):
             self.stats["unauth"] += 1
             raise EOFError("not an allowed coordinator")
         if t == "dialback":
             threading.Thread(target=self._dialback, args=(h.get("nonce"), h.get("via")), daemon=True).start()
             return
+        if t == "resume":
+            self._resume(c, h)
+            return
+        if t in ("probe", "reach"):                          # not in this thread: pings must still be answered
+            fn = self._probe_engine if t == "probe" else self._reach
+
+            def run():
+                try:
+                    fn(c, h)
+                except OSError:
+                    pass
+            threading.Thread(target=run, daemon=True).start()
+            return
+        if t == "restart":                                   # the engine hangs: only a new process helps
+            print("worker: the coordinator says the engine is stuck (%s); starting again" % h.get("why"),
+                  file=sys.stderr, flush=True)
+            os._exit(3)
         if t == "warm":
             if isinstance(h.get("layers"), list) and len(h["layers"]) == 2:
                 self._warm(h["layers"])

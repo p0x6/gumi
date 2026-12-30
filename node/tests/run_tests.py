@@ -1927,6 +1927,379 @@ def history_numbers_only(c):
         w.close()
 
 
+# =========================================================================== health: blips, crashes, hangs (HEALTH.md)
+class Clock:
+    def __init__(self):
+        self.t = 100.0
+
+    def __call__(self):
+        return self.t
+
+
+def monitor(**kw):
+    from swarmnode import health as HL
+    clk, recs = Clock(), []
+    return HL.Monitor(HL.Config(env={}, **kw), clock=clk, wall=clk, on_blip=recs.append), clk, recs
+
+
+def run_link(m, clk, key, seconds, rtt=lambda: 0.010, until=None):
+    """Simulated time: a ping every heartbeat, its answer one round trip later (in order), a tick
+    every 50 ms.  Returns every state change."""
+    out, arrivals, last, nxt, end = [], [], 0.0, clk.t, clk.t + seconds
+    while clk.t < end:
+        if clk.t >= nxt:
+            nxt += m.cfg.heartbeat_s
+            last = max(last, clk.t + rtt())
+            arrivals.append(last)
+        while arrivals and arrivals[0] <= clk.t:
+            arrivals.pop(0)
+            m.heard(key, beat=True)
+        out += m.tick()
+        clk.t += 0.01
+    return out
+
+
+def silent(m, clk, seconds, step=0.05):
+    out, t0 = [], clk.t
+    while clk.t - t0 < seconds:
+        clk.t += step
+        out += [(round(clk.t - t0, 2), HL_NAMES[st], why) for _, _, st, why in m.tick()]
+    return out
+
+
+HL_NAMES = ("healthy", "suspect", "probably gone", "gone")
+
+
+@test(fast=True)
+def health_detector_on_simulated_time(c):
+    """The detector and the state machine alone, on an injected clock: thresholds, evidence, jitter."""
+    import random
+    from swarmnode import health as HL, testnet
+    K = ("b", 0)
+    m, clk, recs = monitor()
+    m.attached(K, "boot1")
+    c.ok(run_link(m, clk, K, 20) == [] and 0.7 < m.row(K)["suspect_after_s"] < 1.0, "a steady link: never suspected, limit about 1 s", m.row(K))
+    s = silent(m, clk, 20)
+    c.ok([x[1] for x in s] == ["suspect", "probably gone", "gone"] and s[0][0] < 1.1 and 2.9 < s[1][0] < 3.3 and 14.9 < s[2][0] < 15.3,
+         "silence: suspect in about 1 s, probably gone at 3 s, gone at 15 s", s)
+    m.heard(K)
+    c.ok(m.tick() == [] and m.state(K) == HL.GONE, "a late message of a dead connection does not revive a Mac that is gone")
+    m.attached(K, "boot1")
+    c.ok([x[2] for x in m.tick()] == [HL.HEALTHY], "a new connection does")
+    silent(m, clk, 0.3)
+
+    # the AWDL-on distribution: 2,000 token steps with a heartbeat clock running beside them
+    worst = []
+    for seed in range(5):
+        rng = random.Random(seed)
+        m, clk, recs = monitor()
+        m.attached(K, "b")
+        ch, steps = [], 0
+        while steps < 2000:
+            ch += run_link(m, clk, K, 1.0, rtt=lambda: testnet.awdl_ms(rng) / 1e3)
+            steps += 1000 / (35 + 27)           # a step: about 35 ms of compute and a jittery hop
+        worst.append(max([x[2] for x in ch] or [0]))
+        slack = m.row(K)["suspect_after_s"]
+    c.ok(max(worst) == HL.HEALTHY and slack > 1.0, "AWDL on, 5 x 2,000 steps: not one false alarm, and more slack than a steady link",
+         (worst, slack))
+    # steps one by one: each round trip itself is graded as the chain does it
+    rng = random.Random(9)
+    bad = [x for x in (0.035 + testnet.awdl_ms(rng) / 1e3 for _ in range(2000)) if m.grade(K, x) >= HL.SUSPECT]
+    c.ok(not bad, "no single step of 2,000 on that link is late enough to be suspected", bad)
+
+    def fresh(**kw):
+        m, clk, recs = monitor(**kw)
+        m.attached(K, "boot1")
+        run_link(m, clk, K, 5)
+        return m, clk, recs
+    m, clk, recs = fresh()
+    m.refused(K)
+    s = silent(m, clk, 0.1)
+    c.ok(s and s[0][1:] == ("gone", "refused") and s[0][0] <= 0.05, "connection refused: gone at once", s)
+    m, clk, recs = fresh()
+    m.goodbye(K)
+    c.ok(silent(m, clk, 0.1)[0][1:] == ("gone", "goodbye"), "goodbye: gone at once")
+    silent(m, clk, 20)
+    c.ok(recs == [], "a goodbye is not recorded as a blip", recs)
+    m, clk, recs = fresh()
+    m.announce(K)
+    c.ok(run_link(m, clk, K, 2) == [], "announced (guard: about to leave), still talking: still used")
+    s = silent(m, clk, 2)
+    c.ok(s[0][1:] == ("gone", "announced") and s[0][0] < 1.1, "announced and then quiet: gone at the first suspicion", s)
+    m, clk, recs = fresh()
+    m.closed(K)
+    s = silent(m, clk, 4)
+    c.ok([x[1:] for x in s] == [("suspect", "closed"), ("probably gone", "closed"), ("gone", "closed")] and 2.9 < s[2][0] < 3.2,
+         "its end closed the connection and nothing comes back: gone after 3 s", s)
+    m, clk, recs = fresh()
+    m.hint(K, risky=True)
+    a = silent(m, clk, 20)
+    m, clk, recs = fresh()
+    m.hint(K, wired=True)
+    b = silent(m, clk, 20)
+    c.ok(a[2][0] < 9.2 and 18.5 < b[2][0] < 19.2, "at risk of leaving: shorter; on a cable: longer", (a, b))
+    m, clk, recs = fresh()
+    silent(m, clk, 2)
+    m.unreachable(K)
+    s = silent(m, clk, 8)
+    c.ok(s[-1][1] == "gone" and 5.9 < s[-1][0] < 6.3, "another Mac cannot reach it either: gone after 8 s of silence", s)
+
+    m, clk, recs = fresh()
+    clk.t += 60
+    c.ok(m.tick() == [] and m.state(K) == HL.HEALTHY, "the coordinator itself slept for a minute: nobody is blamed")
+    m, clk, recs = fresh()
+    for _ in range(3):                              # three gaps within a second of each other are one incident
+        silent(m, clk, 1.5)
+        run_link(m, clk, K, 0.5)
+    run_link(m, clk, K, 2)
+    c.ok(len(recs) == 1 and recs[0]["outcome"] == "resumed" and recs[0]["deepest"] == "suspect", "one record per incident", recs)
+
+    m, clk, recs = fresh(probe_s=2, probe_timeout_s=3)
+    c.ok(m.probe_due(K, False) == "full" and m.probe_due(K, False) is None, "idle: a full engine check, one at a time")
+    m.probe_reply(K, True)
+    ch = run_link(m, clk, K, 3)
+    c.ok(ch == [] and m.probe_due(K, True) == "ask", "answered: fine.  While answers are generated it only asks")
+    m.probe_reply(K, True, busy_s=20.0, busy_n=4000)
+    c.ok(run_link(m, clk, K, 1) == [], "20 s into a prompt of 4,000 tokens is not stuck")
+    m.probe_due(K, True)
+    m.probe_reply(K, True, busy_s=4.0, busy_n=1)
+    c.ok([x[2:] for x in run_link(m, clk, K, 1)] == [(HL.GONE, "stuck")], "4 s in one token is")
+    m.attached(K, "boot1")
+    c.ok(m.tick() == [], "the same process reconnecting is still stuck")
+    c.ok(m.attached(K, "boot2") and m.tick()[0][2] == HL.HEALTHY, "a new process is not, and is known to be new")
+    m, clk, recs = fresh(probe_s=2, probe_timeout_s=3)
+    m.probe_due(K, False)
+    c.ok((HL.GONE, "stuck") in [x[2:] for x in run_link(m, clk, K, 4)], "pings answered but not the check: stuck")
+    m, clk, recs = fresh(probe_s=0)
+    clk.t += 0.9
+    c.ok(m.probe_due(K, False) is None and m.probe_due(K, True) is None, "probe_s = 0 switches the check off")
+    cf = HL.Config({"grace_s": 30, "probe_s": 9}, env={"SWARM_HEALTH_PROBE_S": "7", "SWARM_HEALTH_GRACE_S": "x"})
+    c.ok((cf.grace_s, cf.probe_s, cf.suspect_min_s) == (30, 7, 0.8), "settings.json, then the environment; nonsense is ignored")
+
+
+class Faulty:
+    """A world whose worker Macs can be cut off, with what the health tests ask again and again."""
+    PROMPT = "Tell me a long story."
+
+    def __init__(self, macs, args=(), **env):
+        self.w = World(env=dict({"SWARM_TEST_HOP_MS": "4"}, **env))
+        self.a = self.w.found("mac-a", 7000)
+        self.a.up_args = list(args)
+        self.a.up()
+        self.macs = []
+        for i in range(macs - 1):
+            m = self.w.join(self.a, "mac-" + "bcd"[i], 7000)
+            m.faults = True
+            m.up()
+            self.macs.append(m)
+
+    def wait(self, n_macs, n_slices, cond=lambda s: True, timeout=30):
+        return self.w.wait_status(self.a, lambda s: serving(n_macs, n_slices)(s) and cond(s), timeout=timeout, what="%d Macs, %d slices" % (n_macs, n_slices))
+
+    def blips(self, n=1, timeout=14):
+        """The history's blip records once there are n (they are written when the incident is over)."""
+        end = time.time() + timeout
+        while True:
+            r = [x for x in history_of(self.a)[0] if x["kind"] == "blip"]
+            if len(r) >= n or time.time() > end:
+                return r
+            time.sleep(0.2)
+
+    def run(self, action, n=260, after=40):
+        seen, stop = [], threading.Event()
+
+        def look():
+            while not stop.wait(0.25):
+                try:
+                    seen.append(self.a.status())
+                except Failed:
+                    pass
+        th = threading.Thread(target=look, daemon=True)
+        th.start()
+        r = stream_and(self.a, n, after, action, self.PROMPT)
+        stop.set()
+        th.join(10)
+        r["states"] = [{x["name"]: (x.get("health") or {}).get("state") for x in s["nodes"]} for s in seen]
+        r["replans"] = self.a.status()["replans"]
+        return r
+
+
+def undisturbed(f, n=260):
+    r = stream_and(f.a, n, 10 ** 9, None, f.PROMPT)
+    if r["ids"] != reference_generate(r["prompt"], n, MODEL):
+        raise Failed("the undisturbed run itself is wrong: %s" % r["err"])
+    return r["ids"]
+
+
+def reconnecting(r):
+    return [x for x in r["notes"] if "reconnecting" in x]
+
+
+def loads(st):
+    return {n["name"]: (n.get("last_load"), n["held"]) for n in st["nodes"]}
+
+
+@test(fast=True)
+def blip_short_resumes(c):
+    """Two Macs; one is off the network for 0.3 s, then for 2 s, in the middle of an answer: no
+    reload, no replay, the same tokens; `status`, `health` and the history say what happened."""
+    f = Faulty(2)
+    try:
+        st = f.wait(2, 2)
+        ref = undisturbed(f)
+        b = f.macs[0]
+        before = loads(st)
+        r = f.run(lambda: b.blip(0.3))
+        c.ok(r["ids"] == ref and r["rec"] == [] and r["replans"] == 0, "0.3 s: the same tokens as undisturbed", r["err"] or r["notes"])
+        c.ok(not r["notes"] and all(s.get("mac-b") in ("healthy", "suspect") for s in r["states"]), "0.3 s: nobody is told anything", (r["notes"], r["states"]))
+        n0 = len(f.blips(0))
+        r = f.run(lambda: b.blip(2.0))
+        c.ok(r["ids"] == ref and r["rec"] == [] and r["replans"] == 0, "2 s: the same tokens as undisturbed, no re-plan", r["err"] or r["notes"])
+        c.ok(r["notes"] == ["reconnecting to mac-b ..."], "2 s: one short notice", r["notes"])
+        c.ok("suspect" in [s.get("mac-b") for s in r["states"]], "2 s: status showed it as suspect", r["states"])
+        st = f.wait(2, 2, lambda s: all(n["health"]["state"] == "healthy" for n in s["nodes"]))
+        c.ok(loads(st) == before, "nothing was loaded again", (before, loads(st)))
+        rec = f.blips(n0 + 1)[n0:]
+        c.ok(len(rec) == 1 and rec[0]["device"].startswith("mac-b") and rec[0]["outcome"] == "resumed" and rec[0]["tokens_replayed"] <= 1
+             and rec[0]["deepest"] in ("suspect", "probably_gone") and 1.5 < rec[0]["duration_s"] < 6, "history: one record, resumed, nothing replayed", rec)
+        p = f.a.run("health")
+        c.ok(p.returncode == 0 and "mac-b" in p.stdout and "healthy" in p.stdout and "jitter" in p.stdout, "`swarm health` prints the table", p.stdout + p.stderr)
+        h = f.a.run("history")
+        c.ok("Short interruptions" in h.stdout, "`swarm history` has a line for it", h.stdout)
+    finally:
+        f.w.close()
+
+
+@test()
+def blip_long_two_macs(c):
+    """Two Macs, nobody else to turn to: 5 s and 10 s off the network are waited out (also with
+    old connections that never carry another byte); past the grace the answer ends with a clear error."""
+    f = Faulty(2)
+    try:
+        f.wait(2, 2)
+        ref = undisturbed(f)
+        b = f.macs[0]
+        n = len(f.blips(0))
+        for what, act in (("5 s", lambda: b.blip(5)), ("10 s", lambda: b.blip(10)), ("half-open connections", b.half_open)):
+            r = f.run(act)
+            c.ok(r["ids"] == ref and r["rec"] == [] and r["replans"] == 0, "%s: the same tokens, no re-plan" % what, r["err"] or r["notes"])
+            c.ok(len(reconnecting(r)) == 1 and len(r["notes"]) <= 4, "%s: one notice" % what, r["notes"])
+            rec = f.blips(n + 1)[n:]
+            c.ok(len(rec) == 1 and rec[0]["outcome"] == "resumed" and rec[0]["tokens_replayed"] <= 1, "%s: recorded as resumed" % what, rec)
+            n += len(rec)
+        r = f.run(lambda: b.blip(24))
+        c.ok(r["err"] is not None and "cannot hold the whole model" in r["err"] and r["text"], "past the grace: a clear error after what was generated",
+             r["err"] or r["notes"])
+        f.wait(2, 2)
+        c.ok(undisturbed(f) == ref, "when the Mac is back the swarm serves again")
+    finally:
+        f.w.close()
+
+
+@test()
+def blip_three_macs_failover_and_replan(c):
+    """Three Macs.  With a warm copy: a 10 s blip makes the copy take over, no re-plan.  Without
+    one: 5 s is waited out, and past the grace the model is laid out again exactly once."""
+    f = Faulty(3)
+    try:
+        st = f.wait(3, 2, lambda s: layers_of(s, "mac-c", "spare") or layers_of(s, "mac-b", "spare"))
+        ref = undisturbed(f)
+        p = f.macs[0] if layers_of(st, "mac-b") else f.macs[1]
+        r = f.run(lambda: p.blip(10))
+        c.ok(r["ids"] == ref and r["rec"] == [] and r["replans"] == 0, "a warm copy exists: it takes over inside the chain", r["err"] or r["notes"])
+        rec = f.blips(1)
+        c.ok(len(rec) == 1 and rec[0]["outcome"] == "failed_over" and rec[0]["tokens_replayed"] > 0, "recorded as failed over, with the replay", rec)
+        f.wait(3, 2)
+        r = f.run(lambda: [m.blip(2) for m in f.macs])
+        c.ok(r["ids"] == ref and r["rec"] == [] and r["replans"] == 0, "both other Macs blip for 2 s at once: the same tokens, no re-plan", r["err"] or r["notes"])
+        f.a.stop()
+        f.a.up_args = ["--redundancy", "none"]
+        f.a.up()
+        st = f.wait(3, 2, lambda s: not any(h["role"] == "spare" for n in s["nodes"] for h in n["held"]))
+        p = f.macs[0] if layers_of(st, "mac-b") else f.macs[1]
+        r = f.run(lambda: p.blip(5))
+        c.ok(r["ids"] == ref and r["rec"] == [] and r["replans"] == 0, "no copy, 5 s: waited out", r["err"] or r["notes"])
+        n = len(f.blips(0))
+        t0 = time.time()
+        r = f.run(lambda: p.blip(30), n=200)
+        c.ok(r["ids"] == ref[:200] and len(r["rec"]) == 1 and r["replans"] == 1, "no copy, past the limit: laid out again exactly once", (r["err"], r["notes"], r["rec"], r["replans"]))
+        c.ok(time.time() - t0 < 14, "and sooner than the 15 s grace: the third Mac could not reach it either", time.time() - t0)
+        rec = [x for x in f.blips(n + 1) if x["outcome"] == "replanned"]
+        c.ok(len(rec) == 1 and rec[0]["deepest"] == "gone" and rec[0]["tokens_replayed"] > 0, "recorded once as re-planned", rec)
+    finally:
+        f.w.close()
+
+
+@test()
+def crash_restart_and_hang(c):
+    """A worker process is killed and comes back as another process; an engine hangs while its
+    process keeps answering pings (during an answer, and idle); the whole node is killed."""
+    f = Faulty(2, SWARM_HEALTH_PROBE_S="1", SWARM_HEALTH_PROBE_TIMEOUT_S="2")
+    try:
+        f.wait(2, 2)
+        ref = undisturbed(f)
+        b = f.macs[0]
+        t = {}
+
+        def boot():
+            return [x for x in f.blips(0) if x["device"].startswith("mac-b")]
+        t0 = time.time()
+        r = f.run(b.kill_worker)
+        c.ok(r["ids"] == ref and len(r["rec"]) == 1 and r["replans"] == 1, "worker process killed: it returns as a fresh joiner, one re-plan, the same tokens",
+             (r["err"], r["notes"], r["replans"]))
+        c.ok(time.time() - t0 < 12, "without waiting for any grace", time.time() - t0)
+        rec = f.blips(1)
+        c.ok(len(rec) == 1 and rec[0]["outcome"] == "replanned" and rec[0]["cause"] in ("refused", "restarted"), "recorded once", rec)
+        r = f.run(b.hang_engine)
+        c.ok(r["ids"] == ref and len(r["rec"]) == 1 and r["replans"] == 2, "engine hangs in a step: noticed, its worker started again, the same tokens",
+             (r["err"], r["notes"], r["replans"]))
+        rec = f.blips(2)
+        c.ok(len(rec) == 2 and rec[1]["cause"] == "stuck", "recorded as stuck", rec)
+        b.hang_engine()
+        st = f.w.wait_status(f.a, lambda s: any("engine does not answer" in e[1] and e[0] > time.time() - 8 for e in s["events"]), what="idle hang noticed")
+        f.wait(2, 2, lambda s: s["replans"] == 3)
+        c.ok(undisturbed(f) == ref, "engine hangs while idle: the engine check finds it before the next question does")
+        r = f.run(lambda: (t.setdefault("k", time.time()), b.kill()))
+        c.ok(r["err"] is not None and "cannot hold the whole model" in r["err"] and time.time() - t["k"] < 9,
+             "the whole node killed: refused, so gone at once; a clear error once it does not come back", (r["err"], r["notes"]))
+    finally:
+        f.w.close()
+
+
+@test()
+def blip_when_only_the_worker_can_dial(c):
+    """The worker Mac accepts no connections, so only it can restore the link: it notices the silence itself."""
+    w = World(env={"SWARM_TEST_HOP_MS": "4"})
+    try:
+        a = w.found("mac-a", 8000)
+        a.up()
+        b = w.join(a, "mac-b", 9000, firewall="refuse")
+        b.faults = True
+        b.up()
+        w.wait_status(a, serving(2, 2), what="serving")
+        r = stream_and(a, 260, 40, lambda: b.blip(5))
+        c.ok(r["ids"] == reference_generate(r["prompt"], 260, MODEL) and r["rec"] == [] and a.status()["replans"] == 0,
+             "5 s off the network: resumed without a re-plan", r["err"] or r["notes"])
+        r = stream_and(a, 260, 40, b.half_open)
+        c.ok(r["ids"] == reference_generate(r["prompt"], 260, MODEL) and r["rec"] == [], "half-open connections: resumed", r["err"] or r["notes"])
+    finally:
+        w.close()
+
+
+@test()
+def old_timeouts_switch(c):
+    """`up --old-timeouts`: the fixed limits, no health state; a 6 s blip then costs a re-plan or an error."""
+    f = Faulty(2, args=["--old-timeouts"])
+    try:
+        st = f.wait(2, 2)
+        c.ok(st["health"] is None and all(n["health"] is None for n in st["nodes"]), "no staged state", st["health"])
+        c.ok("old fixed time-outs" in f.a.run("health").stdout, "`health` says so")
+        r = f.run(lambda: f.macs[0].blip(8))
+        c.ok(r["err"] is not None, "8 s off the network ends the answer, as before", r["notes"])
+    finally:
+        f.w.close()
+
+
 # =========================================================================== runner
 def main():
     ap = argparse.ArgumentParser()

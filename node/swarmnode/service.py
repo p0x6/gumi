@@ -7,6 +7,8 @@
                every conversation has its own Coordinator, its own connections and its own
                session on each worker, and a thread of its own, so while one conversation's
                token is on another Mac this Mac's slice computes a token of another one
+    health     how sure are we that a silent Mac is gone (health.py, ../HEALTH.md): its place is kept
+               while it may come back; its link is dialled again; its engine is checked
     recovery   a Mac leaves mid-answer: the spare takes over inside the chain, or the model is
                laid out again on what is left and the conversation is replayed
 
@@ -28,7 +30,7 @@ import secrets
 import threading
 import time
 
-from . import home, netio, plan as P, chatfmt, history as H
+from . import health as HL, home, netio, plan as P, chatfmt, history as H
 from .chain import ChainCoordinator, NeedReplan, Cfg, Superseded, node_addr, dev_of
 from .home import fmt_gb
 
@@ -78,6 +80,9 @@ class Link:
         self.tag = 0
         self.lock = threading.Lock()
         self.why_closed = None
+        self.loading = 0                # load / unload requests under way
+        self.before = None              # the link this one replaces, until we know which process it is
+        self.kept = False               # it broke off, and its Mac may still come back (Service.held)
         self.hist_online = False        # an "online" history record awaits its end
 
     def send(self, hdr, payload=b""):
@@ -89,6 +94,15 @@ class Link:
 
     def request(self, hdr, timeout):
         """Send and wait for the reply that echoes our tag.  Returns the reply header, or None."""
+        if hdr["t"] in ("load", "unload"):
+            self.loading += 1
+            try:
+                return self._request(hdr, timeout)
+            finally:
+                self.loading -= 1
+        return self._request(hdr, timeout)
+
+    def _request(self, hdr, timeout):
         with self.lock:
             self.tag += 1
             tag = "m%d" % self.tag
@@ -123,15 +137,20 @@ class Job:
         self.run = {}                   # numbers filled in while it runs (history)
         self.stop_hit = False           # a stop string ended it
 
-    def events(self):
+    def events(self, keepalive=None):
         """Run in the requester's thread: yields ("text", piece), ("note", words) and finally
-        ("done", result dict) or ("error", message).  Decodes tokens and applies stop strings."""
+        ("done", result dict) or ("error", message).  Decodes tokens and applies stop strings.
+        keepalive: also ("keepalive", None) whenever nothing happened for that many seconds."""
         dec = self.tok.stream_decoder()
         stop = chatfmt.StopFilter(self.opts.get("stop"))
         shown = []
         hit = False
         while True:
-            kind, data = self.out.get()
+            try:
+                kind, data = self.out.get(timeout=keepalive)
+            except queue.Empty:
+                yield "keepalive", None
+                continue
             if kind == "tok":
                 if hit:
                     continue
@@ -176,6 +195,7 @@ class Conv:
         self.last = None                # chatfmt.Last of the last finished request
         self.ids = []                   # prompt + generated ids the chain holds (in memory only)
         self.busy = False               # a request is running in it or reserved it
+        self.job = None                 # the request that is running
         self.jobs = queue.Queue()
         self.pending = collections.deque()      # requests with the same session id that arrived meanwhile
         self.used = time.monotonic()
@@ -189,7 +209,7 @@ class Conv:
 class Service:
     def __init__(self, hm, node, net, model_info, layout, tok, say=None, port=0, redundancy="auto",
                  top_k=64, founder=None,
-                 history=None):
+                 history=None, health=None):
         self.history = history          # history.History, or None: nothing is recorded
         self.hist_lock = threading.Lock()
         self.hist_plan = None           # (layout signature, what the fleet looked like) last recorded
@@ -282,11 +302,19 @@ class Service:
         self.detect_ms = _f("SWARM_DETECT_MS", 1000.0 if standin else 5000.0)
         self.hang_s = _f("SWARM_HANG_S", 20.0 if standin else 120.0)
         self.stop_ids = set(tok.eos_ids)
+        self.health = None              # None: the fixed time-outs above (--old-timeouts)
+        if health is not None:
+            self.health = HL.Monitor(health, on_blip=self._hist_blip)
+            self.detect_ms = 1e12       # silence is judged by self.health, not by one number
+        self.held = {}                  # (device, slot) -> Link that broke off and whose place is kept
+        self.accepts = {}               # (device, slot) -> addresses at which it has accepted us
+        self.redial = {}                # (device, slot) -> [attempts, not before]
+        self.replans = 0                # layouts built after the first one
         self.api_addr = None
 
     # ================================================================== lifecycle
     def start(self):
-        for fn in (self._house_loop, self._engine_loop, self._path_loop):
+        for fn in (self._house_loop, self._engine_loop, self._path_loop) + ((self._health_loop,) if self.health else ()):
             threading.Thread(target=fn, daemon=True, name=fn.__name__).start()
         threading.Thread(target=self._accept_loop, args=(self.local_sock,), daemon=True).start()
         if self.accepting:
@@ -375,22 +403,29 @@ class Service:
         link = Link(self, device, slot, sock, direction, tuple(peer_addr), serial)
         self.warm_sent.pop((device, slot), None)            # a new worker process has warmed nothing yet
         with self.lock:
-            old = self.links.get((device, slot))
+            old = self.links.get((device, slot)) or self.held.get((device, slot))
             self.links[(device, slot)] = link
+            if self.health is not None and old is not None:
+                link.before = old if old.info else old.before                           # the same process on a new connection? (_same_as_before)
         if old is not None and old.alive:
             old.close("replaced by a new connection")
         threading.Thread(target=self._link_reader, args=(link,), daemon=True).start()
-        link.send({"t": "hello", "monitor": True, "v": wire.VERSION})
+        link.send({"t": "hello", "monitor": True, "v": wire.VERSION,
+                   "hb": self.health.cfg.heartbeat_s if self.health is not None else None})
 
     def _link_reader(self, link):
         try:
             while True:
                 h, payload = wire.recv_msg(link.ss.sock)
                 link.last_heard = time.monotonic()
+                if self.health is not None:
+                    self.health.heard((link.device, link.slot), beat=h.get("t") == "pong")
                 self._link_msg(link, h)
         except (EOFError, OSError, ValueError):
             pass
         finally:
+            keep = (self.health is not None and link.ready() and not link.leaving and link.why_closed is None
+                    and not self.stop.is_set() and link.device not in self.banned)
             link.alive = False
             for box in list(link.waits.values()):
                 box[0].set()
@@ -399,13 +434,182 @@ class Service:
             except OSError:
                 pass
             with self.lock:
-                if self.links.get((link.device, link.slot)) is link:
-                    del self.links[(link.device, link.slot)]
-            self._hist_gone(link)
-            if link.slot == 0 and link.hello is not None and link.why_closed != "replaced by a new connection":
-                self.note("%s disconnected%s" % (self._name(link.device),
-                                                 " (%s)" % link.why_closed if link.why_closed else ""))
-            self._changed()
+                key = (link.device, link.slot)
+                if self.links.get(key) is link:
+                    del self.links[key]
+                    if keep:                                # its end broke off without a word: is the Mac gone?
+                        link.kept = True
+                        self.held[key] = link
+                        self.redial[key] = [0, 0.0]
+                        self.health.closed(key)
+            if not link.kept:
+                self._farewell(link)
+
+    def _farewell(self, link):
+        self._hist_gone(link)
+        if link.slot == 0 and link.hello is not None and link.why_closed != "replaced by a new connection":
+            self.note("%s disconnected%s" % (self._name(link.device),
+                                             " (%s)" % link.why_closed if link.why_closed else ""))
+        self._changed()
+
+    # ================================================================== health (health.py, ../HEALTH.md)
+    def _attached(self, link, h):
+        """A worker said who it is.  -> True if it is the process we knew, back on a new connection."""
+        key = (link.device, link.slot)
+        new = self.health.attached(key, h.get("boot"))
+        with self.lock:
+            old, link.before = link.before, None
+            held = self.held.pop(key, None)
+            self.redial.pop(key, None)
+        same = old is not None and not new and old.info.get("boot") == h.get("boot") and not old.leaving
+        if same:
+            link.hist_online, old.hist_online = old.hist_online, False
+            if link.layers is None:
+                link.layers = old.layers
+        elif held is not None:
+            held.kept, held.why_closed = False, "it started again" if new else held.why_closed
+            self._farewell(held)
+        return same
+
+    def _health_loop(self):
+        last_ping = last_hint = 0.0
+        while not self.stop.wait(0.05):
+            now = time.monotonic()
+            try:
+                if now - last_ping >= self.health.cfg.heartbeat_s:
+                    last_ping = now
+                    self._ping_all(now)
+                if now - last_hint >= 1.0:
+                    last_hint = now
+                    self._hint_health()
+                for key, was, st, why in self.health.tick():
+                    self._health_changed(key, was, st, why)
+                self._redial_links(now)
+                self._check_engines()
+            except Exception as e:                          # must never die
+                self.events.append((time.time(), "internal (health): %s: %s" % (type(e).__name__, e)))
+
+    def _hint_health(self):
+        with self.lock:
+            links = list(self.links.items())
+        for key, l in links:
+            risk, best = l.guard.get("risk"), self._best(key[0])
+            self.health.hint(key, risky=l.guard.get("safe_now") is False or (risk or 0.0) >= Cfg.risk_min,
+                             wired=best is not None and best["kind"] in ("thunderbolt", "ethernet", "link-local"))
+
+    def _health_changed(self, key, was, st, why):
+        device, slot = key
+        name = self._name(device) + ("" if slot == 0 else " (its second worker)")
+        if why == "goodbye":
+            return                                          # said and handled where it arrived
+        if st == HL.HEALTHY:
+            self.events.append((time.time(), "%s answers again" % name))
+            if self._best(device) is None:
+                self.path_kick = True
+            return
+        self.events.append((time.time(), "%s: %s (%s)" % (name, HL.NAMES[st], why)))
+        with self.lock:
+            link, held = self.links.get(key), self.held.pop(key, None) if st == HL.GONE else None
+        if st == HL.GONE:
+            if why == "stuck" and link is not None:
+                self.note("%s is connected but its engine does not answer: starting its worker again" % name)
+                link.send({"t": "restart", "why": "no answer to the engine check"})
+            text = {"stuck": "its engine is stuck", "announced": "it announced that it was leaving",
+                    "refused": None, "closed": None}.get(why, "no answer for %.0f s" % (
+                        self.health.row(key)["last_heard_s"]))
+            if held is not None:
+                held.kept, held.why_closed = False, text
+                self._farewell(held)
+            elif link is not None:
+                link.close(text)
+        elif was == HL.HEALTHY:
+            self._ask_others(key)
+
+    def _redial_links(self, now):
+        """The standing link of a Mac that went quiet: another connection beside the old one, at the
+        addresses where it accepted us before.  (If it never did, it is the one that dials: worker.py.)"""
+        for key in self.health.undecided():
+            with self.lock:
+                rd = self.redial.setdefault(key, [0, 0.0])
+                addrs = list(self.accepts.get(key, ()))
+                if now < rd[1] or not addrs or (key not in self.links and key not in self.held):
+                    continue
+                n = rd[0]
+                rd[:] = [n + 1, float("inf")]               # one attempt at a time
+            threading.Thread(target=self._redial_link, args=(key, addrs[n % len(addrs)], n), daemon=True).start()
+
+    def _redial_link(self, key, addr, n):
+        try:
+            sock = self._dial_accepted(key, addr)
+            with self.lock:
+                ok = key in self.health.undecided() and key[0] not in self.banned
+            if ok:
+                self._new_link(key[0], key[1], sock, "out", addr, self.net.sec.peer(sock)[1] if self.net.sec else None)
+            else:
+                netio.close(sock)
+        except Exception:
+            pass
+        finally:
+            with self.lock:
+                if key in self.redial:
+                    self.redial[key][1] = time.monotonic() + self.health.backoff(n)
+
+    def _dial_accepted(self, key, addr):
+        """Dial an address at which this worker accepted us before: refused there now = no process."""
+        try:
+            return self.net.connect(addr, expect=key[0] if self.net.sec else None, timeout=self.health.cfg.dial_timeout_s)[0]
+        except ConnectionRefusedError:
+            self.health.refused(key)
+            raise
+
+    def _accepted(self, device, slot, addr):
+        with self.lock:
+            a = self.accepts.setdefault((device, slot), [])
+            if addr in a:
+                a.remove(addr)
+            a.insert(0, addr)
+            del a[4:]
+
+    def _ask_others(self, key):
+        """Three Macs or more: can another one reach it?  Two: there is nobody to ask."""
+        with self.lock:
+            addrs = self.accepts.get(key)
+            helpers = [l for (d, s), l in self.links.items() if s == 0 and l.ready() and l.info.get("boot")
+                       and d not in (key[0], self.local_device) and self.health.state((d, 0)) == HL.HEALTHY]
+        if not addrs or not helpers:
+            return
+        addr = addrs[0]
+
+        def ask():
+            while key in self.health.undecided() and not self.stop.is_set():
+                r = helpers[0].request({"t": "reach", "host": addr[0], "port": addr[1],
+                                        "device": key[0] if self.net.sec else None}, 2.0)
+                res = (r or {}).get("result")
+                if res == "refused":
+                    self.health.refused(key)
+                elif res is not None:
+                    self.health.unreachable(key, res == "no")
+                time.sleep(0.5)
+        threading.Thread(target=ask, daemon=True).start()
+
+    def _check_engines(self):
+        """Connected but stuck?  Ask each worker that holds layers to run one tiny step (idle), or
+        only how long its current step has been running (while answers are being generated)."""
+        with self.lock:
+            links = list(self.links.items())
+        for key, l in links:
+            if not l.ready() or l.layers is None or not l.info.get("boot"):
+                continue
+            if l.loading:
+                self.health.probe_skip(key)
+                continue
+            how = self.health.probe_due(key, self.busy)
+            if how:
+                l.send({"t": "probe", "how": how})
+
+    def _hist_blip(self, rec):
+        if self.history is not None:
+            self.history.write("blip", **rec)
 
     def _link_msg(self, link, h):
         t = h.get("t")
@@ -431,6 +635,8 @@ class Service:
             return
         if t == "node":
             first = not link.info
+            if first and self.health is not None and self._attached(link, h):
+                first = False                               # nothing new: it only lost the connection
             old = (link.info.get("node_budget"), link.info.get("has_model"))
             if link.slot == 0 and link.device != self.local_device:
                 a0 = {i.get("addr") for i in link.info.get("ifaces") or []}
@@ -462,6 +668,9 @@ class Service:
             return
         if t == "leaving":
             link.warn = (time.monotonic(), h.get("lead_s"), h.get("confidence"), h.get("cause"))
+            if self.health is not None and (h.get("confidence") or 0) >= Cfg.leave_conf \
+                    and (h.get("lead_s") or 0) <= Cfg.leave_lead_s:
+                self.health.announce((link.device, link.slot))
             return
         if t == "goodbye":
             if not h.get("stay"):
@@ -469,10 +678,18 @@ class Service:
                     self.note("%s says goodbye" % self._name(link.device))
                     self._hist_node(link, "goodbye", None)
                 link.leaving = True
+                if self.health is not None:
+                    self.health.goodbye((link.device, link.slot))
                 self._changed()
+            elif self.health is not None:                   # it hands off and stays, or it is about to sleep
+                self.health.announce((link.device, link.slot))
             link.send({"t": "bye_ack"})
             return
-        if t in ("load_ack", "unload_ack"):
+        if t == "probe_ack":
+            if self.health is not None:
+                self.health.probe_reply((link.device, link.slot), h.get("ok", True), h.get("busy_s"), h.get("busy_n") or 0)
+            return
+        if t in ("load_ack", "unload_ack", "reach_ack"):
             if t == "load_ack" and h.get("ok"):
                 link.layers = h.get("layers")
             box = link.waits.get(h.get("tag"))
@@ -675,7 +892,7 @@ class Service:
             now = time.monotonic()
             try:
                 self._dial_known(now)
-                if now - last_ping >= self.ping_s:
+                if self.health is None and now - last_ping >= self.ping_s:
                     last_ping = now
                     self._ping_all(now)
                 if now - last_push >= 2.0:
@@ -683,6 +900,8 @@ class Service:
                     snap = self.status()
                     with self.lock:
                         links = [l for l in self.links.values() if l.slot == 0 and l.ready()]
+                    if self.health is not None:             # not into a connection that nobody may be reading
+                        links = [l for l in links if self.health.state((l.device, 0)) == HL.HEALTHY]
                     for l in links:
                         l.send({"t": "status", "data": snap})
                     self._touch_seen(links)
@@ -713,7 +932,7 @@ class Service:
         with self.lock:
             links = list(self.links.values())
         for l in links:
-            if now - l.last_heard > self.dead_s and now - l.t0 > self.dead_s:
+            if self.health is None and now - l.last_heard > self.dead_s and now - l.t0 > self.dead_s:
                 l.close("no answer for %.0f s" % self.dead_s)
                 continue
             if len(l.pings) < 20:
@@ -758,6 +977,7 @@ class Service:
                 netio.close(sock)
                 return
         self.dial_next.pop((device, slot, a), None)
+        self._accepted(device, slot, tuple(addr))
         self._new_link(device, slot, sock, "out", addr, self.net.sec.peer(sock)[1])
 
     def _check_revoked(self):
@@ -793,8 +1013,15 @@ class Service:
     # ================================================================== data connections (the chain's own)
     def _dial_data(self, addr, timeout=3.0):
         device, slot = dev_of(addr), addr[1]
+        key = (device, slot)
         with self.lock:
-            link = self.links.get((device, slot))
+            link = self.links.get(key)
+            addrs = list(self.accepts.get(key, ()))
+        if self.health is not None and (link is None or self.health.state(key) != HL.HEALTHY) and addrs:
+            sock = self._dial_accepted(key, addrs[0])        # it is quiet as a whole: that says nothing about paths
+            with self.lock:
+                self._sock_path[sock] = "link"
+            return sock
         if link is None or not link.alive:
             raise OSError("no link to %s" % device)
         best = self._best(device) if device != self.local_device else None
@@ -815,13 +1042,14 @@ class Service:
         """The way of the standing link (whoever opened it)."""
         if link.direction == "out":
             sock, _ = self.net.connect(link.peer_addr, expect=device if self.net.sec else None, timeout=timeout)
+            self._accepted(device, link.slot, tuple(link.peer_addr))
             return sock
         nonce = secrets.token_hex(8)
         box = [threading.Event(), None]
         self.data_waits[nonce] = box
         try:
             link.send({"t": "dialback", "nonce": nonce})
-            box[0].wait(timeout + 2.0)
+            box[0].wait(timeout + (2.0 if self.health is None else 0.5))
         finally:
             self.data_waits.pop(nonce, None)
         if box[1] is None:
@@ -848,6 +1076,7 @@ class Service:
             if not port:
                 raise OSError("no port known for %s" % device)
             sock, _ = self.net.connect((host, int(port)), expect=device if self.net.sec else None, timeout=timeout)
+            self._accepted(device, slot, (host, int(port)))
             return sock
         nonce = secrets.token_hex(8)
         box = [threading.Event(), None]
@@ -1088,7 +1317,8 @@ class Service:
             if why is None and (stage > 0 or not l.intake):
                 rs = ", ".join(info.get("reasons") or [])
                 why = "its owner guard says %s%s" % (STAGES[min(stage, 4)], " (%s)" % rs if rs else "")
-            connected = l.ready() and not l.leaving and now >= l.suspect_until
+            connected = l.ready() and not l.leaving and now >= l.suspect_until and (
+                self.health is None or self.health.state((device, 0)) == HL.HEALTHY)
             if l.leaving:
                 why = "is leaving"
             slots = sum(1 for (d, s), x in links.items() if d == device and x.ready())
@@ -1179,6 +1409,10 @@ class Service:
         if self.n_active > 0:
             return                      # answers in flight: nothing is re-arranged under them (if the
                                         # layout broke, their own failure starts the recovery)
+        if self.health is not None:                         # a Mac that may come back keeps its place meanwhile
+            keys = None if co is None else {(d, addr[1]) for d, _, role, addr in co.arrangement() if role == "primary"}
+            if self.health.undecided(keys):
+                return
         views = self.views()
         settled = time.monotonic() - self.changed_at >= self.settle_s
         if co is None:
@@ -1318,10 +1552,19 @@ class Service:
     def _build(self, plan, what):
         """Load the layers the plan gives each Mac and start a chain over them.  Returns True."""
         self.building = True
+        gone = []
+        if what == "re-plan":
+            self.replans += 1
+            if self.health is not None:                     # whose going away does this answer?
+                gone = [k for k, p in list(self.health.peers.items()) if p.blip is not None and p.state != HL.SUSPECT]
+        for k in gone:
+            self.health.outcome(k, "replanned", going_on=True)
         try:
             return self._build2(plan, what)
         finally:
             self.building = False
+            for k in gone:
+                self.health.outcome(k, "replanned")
 
     def _build2(self, plan, what):
         t0 = time.monotonic()
@@ -1383,7 +1626,8 @@ class Service:
         try:
             co = ChainCoordinator(chain, others if shadow else (), () if shadow else others, cfg,
                                   sec=self.net.sec, dialer=self._dial_data, fits=self._fits, top_k=self.top_k,
-                                  grace_s=self.grace_s, log=self._chain_note, path_key=self.path_key_of)
+                                  grace_s=self.grace_s, log=self._chain_note, path_key=self.path_key_of,
+                                  health=self.health)
         except Exception as e:
             self.note("could not start the chain: %s" % e)
             self._mark_failed(e)
@@ -1435,6 +1679,8 @@ class Service:
             self.events.append((time.time(), "chain: " + text.replace("node:", "")))
 
     def _mark_failed(self, e):
+        if self.health is not None:
+            return                                          # self.health knows who can be planned with
         dev = getattr(e, "device", None)
         if dev and not getattr(e, "leaving", False):
             with self.lock:
@@ -1470,7 +1716,7 @@ class Service:
             if co is not None:
                 co.superseded = True
 
-    def _new_chain(self):
+    def _new_chain(self, on_stall=None):
         """A Coordinator of its own for one conversation, over the arrangement in force (read from
         the anchor, so it follows take-overs that happened inside the chain).  build_lock held."""
         co = self.chain
@@ -1484,7 +1730,8 @@ class Service:
         cfg = Cfg(**dict(self.cfg_kw, shadow=shadow, hedge=shadow))
         return ChainCoordinator([pin(d, a) for d, a in prim], others if shadow else (), () if shadow else others,
                                 cfg, sec=self.net.sec, dialer=self._dial_data, fits=self._fits, top_k=self.top_k,
-                                grace_s=self.grace_s, path_key=self.path_key_of)
+                                grace_s=self.grace_s, path_key=self.path_key_of, health=self.health,
+                                on_stall=on_stall)
 
     # ---- conversations
     def _est(self, conv):
@@ -1602,6 +1849,7 @@ class Service:
                 except queue.Empty:
                     self._conv_idle(conv)
                     continue
+                conv.job = job
                 try:
                     self._run_job(conv, job)
                 except Exception as e:
@@ -1611,6 +1859,7 @@ class Service:
                     job.out.put(("error", "internal error: %s" % e))
                     self._close_chain(conv)
                 finally:
+                    conv.job = None
                     self._hist_answer(conv, job)
                     self._job_done(conv)
         finally:
@@ -1659,8 +1908,13 @@ class Service:
                 if self.recover_fail and self.recover_fail[0] == self.plan_gen and not first:
                     raise Unavailable(self.recover_fail[1])
                 self._recover(first)
-            conv.co, conv.gen = self._new_chain(), self.plan_gen
+            conv.co, conv.gen = self._new_chain(lambda dev: self._on_stall(conv, dev)), self.plan_gen
         return conv.co
+
+    def _on_stall(self, conv, device):
+        """An answer waits for a Mac that went quiet: one short notice to whoever reads it."""
+        if conv.job is not None:
+            conv.job.out.put(("note", "reconnecting to %s ..." % self._name(device)))
 
     def _recover_shared(self, conv, gen_seen, err, job):
         """A conversation's chain failed mid-answer.  The first conversation to get here lays the
@@ -1677,7 +1931,7 @@ class Service:
                 self._bump()
                 self._drop_chain()
                 try:
-                    self._recover(first=False)
+                    self._recover(first=False, left=getattr(err, "leaving", False))
                 except Unavailable as u:
                     self.recover_fail = (self.plan_gen, str(u))
                     raise
@@ -1838,14 +2092,19 @@ class Service:
                                recoveries=len(recoveries), timing=timing, concurrent=peak)
         job.out.put(("done", res))
 
-    def _recover(self, first):
+    def _recover(self, first, left=False):
         """Get a working layout (the anchor chain) or raise Unavailable with words a person can
-        act on.  build_lock held."""
-        if not first:
+        act on.  build_lock held.  left: the Mac said goodbye, so there is no point in waiting."""
+        if not first and self.health is None:
             self._probe()
         new = None
+        until = time.monotonic() + (0.0 if first or left or self.health is None else self.health.cfg.rejoin_wait_s)
         for attempt in range(4):
             new = P.make_plan(self.layout, self.views(), redundancy=self.redundancy)
+            while not new.ok and self.health is not None and not self.stop.is_set() and (
+                    time.monotonic() < until or self.health.undecided()):
+                time.sleep(0.1)                             # another one may still come back, or this one start again
+                new = P.make_plan(self.layout, self.views(), redundancy=self.redundancy)
             if not new.ok:
                 break
             if self._build(new, "plan" if first else "re-plan"):
@@ -1991,10 +2250,20 @@ class Service:
                     window_s=w, answers=self.served["answers"], tokens=self.served["tokens"],
                     evicted=self.served["evicted"], peak_active=self.served["peak_active"], list=rows)
 
+    def _health_row(self, device):
+        """The Mac's state for people: that of its worst worker process that is in use."""
+        if self.health is None:
+            return None
+        with self.lock:
+            keys = [k for k in list(self.links) + list(self.held) if k[0] == device]
+        rows = [r for r in (self.health.row(k) for k in sorted(set(keys)) or [(device, 0)]) if r is not None]
+        return max(rows, key=lambda r: HL.NAMES.index(r["state"])) if rows else None
+
     def status(self):
         now = time.time()
         with self.lock:
-            links = dict(self.links)
+            links = dict(self.held)
+            links.update(self.links)
         co = self.chain
         roles = {}
         if co is not None:
@@ -2045,14 +2314,17 @@ class Service:
                         if d2 == device and l2.info.get("memory")],
                 awdl=("up" if info.get("awdl_up") else "down") if info.get("awdl_up") is not None else "n/a",
                 awdl_helper=bool(info.get("awdl_helper")), stage=stage, stage_name=STAGES[min(stage, 4)],
-                chip=info.get("chip"), os=info.get("os"), has_model=bool(info.get("has_model")), warnings=warn))
+                chip=info.get("chip"), os=info.get("os"), has_model=bool(info.get("has_model")), warnings=warn,
+                health=self._health_row(device)))
+            if l.kept:
+                nodes[-1]["last_seen"] = time.time() - (time.monotonic() - l.last_heard)
         for device, p in sorted(self.home.peers().items()):
             if device not in seen and device != self.local_device:
                 nodes.append(dict(device=device, name=p.get("name") or device, role="worker", connected=False,
                                   via=None, held=[], mem_used=0, mem_offered=None, rtt_ms=None, awdl="n/a",
                                   path=None, ifaces=None, model_files=None, needs=None, warm=None, last_load=None, memory=[],
                                   awdl_helper=False, stage=None, stage_name="not connected", chip=None, os=None,
-                                  has_model=None, last_seen=p.get("last_seen"),
+                                  has_model=None, last_seen=p.get("last_seen"), health=self._health_row(device),
                                   warnings=["revoked" if p.get("revoked") else "not connected"]))
         try:
             plan = self._effective() if co is not None else None
@@ -2068,6 +2340,7 @@ class Service:
                     paths_probed_s_ago=round(time.monotonic() - self.probed_at, 1) if self.probed_at else None,
                     layout_source=self.layout.source, model_bytes=self.layout.total,
                     last=self.last_stats, api=self.api_addr, secure=self.net.secure, nodes=nodes,
+                    replans=self.replans, health=None if self.health is None else vars(self.health.cfg),
                     building=self.building, missing=0 if co is not None else self.missing,
                     n_layers=self.layout.n_layers,
                     events=[(round(t, 1), s) for t, s in list(self.events)[-12:]])

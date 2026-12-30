@@ -55,6 +55,31 @@ class VMac:
         self.log = os.path.join(world.root, name + ".out")
         self.extra_env = dict(env or {})
         self.up_args = []
+        self.faults = False             # True (before `up`): its network and engine can be made to fail
+
+    # ---- faults (swarmnode/testnet.py, worker._test_hang)
+    def net(self, **rules):
+        """New rules for this Mac's network, in force at once in all its worker processes."""
+        p = os.path.join(self.home, "test-net")
+        with open(p + ".new", "w") as f:
+            json.dump(rules, f)
+        os.replace(p + ".new", p)
+
+    def blip(self, seconds, rto=1.0):
+        t = time.time()
+        self.net(**{"from": t, "to": t + seconds, "rto": rto})
+
+    def half_open(self):
+        self.net(cut=time.time())
+
+    def hang_engine(self):
+        with open(os.path.join(self.home, "test-hang"), "w") as f:
+            f.write(str(time.time()))
+
+    def kill_worker(self):
+        """Only the worker process of slot 0 crashes; the node agent starts another."""
+        kids = subprocess.run(["pgrep", "-P", str(self.proc.pid), "-f", "--", "--slot 0"], capture_output=True, text=True).stdout.split()
+        os.kill(int(kids[0]), signal.SIGKILL)
 
     def env(self, **kw):
         e = dict(os.environ, PYTHONPATH=os.pathsep.join(PATHS), PYTHONDONTWRITEBYTECODE="1",
@@ -62,6 +87,8 @@ class VMac:
                  SWARM_TEST_TICK="0.1", SWARM_SETTLE_S="0.5", SWARM_GRACE_S="1.0", SWARM_PING_S="0.3",
                  SWARM_LINK_DEAD_S="3", SWARM_TEST_INBOUND=self.firewall, SWARM_RESULTS_DIR=os.path.join(self.world.root, "results"),
                  OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
+        if self.faults:
+            e.update(SWARM_TEST_NET=os.path.join(self.home, "test-net"), SWARM_TEST_HANG_FILE=os.path.join(self.home, "test-hang"))
         e.pop("SWARM_FAKE_MLX", None)
         e.update(self.world.env)
         e.update({k: str(v) for k, v in self.extra_env.items()})

@@ -141,7 +141,16 @@ def summary(records, days=None, now=None):
     def total(rs, key):
         return sum(r.get(key) or 0 for r in rs)
 
-    return dict(days=days, covered_s=round(covered, 1), macs=macs,
+    blips = {}
+    for r in records:
+        if r["kind"] == "blip" and r["t"] >= since:
+            b = blips.setdefault(r.get("device"), dict(count=0, longest_s=0.0, tokens_replayed=0, outcomes={}))
+            b["count"] += 1
+            b["longest_s"] = max(b["longest_s"], r.get("duration_s") or 0.0)
+            b["tokens_replayed"] += r.get("tokens_replayed") or 0
+            b["outcomes"][r.get("outcome")] = b["outcomes"].get(r.get("outcome"), 0) + 1
+
+    return dict(days=days, blips=blips, covered_s=round(covered, 1), macs=macs,
                 models={m: dict(answers=len(rs), prompt_tokens=total(rs, "prompt_tokens"),
                                 new_tokens=total(rs, "new_tokens"),
                                 median_tok_s=_median([r["tok_s"] for r in rs if r.get("tok_s")]))
@@ -167,6 +176,11 @@ def render(s):
     for dev, m in s["macs"].items():
         share = "-" if m["online_share"] is None else "%.0f%%" % (100 * m["online_share"])
         out.append("  %-22s %7s  %8d  %14s  %5d" % (dev, share, m["sessions"], _dur(m["median_session_s"]), m["drops"]))
+    if s.get("blips"):
+        out.append("\nShort interruptions       count  longest  tokens replayed  what came of it")
+        for dev, b in sorted(s["blips"].items(), key=str):
+            out.append("  %-22s %6d  %7s  %15d  %s" % (dev, b["count"], _dur(b["longest_s"]), b["tokens_replayed"], ", ".join(
+                "%d %s" % (n, str(k).replace("_", " ")) for k, n in sorted(b["outcomes"].items(), key=str))))
     out.append("\nPer model                 answers  prompt tokens  new tokens  median tok/s")
     for name, m in s["models"].items():
         out.append("  %-22s %8d  %13d  %10d  %12s" % (name, m["answers"], m["prompt_tokens"], m["new_tokens"],

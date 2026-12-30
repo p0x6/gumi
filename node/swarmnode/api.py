@@ -35,6 +35,7 @@ from .service import Busy
 DEFAULT_TEMPERATURE = 0.7
 DEFAULT_TOP_P = 0.95
 DEFAULT_MAX_TOKENS = 1024
+KEEPALIVE_S = 5.0           # a stream with nothing to say gets a comment line this often
 
 
 class _Bad(Exception):
@@ -235,8 +236,11 @@ def make_server(svc, host="127.0.0.1", port=8080, api_key=None):
                     self.end_headers()
                     send(chunk({"role": "assistant", "content": ""}))
             try:
-                for kind, data in job.events():
-                    if kind == "text":
+                for kind, data in job.events(keepalive=KEEPALIVE_S):
+                    if kind == "keepalive" and started[0]:
+                        self.wfile.write(b"e\r\n: keep-alive\n\n\r\n")
+                        self.wfile.flush()
+                    elif kind == "text":
                         head()
                         send(chunk({"content": data}))
                     elif kind == "note":

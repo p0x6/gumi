@@ -11,12 +11,19 @@
               greeted first, then swapped in: the worker keeps the conversation's state, which
               belongs to the session id, not to the connection); a path that goes away is
               dropped at once and the worker is dialled again over what is left
+  health      (with a health.Monitor) a silent or broken connection does not cost a worker its
+              slice at once.  SUSPECT: the step in flight waits, the worker is dialled again
+              beside the old connection, a spare that already holds the slice is brought up to
+              date.  PROBABLY_GONE: such a spare takes over; without one the slice waits on.
+              GONE: NeedReplan.  Reconnected in time: "resume" says how far the worker's state
+              goes and only what is missing is sent (../HEALTH.md)
 """
+import threading
 import time
 
 import numpy as np
 
-from . import home
+from . import health as HL, home
 
 home.add_paths()
 from swarmchain import wire                                # noqa: E402
@@ -44,13 +51,18 @@ class NeedReplan(RuntimeError):
 
 class ChainCoordinator(Coordinator):
     def __init__(self, chain, standbys=(), spares=(), cfg=None, sec=None, log=None, dialer=None,
-                 fits=None, top_k=64, grace_s=3.0, path_key=None):
+                 fits=None, top_k=64, grace_s=3.0, path_key=None, health=None, on_stall=None):
         self._dialer = dialer
         self._path_key = path_key       # path_key(sock) -> which path the dialler used for it
         self.path_of = {}               # worker addr -> path of its current connection
         self.repaths = 0
         self._fits = fits               # fits(rep, layers) -> may this worker be told to load them?
         self.top_k = int(top_k)
+        self.health = health            # health.Monitor, or None: the fixed time-outs of Cfg
+        self.on_stall = on_stall or (lambda device: None)       # an answer is waiting for this Mac
+        self.stalled = {}               # slice index -> (peer key, tokens replayed before)
+        self.ticked = None              # when _timers last ran
+        self.gone = {}                  # slice index -> why its worker was given up
         self.sample = None              # None = greedy, else (temperature, top_p, seed)
         self.grace_s = grace_s
         self._holes = {}
@@ -68,7 +80,10 @@ class ChainCoordinator(Coordinator):
             self.path_of[tuple(addr)] = self._path_key(sock)
         return sock
 
-    def _drop(self, rep, why):
+    def _drop(self, rep, why, hard=False):
+        if (self.health is not None and not hard and rep.slice is not None and not rep.leaving
+                and why.startswith(("eof", "its link went away", "its certificate expired"))):
+            return self._hold(rep)                           # the connection is gone; is the Mac?
         super()._drop(rep, why)
         if self._dialer is not None and rep.addr in self.lost and self.cfg.rejoin_s:
             self.lost[rep.addr] = time.time() + 0.05         # dial again at once: another path may be fine
@@ -79,8 +94,16 @@ class ChainCoordinator(Coordinator):
                 if dev_of(rep.addr) == ev[1] and self.path_of.get(rep.addr) == ev[2]:
                     self._drop(rep, "its link went away")
             return None
+        if ev[0] == "redial":
+            return self._redialled(*ev[1:])
         if ev[0] == "msg":
             rep = self.by_conn.get(ev[1])
+            if rep is not None and self.health is not None:
+                self.health.heard(self._key(rep))
+                if ev[2]["t"] == "node":
+                    rep.boot = ev[2].get("boot")
+                elif ev[2]["t"] == "resume_ack":
+                    return self._resumed(rep, ev[2])
             if rep is not None:
                 self.frames.setdefault(rep.addr, [0, 0])[1] += 1
         return super()._handle(ev)
@@ -107,17 +130,9 @@ class ChainCoordinator(Coordinator):
                 key = self._path_key(sock)
                 if key != want:                              # the dialler fell back: nothing gained
                     raise OSError("the better path could not be used")
-                sock.settimeout(3.0)
-                wire.send_msg(sock, {"t": "hello", "v": wire.VERSION})
-                while True:
-                    h, _ = wire.recv_msg(sock)
-                    if h.get("t") == "hello_ack":
-                        break
-                    if h.get("t") == "hello_nak":
-                        raise OSError("refused")
+                h, _ = self._hello(sock, 3.0)
                 if h.get("layers") != rep.layers:
                     raise OSError("it holds other layers now")
-                sock.settimeout(None)
             except Exception:
                 if sock is not None:
                     try:
@@ -125,21 +140,198 @@ class ChainCoordinator(Coordinator):
                     except OSError:
                         pass
                 continue
-            old = rep.conn
-            new = Conn(rep.addr, sock, self.q)
-            del self.by_conn[old]
-            self.by_conn[new] = rep
-            rep.conn = new
-            if self.sec is not None:
-                from swarmchain.secure import not_after
-                rep.device, rep.serial = self.sec.peer(sock)
-                rep.not_after = not_after(sock)
-            rep.last_heard = time.time()
-            old.close()                                      # its "eof" finds no replica and is ignored
-            self.path_of[rep.addr] = key
+            self._swap(rep, sock, key)
             self.repaths += 1
             moved += 1
         return moved
+
+    @staticmethod
+    def _hello(sock, timeout):
+        """Greet a worker on a fresh connection -> (its hello_ack, its boot id)."""
+        sock.settimeout(timeout)
+        wire.send_msg(sock, {"t": "hello", "v": wire.VERSION})
+        ack = None
+        while True:
+            h, _ = wire.recv_msg(sock)
+            if h.get("t") == "hello_nak":
+                raise OSError("the worker does not take us: %s" % h.get("why"))
+            if h.get("t") == "hello_ack":
+                ack = h
+            elif h.get("t") == "node" and ack is not None:   # every worker sends it right after
+                sock.settimeout(None)
+                return ack, h.get("boot")
+
+    def _swap(self, rep, sock, key):
+        """Go on with this worker over another connection."""
+        old, new = rep.conn, Conn(rep.addr, sock, self.q)
+        self.by_conn.pop(old, None)
+        self.by_conn[new] = rep
+        rep.conn = new
+        if self.sec is not None:
+            from swarmchain.secure import not_after
+            rep.device, rep.serial = self.sec.peer(sock)
+            rep.not_after = not_after(sock)
+        rep.last_heard = time.time()
+        old.close()                                          # its "eof" finds no replica and is ignored
+        self.path_of[rep.addr] = key
+
+    # ---- a worker that went quiet (../HEALTH.md)
+    @staticmethod
+    def _key(rep):
+        return (dev_of(rep.addr), rep.addr[1])
+
+    def _hold(self, rep):
+        """Its connection ended: it keeps its slice while it is dialled again."""
+        self.stats["holds"] = self.stats.get("holds", 0) + 1
+        self._note("hold %s: its connection ended, dialling again" % (rep,))
+        self.by_conn.pop(rep.conn, None)
+        rep.conn.close()
+        rep.broken, rep.next_dial = True, 0.0
+        rep.outstanding, rep.synced = 0, False
+        rep.asked = rep.due = None
+
+    def _timers(self, now):
+        if self.health is not None:
+            away, self.ticked = now - (self.ticked or now), now
+            if away > 1.0:                                   # WE were not running: that is not their silence
+                for r in {r for s in self.slices for r in (s.primary, s.standby) if r is not None}:
+                    r.last_heard += away
+                    r.wait_since += away
+        nxt = super()._timers(now)
+        if self.health is not None:
+            for s in self.slices:
+                for r in (s.primary, s.standby):
+                    if r is not None and not r.leaving:
+                        self._watch(s, r, now)
+        return nxt
+
+    def _ready_copy(self, s):
+        """Is there another worker that holds this slice's layers right now?"""
+        S = s.standby
+        if S is not None and not S.loading and not getattr(S, "broken", False) and self.health.state(self._key(S)) == HL.HEALTHY:
+            return True
+        return any(r.layers == s.layers for r in super()._candidates(s) if self.health.state(self._key(r)) == HL.HEALTHY)
+
+    def _watch(self, s, r, now):
+        H, key = self.health, self._key(r)
+        broken = getattr(r, "broken", False)
+        waiting = broken or r.outstanding > 0
+        why = H.why(key)
+        if why == "goodbye":
+            return                                           # the planned hand-off is under way
+        # the Mac as a whole, or this one connection: whichever looks worse
+        st = max(H.state(key), H.grade(key, now - max(r.last_heard, 0 if broken else r.wait_since)) if waiting else 0,
+                 HL.SUSPECT if broken else 0)
+        if st == HL.HEALTHY:
+            r.tries = 0
+            return
+        P = r is s.primary
+        if P and s.pending is not None:
+            if s.idx not in self.stalled:
+                self.stalled[s.idx] = (key, self.stats["replayed"])
+                self.on_stall(key[0])
+            H.stall(key, id(self), st)
+            s.suspect = True                                 # a spare with these layers gets ready (see _candidates)
+        if st == HL.GONE or (st == HL.PROBABLY_GONE and P and self._ready_copy(s)):
+            if P:
+                if self._ready_copy(s):
+                    H.outcome(key, "failed_over")
+                else:
+                    self.gone[s.idx] = why or "silent"
+            self._drop(r, "%s (%s)" % (HL.NAMES[st], why or "this connection is silent"), hard=True)
+            return
+        if waiting and not getattr(r, "redialling", False) and now >= getattr(r, "next_dial", 0.0):
+            self._redial(r)
+
+    def _redial(self, r):
+        """Another connection beside the old one; whichever answers first is used."""
+        r.redialling = True
+        t = self.health.cfg.dial_timeout_s
+
+        def run():
+            sock = None
+            try:
+                sock = self._dialer(tuple(r.addr), t)
+                key = self._path_key(sock) if self._path_key is not None else None
+                h, boot = self._hello(sock, t)
+                self.q.put(("redial", r, sock, key, h, boot))
+            except Exception as e:
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+                self.q.put(("redial", r, None, None, e, None))
+        threading.Thread(target=run, daemon=True).start()
+
+    def _redialled(self, r, sock, path, h, boot):
+        r.redialling = False
+        r.tries = getattr(r, "tries", 0) + 1
+        r.next_dial = time.time() + self.health.backoff(r.tries - 1)
+        s = r.slice
+        if sock is None:
+            if type(h).__name__ == "Rejected" and s is not None:
+                self.gone[s.idx] = "refused"                 # not a member any more
+                self._drop(r, "refused: %s" % h, hard=True)
+            return
+        quiet = time.time() - max(r.last_heard, r.wait_since)
+        if s is None or not (getattr(r, "broken", False) or r.outstanding and self.health.grade(self._key(r), quiet)):
+            sock.close()                                     # given up on, or the old connection came back first
+            return
+        was = getattr(r, "boot", None)
+        if (was and boot and was != boot) or (h.get("layers") != r.layers and not r.loading):
+            sock.close()                                     # another process: it holds nothing of ours
+            if r is s.primary:
+                self.gone[s.idx] = "restarted"
+            self._drop(r, "it started again", hard=True)
+            return
+        self._swap(r, sock, path)
+        r.broken, r.boot = False, boot
+        r.outstanding = 0
+        self.stats["reconnects"] = self.stats.get("reconnects", 0) + 1
+        self._note("reconnected to %s" % (r,))
+        if r.loading:
+            self._send(r, {"t": "load", "layers": s.layers})
+        elif boot:
+            r.gen += 1
+            r.synced, r.asked, r.due = False, None, None
+            self._send(r, {"t": "resume"})
+        else:
+            self._sync(r)
+
+    def _resumed(self, r, h):
+        """The worker says up to where it holds this conversation.  If that is a prefix of what we
+        sent (count, epoch and tag agree) go on from there: _feed sends what is missing, and asks
+        again for an output that was lost on the way (the worker has it in its buffer)."""
+        r.last_heard = time.time()
+        r.outstanding = max(0, r.outstanding - 1)
+        if h.get("tag") != r.gen or r.slice is None:
+            return
+        n, ids = h["len"], self.iids + self.wiid
+        if not (0 <= n <= len(ids) and h.get("epoch") == self.epoch and h.get("sum") == HL.ids_sum(ids[:n])):
+            return self._sync(r)
+        r.sent = r.acked = r.rcpt = n
+        r.synced, r.asked, r.due = True, None, None
+        r.caught = n >= r.slice.done
+        self.last_progress = time.time()
+        self.stats["resumes"] = self.stats.get("resumes", 0) + 1
+
+    def _moving(self, idx):
+        """The slice delivered (or nobody waits for it any more): the stall is over."""
+        if idx in self.stalled:
+            key, n = self.stalled.pop(idx)
+            self.health.unstall(key, id(self), self.stats["replayed"] - n)
+
+    def close(self):
+        for i in list(self.stalled):
+            self._moving(i)
+        super().close()
+
+    def _promote(self, s, why):
+        P = s.primary
+        super()._promote(s, why)
+        if s.idx in self.stalled and P is not None and not P.leaving:        # a standby answered first
+            self.health.outcome(self._key(P), "failed_over")
 
     # ---- messages on the chain's own connections, per worker: [sent, received]
     def _send(self, rep, hdr, payload=b"", expect=True):
@@ -149,6 +341,10 @@ class ChainCoordinator(Coordinator):
     # ---- who may be given a slice
     def _candidates(self, s):
         c = super()._candidates(s)
+        if self.health is not None:
+            c = [r for r in c if self.health.state(self._key(r)) == HL.HEALTHY]
+            if s.suspect and s.primary is not None:          # only suspected: nothing is loaded for that
+                c = [r for r in c if r.layers == s.layers]
         if self._fits is None:
             return c
         return [r for r in c if r.layers == s.layers or self._fits(r, s.layers)]
@@ -171,6 +367,7 @@ class ChainCoordinator(Coordinator):
                 tok = T.pick_token(wire.unpack(h, payload)[-1], t, p, seed, pos)
             meta, payload = wire.pack(np.asarray([tok], dtype=np.int64))
             h = dict(h, want="argmax", **meta)
+        self._moving(s.idx)
         return super()._accept(s, rep, h, payload)
 
     # ---- holes
@@ -182,10 +379,14 @@ class ChainCoordinator(Coordinator):
             if P is not None:
                 self.last_device[s.idx] = dev_of(P.addr)
                 self._holes.pop(s.idx, None)
+                self.gone.pop(s.idx, None)
                 if P.leaving and s.standby is None and not self._candidates(s):
                     raise NeedReplan("the Mac holding layers %d–%d is leaving and nothing else holds them" % (
                         s.layers[0], s.layers[1]), device=dev_of(P.addr), leaving=True)
                 continue
+            if s.idx in self.gone:
+                raise NeedReplan("the Mac holding layers %d–%d went away" % (s.layers[0], s.layers[1]),
+                                 device=self.last_device.get(s.idx))
             since = self._holes.setdefault(s.idx, now)
             if now - since >= self.grace_s and self.connecting and now - since < self.grace_s + 3.0:
                 continue                                     # a worker is being dialled again (perhaps over another

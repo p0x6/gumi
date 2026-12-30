@@ -621,6 +621,16 @@ class Agent:
         from .history import History
         return History(self.home.dir)
 
+    def _health(self):
+        """The limits of health.py, or None for the fixed time-outs of before (--old-timeouts,
+        SWARM_OLD_TIMEOUTS=1, or "old_timeouts": true in settings.json)."""
+        st = self.home.read(self.home.settings_json) or {}
+        if getattr(self.a, "old_timeouts", False) or os.environ.get("SWARM_OLD_TIMEOUTS") == "1" or st.get("old_timeouts") is True:
+            self.say("Failure detection: the old fixed time-outs (--old-timeouts).")
+            return None
+        from .health import Config
+        return Config(st.get("health") if isinstance(st.get("health"), dict) else None)
+
     def _start_service(self, m, layout, secure, up_info):
         from .service import Service
         from . import api, enrol
@@ -643,7 +653,7 @@ class Agent:
                      "start the other Macs with `./swarm up --coordinator <this Mac's address>:N`." % port)
             return 4
         self.svc = Service(hm, node, net, m, layout, tok, say=self.say, port=port, redundancy=a.redundancy,
-                           top_k=a.top_k, history=self._history())
+                           top_k=a.top_k, history=self._history(), health=self._health())
         if getattr(a, "max_conversations", None):
             self.svc.max_conv = max(1, int(a.max_conversations))
         self.svc.start()

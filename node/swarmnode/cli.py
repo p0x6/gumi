@@ -186,6 +186,12 @@ def cmd_role(a):
 
 
 # --------------------------------------------------------------------------- status
+def _health_cell(h):
+    if not h:
+        return "-"
+    return h["state"] + ("" if h["state"] == "healthy" else ", heard %.0f s ago" % h["last_heard_s"])
+
+
 def render_status(d, age=None):
     out = []
     head = "Swarm %s · model %s (%s)" % (d.get("network"), d.get("model"), fmt_gb(d.get("model_bytes")))
@@ -215,7 +221,7 @@ def render_status(d, age=None):
     if d.get("api"):
         out.append("HTTP endpoint: http://%s/v1" % d["api"])
     out.append("")
-    hdr = ("Mac", "role", "layers", "memory used / offered", "link", "AWDL", "guard")
+    hdr = ("Mac", "role", "layers", "memory used / offered", "link", "AWDL", "guard", "health")
     rows = [hdr]
     for n in d.get("nodes", []):
         held = ", ".join("%d–%d%s" % (h["layers"][0], h["layers"][1],
@@ -225,7 +231,8 @@ def render_status(d, age=None):
         if n.get("path") and n["path"].get("text"):            # the measured path the chain uses: "Thunderbolt 0.4 ms"
             rtt = n["path"]["text"] + ("" if n["path"].get("measured") or n["path"].get("kind") == "loopback" else " (not measured)")
         rows.append((n["name"], n["role"], held or "-", mem, rtt if n.get("connected") else "-",
-                     n.get("awdl", "n/a") + (" (helper)" if n.get("awdl_helper") else ""), n.get("stage_name") or "-"))
+                     n.get("awdl", "n/a") + (" (helper)" if n.get("awdl_helper") else ""), n.get("stage_name") or "-",
+                     _health_cell(n.get("health"))))
     w = [max(len(str(r[i])) for r in rows) for i in range(len(hdr))]
     for r in rows:
         out.append("  ".join(str(c).ljust(w[i]) for i, c in enumerate(r)).rstrip())
@@ -241,6 +248,41 @@ def render_status(d, age=None):
         for t, s in ev[-6:]:
             out.append("  %s  %s" % (time.strftime("%H:%M:%S", time.localtime(t)), s.replace("\n", "\n            ")))
     return "\n".join(out)
+
+
+def render_health(d):
+    """`./swarm health`: how sure the coordinator is that each Mac is there."""
+    if d.get("health") is None:
+        return "This swarm runs with the old fixed time-outs (--old-timeouts): there is no staged health state."
+    sec = lambda v: "-" if v is None else "%.1f s" % v      # noqa: E731
+    rows = [("Mac", "state", "last heard", "jitter", "suspect after", "probably gone", "gone after", "why")]
+    for n in d.get("nodes", []):
+        h = n.get("health")
+        if h is None:
+            rows.append((n["name"], "not connected", "-", "-", "-", "-", "-", ""))
+            continue
+        rows.append((n["name"], h["state"], sec(h["last_heard_s"]),
+                     "-" if h.get("jitter_ms") is None else "%.0f ms" % h["jitter_ms"], sec(h["suspect_after_s"]),
+                     sec(h["probably_gone_after_s"]), sec(h["gone_after_s"]), h.get("why") or ""))
+    w = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    out = ["  ".join(c.ljust(w[i]) for i, c in enumerate(r)).rstrip() for r in rows]
+    return "\n".join(out + ["", "Layouts rebuilt since start: %d" % (d.get("replans") or 0)])
+
+
+def cmd_health(a):
+    from . import client
+    try:
+        data, age = client.status(insecure=a.insecure)
+    except client.ClientError as e:
+        return _die(str(e))
+    if a.json:
+        print(json.dumps(dict(limits=data.get("health"), replans=data.get("replans"),
+                              nodes=[dict(device=n["device"], name=n["name"], health=n.get("health")) for n in data["nodes"]])))
+        return 0
+    if age is not None:
+        print("(the coordinator cannot be reached from this Mac; this is what it sent %.0f s ago)" % age)
+    print(render_health(data))
+    return 0
 
 
 def cmd_status(a):
@@ -566,7 +608,8 @@ def _ask(messages, opts, a, out):
                 out.write(h["text"])
                 out.flush()
         elif t == "note":
-            sys.stderr.write("\n[%s]\n" % h["text"])
+            quiet = h["text"].startswith("reconnecting")    # in the line, not a paragraph of its own
+            sys.stderr.write((" [%s] " if quiet else "\n[%s]\n") % h["text"])
             sys.stderr.flush()
         elif t == "error":
             raise client.ClientError(h.get("message") or "the coordinator reported an error")
@@ -799,6 +842,7 @@ def up_options(s, name):
     s.add_argument("--api-key", default=None, help="coordinator: require this key on the HTTP endpoint (or set SWARM_API_KEY)")
     s.add_argument("--no-api", action="store_true", help="coordinator: do not start the HTTP endpoint")
     s.add_argument("--no-history", action="store_true", help="coordinator: do not record the numbers-only usage history")
+    s.add_argument("--old-timeouts", action="store_true", help="coordinator: fixed time-outs instead of the staged failure detection (node/HEALTH.md)")
     s.add_argument("--redundancy", choices=["auto", "spare", "none"], default="auto",
                    help="what to do with memory left over: auto = one warm spare, then standbys (default)")
     s.add_argument("--top-k", type=int, default=64, help="sampling: the last slice sends this many candidates (0 = whole vocabulary)")
@@ -903,6 +947,11 @@ def main(argv=None):
     s.add_argument("--json", action="store_true")
     s.add_argument("--insecure", metavar="HOST:PORT", default=None)
     s.set_defaults(fn=cmd_status)
+
+    s = sub.add_parser("health", help="every Mac: healthy, suspect, probably gone or gone; last heard; link jitter; limits")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--insecure", metavar="HOST:PORT", default=None)
+    s.set_defaults(fn=cmd_health)
 
     s = sub.add_parser("history", help="first Mac: summary of the numbers-only usage history")
     s.add_argument("--days", type=float, default=None, help="only the last N days")
