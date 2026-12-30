@@ -29,6 +29,10 @@ Changes made outside this folder, all additive:
   by the founder; `join/swarmnet/founder.py`: `FounderService.for_dialled`, `serve_dialled`.
 - `swarm`: the beta commands; the old `chat` demo is now `chat-demo`; `SWARM_PYTHON`.
 
+The macOS app and the dashboard talk to `control.py` (the local control server, with
+`dashboard.html`); every endpoint is documented in `CONTROL_API.md`. `./swarm up` is that same
+control process with the node started and its lines on the terminal.
+
 ## Processes and connections
 
 ```

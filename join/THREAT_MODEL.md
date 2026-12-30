@@ -313,3 +313,30 @@ of it built or designed here):
 - Denial of service, traffic analysis, hiding membership.
 - A second founder, CA key backup or rotation, an offline CA.
 - Audit logging beyond the `serve` process's console output.
+
+## What the beta commands add (2026-12-30, `node/`)
+
+Tested on Linux by `node/tests/run_tests.py`; not on macOS.
+
+- **Enrolment with the connection opened by the founder** (`./swarm join` waiting, `./swarm admit`
+  dialling). Only the direction of the TCP connection changes: the joiner is still the TLS
+  client, checks the CA against the fingerprint in the invite and the founder's proof of the
+  invite secret; the founder still consumes the invite. New exposure: while it waits, the
+  joiner has an open port that anyone can connect to. A stranger's connection fails those
+  checks and the joiner goes on waiting, so the cost is delay, not enrolment.
+- **Renewal over an existing link.** A member whose ordinary renewal is overdue (it cannot
+  dial the founder) sends its request over the mutually authenticated connection the
+  coordinator holds to it; the coordinator, which is the founder, applies the same rule as
+  the renewal service (an active, un-revoked device gets a certificate for its own id).
+- **The invite also carries** the first Mac's addresses, ports and the model's name. None of
+  that is secret; the bearer-token property of the invite is unchanged.
+- **Roles are assigned automatically**: the Mac that ran `init` gets coordinator and client,
+  every joiner is worker-only. `status` is answered to any enrolled device (names, memory
+  figures, layer ranges, timings: no text); `chat` only to the client or coordinator role.
+- **A local control server** on each Mac (`node/CONTROL_API.md`): loopback only, a random token
+  on every API request, Host and Origin checked. Anything that can read `~/.swarm/control.json`
+  (any process of the same user) can control the node and use the chat. The OpenAI-compatible
+  endpoint is loopback-only plain HTTP with an optional key; any local process can use it.
+- **Unchanged and still the main limit:** every enrolled Mac that holds layers, a spare copy or
+  a standby sees hidden states in the clear, which can be turned back into the prompt, and can
+  return wrong ones. The beta is for Macs whose owners trust each other.

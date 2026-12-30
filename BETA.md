@@ -57,6 +57,17 @@ the weights loaded on both Macs.
 
 A third Mac: `./swarm invite` on Mac A prints another invite; `join` and `up` on the new Mac.
 
+## The dashboard and the Mac app
+
+A running node also serves a small control page for this Mac only: state, the Macs and the
+plan, a chat pane, pause, settings, invites. Open it with
+
+    ./swarm open
+
+The macOS app (`macapp/`, in progress) is a window around that same page and starts the node
+for you; what it talks to is described in `node/CONTROL_API.md`. The page has been checked by
+tests on Linux but **has not been opened in Safari yet**.
+
 ## Using it from other programs
 
 While `./swarm up` runs on the coordinator Mac it serves the OpenAI chat API on that Mac only:
@@ -213,6 +224,8 @@ Prompts, answers and token ids are never written to disk by the swarm. Logs and 
 - **Untested on Macs.** Everything above is tested end to end on Linux with stand-in models
   (`./swarm beta-test`, results in `node/README.md`). The live owner guard, the AWDL helper,
   mDNS, the Mac's firewall prompts and the real model through these commands have not run.
+- The dashboard page (`./swarm open`) and the control API behind it are new and have only been
+  driven by tests, never by a browser on a Mac.
 - One coordinator. If Mac A stops, the service stops until `up` runs there again.
 - One answer at a time, one conversation's state kept. A second program talking to the
   endpoint at the same time works but makes each wait and recompute the other's conversation.
