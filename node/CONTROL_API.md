@@ -98,7 +98,7 @@ send the token header) and falls back to polling `/api/status` when the stream d
  "model_download": {"done_bytes": 0, "total_bytes": null, "running": false, "error": null},
  "join_pending": null,
  "settings": {"max_memory_bytes": null, "ac_only": true, "awdl": "off_while_serving", "quiet_hours": null,
-              "api_enabled": true, "api_port": 8080, "start_at_login": false, "think": false}}
+              "api_enabled": true, "api_port": 8080, "start_at_login": false, "think": false, "smooth": true}}
 ```
 
 (The numbers above are made up for illustration.) Keys are never omitted; unknown values are
@@ -134,6 +134,33 @@ Notes:
 - `warnings[].code`: `model_missing`, `awdl_up`, `not_enough_memory`, `not_connected`, `insecure`.
 - **Additions to the contract:** `model_download`, `join_pending` (`{"admit_address", "error"}`
   while a join is waiting to be admitted) and `settings` are extra top-level keys.
+
+### Status fields added with the optimisations (not in the example above)
+
+All come from the coordinator, like `nodes`; on a Mac that is not connected they are `null` / empty.
+
+Top level:
+
+| key | value |
+|---|---|
+| `conversations` | `{"active", "waiting", "kept", "max_active", "max_kept", "max_waiting", "state_bytes_est", "state_budget_bytes", "per_conversation_bytes", "per_token_bytes", "aggregate_tok_s", "answers", "tokens", "evicted", "list": [{"id", "active", "tokens", "state_bytes_est", "state_bytes_measured", "idle_s", "tok_s"}]}`. `active`: answers being generated now; `aggregate_tok_s`: tokens per second of all of them together over the last 3 s (0 when idle); `state_bytes_est` = `per_conversation_bytes` + `per_token_bytes` x tokens; `state_bytes_measured`: what the workers reported after that conversation's last answer (`null` before). `id` is the swarm's own short id (`c7`), never the session name a client chose. No text anywhere. |
+| `plan.link_ms_per_token` | the measured network round trips a token costs with the plan in force, summed over the Macs of the chain (ms), or `null` |
+| `proposal` | `null`, or `{"text": "<plan>"}` while the swarm is not serving only because weight files are missing on some Mac: the plan that would work once they are fetched (see `nodes[].needs`) |
+| `shards` | `null` (stand-in model, or layout unknown), or `{"weight_files", "whole_model_bytes", "not_loaded": {"<tensor name prefix>": bytes}, "slices": [{"node", "layers", "files", "file_bytes", "needed_bytes", "overhead_bytes"}]}`: per slice of the plan in force, how many weight files it needs, their bytes, the bytes of the layers themselves, and the difference |
+| `hints` | `[{"code": "cable", "text": "..."}]`: things that would make it faster and are known for sure (today: a Mac of the chain is reached over Wi-Fi although both Macs have Thunderbolt ports) |
+
+Per entry of `nodes`:
+
+| key | value |
+|---|---|
+| `link` | `{"kind", "text", "rtt_ms", "worst_ms", "measured", "via", "candidates": [{"kind", "rtt_ms", "worst_ms", "ok", "in_use"}]}`. `kind`: `loopback` (the coordinator's own Mac), `thunderbolt`, `link-local`, `ethernet`, `wifi`, `other`. `text` is ready to show: `"Thunderbolt 0.4 ms"`, `"Wi-Fi 9.3 ms"`, `"this Mac"`. `rtt_ms` / `worst_ms`: median and worst round trip of the last measurement of the path in use. `measured: false`: no path has been measured yet and `rtt_ms` is the standing connection's ping. `candidates`: every path that was tried. (`rtt_ms` at the top of the node entry is still the standing connection's ping, as before.) |
+| `model_files` | `{"complete", "layers": [[a, b], ...], "files", "of_files", "bytes", "embed", "head"}`: which layers this Mac has the weight files for. `complete: true`: the whole model (the other counts are then `null`). |
+| `needs` | `null`, or `{"layers", "files", "bytes", "missing_files", "missing_bytes", "overhead_bytes"}` while `proposal` is set: what this Mac would hold and what it would have to download for it |
+| `warm` | `null`, or `{"layers", "bytes", "total", "files", "done", "running", "seconds", "waited_s"}`: the background read of the slice's weight files into the OS file cache (`waited_s`: time it stood still because the owner guard said no) |
+| `last_load` | `null`, or `{"seconds", "layers", "warmed_bytes", "file_bytes"}` |
+| `memory` | one entry per worker process of the Mac: `{"slot", "now", "loaded", "before_load", "last_unload"}` where the first three are `{"rss", "mlx_active", "mlx_cache"}` (bytes; the MLX numbers are `null` without MLX, and `now` is `null` while an MLX engine is loaded, because MLX is only asked on its own thread at load and unload) and `last_unload` is `{"before", "after", "weights", "freed_rss", "hook", "at"}` (`hook`: the engine's cleanup method that was called, or `null`) |
+
+`busy` is true while at least one answer is being generated.
 
 ## GET /api/events
 
@@ -196,7 +223,7 @@ within a second or two and holds nothing until resumed. `{"paused": true|false}`
 
 ## GET /api/settings, POST /api/settings
 
-    GET  -> {"settings": {...}, "live": ["max_memory_bytes","ac_only","awdl","quiet_hours","think"],
+    GET  -> {"settings": {...}, "live": ["max_memory_bytes","ac_only","awdl","quiet_hours","think","smooth"],
              "need_restart": ["api_enabled","api_port"]}
     POST {"max_memory_bytes": 16000000000, "think": true}
          -> {"settings": {...all...}, "changed": [...], "applied_live": [...], "needs_restart": [...]}
@@ -210,6 +237,7 @@ POST takes any subset. Stored in `$SWARM_HOME/settings.json`.
 | `awdl` | `"off_while_serving"` / `"leave_on"` | whether the guard turns AWDL off while serving over Wi-Fi (needs the helper) | live (macOS guard only) |
 | `quiet_hours` | `[startHour, endHour]` (0–24) or null | the Mac serves nothing in those hours; may wrap midnight | live |
 | `think` | bool | default for the Chat tab | live |
+| `smooth` | bool | the Chat tab shows text at a steady pace (default true) | live |
 | `api_enabled`, `api_port` | bool, port | the OpenAI-compatible endpoint (coordinator Mac) | after stop + start |
 | `start_at_login` | bool | stored only; the app acts on it | n/a |
 
@@ -230,16 +258,25 @@ A revoked Mac is dropped within a second or two and can never reconnect or renew
 
 Only on an explicit request. Starts downloading the network's model into `models/` in the
 bundle folder (the same as `./swarm get-model`) in the background:
-`{"started": true, "running": true}`. Progress is in status:
+`{"started": true, "running": true}`. Body `{}` = the whole model; `{"for_plan": true}` = only the
+weight files for the layers the plan (or `proposal`) gives this Mac (`nodes[].needs` says how
+much that is: show it and ask before calling this); `{"layers": [a, b]}` = only the files for
+those layers. Calling this endpoint is the owner's yes: nothing is downloaded without it.
+Progress is in status:
 `"model_download": {"done_bytes", "total_bytes" (null until known), "running", "error"}`;
 `me.model_present` turns true when the last file has arrived. `409 already_present`,
 `400 nothing_to_download`. **Untested with a real download** (it needs `huggingface_hub`, which
-the Mac environment has); after it completes, stop + start the node.
+the Mac environment has; the tests run the same code against a stand-in hub on localhost).
+A running node notices new files within about 5 s and uses them: no stop + start is needed.
 
 ## POST /api/chat, /api/chat/cancel
 
-Body `{"messages": [{"role": "user", "content": "..."}], "max_tokens"?, "temperature"?, "top_p"?, "think"?}`
-(defaults 1024, 0.7, 0.95, the `think` setting). The reply is a server-sent-event stream, one
+Body `{"messages": [{"role": "user", "content": "..."}], "max_tokens"?, "temperature"?, "top_p"?, "think"?, "session"?}`
+(defaults 1024, 0.7, 0.95, the `think` setting). `session`: any string naming the conversation
+(one per chat window, say). Requests with different `session` values are answered at the same
+time (up to `conversations.max_active`; then they wait; then `429 busy`) and each keeps its
+own state; requests with the same value are answered one after the other. Without `session`
+everything from this control server shares one conversation, as before. The reply is a server-sent-event stream, one
 JSON object per `data:` line:
 
     data: {"delta": "The sky "}
@@ -253,8 +290,13 @@ events are extra to the contract (plain words about a recovery in progress). Err
 before the first byte come as an ordinary JSON error (`429 busy`, `503 not_running`, `400`).
 
 Send the whole conversation each time, with the previous answers unchanged: only the new part
-is computed. Closing the connection stops the generation; so does `POST /api/chat/cancel`
-(`{"cancelled": true}`), which stops the most recent chat started through this API.
+is computed. Closing the connection stops the generation; so does `POST /api/chat/cancel`:
+with `{"session": "..."}` that conversation's answer, with `{}` every answer started through
+this API (`{"cancelled": true}` if there was one).
+
+The built-in page shows the text at a steady pace (see `smooth.py`; the `smooth` setting, default
+true, turns it off). The events on this endpoint are not delayed: an app that wants the same
+effect applies it itself (the rule is 30 lines, `function Smoother` in `dashboard.html`).
 
 On a Mac that is not the coordinator, chat is passed on to the coordinator and works only if
 that Mac can reach it and has the client role; otherwise the stream is a single `error` event.

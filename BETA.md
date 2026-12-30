@@ -16,7 +16,8 @@ Only use this between Macs whose owners trust each other: see "What it does not 
 ## Quick start for two Macs
 
 You need: two Apple Silicon Macs on the same Wi-Fi (or joined by a cable), this folder on
-both, and about 23 GB of disk on each for the default model. Everything is typed in Terminal.
+both, and disk for the model: about 23 GB on the first Mac, and on the others either the same
+or only the part they will hold (see "Only the files a Mac needs"). Everything is typed in Terminal.
 
 **0. Once per Mac: let macOS run the folder, and install.**
 
@@ -24,8 +25,10 @@ both, and about 23 GB of disk on each for the default model. Everything is typed
     xattr -dr com.apple.quarantine .     # a downloaded folder is blocked by Gatekeeper until you do this
     ./setup.sh                           # makes a private Python environment inside this folder
 
-**1. Once per Mac: get the model** (about 23 GB; resumes if interrupted). To avoid the second
-download, copy the `models` folder from the first Mac instead (AirDrop, a disk, a cable).
+**1. On the first Mac: get the model** (about 23 GB; it says the size and asks before it
+starts; run it again if it is interrupted). On the other Macs you can do the same, or copy the
+`models` folder across (AirDrop, a disk, a cable), or wait until step 3 and fetch only that
+Mac's share with `./swarm get-model --for-plan`.
 
     ./swarm get-model
 
@@ -57,6 +60,11 @@ the weights loaded on both Macs.
 
 A third Mac: `./swarm invite` on Mac A prints another invite; `join` and `up` on the new Mac.
 
+To compare speeds before and after any change, with the same prompts every time:
+
+    ./swarm bench                       # tokens/s, time to the first token, where each token's time goes, each Mac's link
+    ./swarm bench --conversations 1,2,4 # the same with that many answers at once
+
 ## The dashboard and the Mac app
 
 A running node also serves a small control page for this Mac only: state, the Macs and the
@@ -82,9 +90,15 @@ While `./swarm up` runs on the coordinator Mac it serves the OpenAI chat API on 
   `seed`, `stream_options.include_usage`, and the extension `"enable_thinking": true`.
 - Answered with a 400 that says so: `n` above 1, tools / function calling, `logprobs`,
   `response_format` other than text.
-- One answer at a time. Requests that arrive meanwhile wait in line (up to 4); beyond that the
+- Up to 4 answers are generated at the same time (`./swarm up --max-conversations N` on Mac A; 1
+  is the old one-at-a-time behaviour). Up to 4 more requests wait in line; beyond that the
   reply is 429 with a message. If the swarm cannot serve, the reply is 503 and says what is
-  missing.
+  missing. See "Several conversations at once".
+- To keep a conversation's state apart from other people's, name it: the header
+  `X-Swarm-Session: anything`, or the OpenAI field `"user": "anything"`. Requests with the same
+  name are answered one after the other and continue from that conversation's state. Without
+  a name the swarm matches a request to a kept conversation by its content (a follow-up that
+  returns the previous answer unchanged, or the longest common beginning).
 - Other programs on the same Mac can reach it; other machines cannot. To change that:
   `./swarm up --api-host 0.0.0.0 --api-key SOMETHING` (then send `Authorization: Bearer SOMETHING`).
   The endpoint is plain HTTP: do not open it on a network you do not trust.
@@ -96,6 +110,86 @@ While `./swarm up` runs on the coordinator Mac it serves the OpenAI chat API on 
 Chat and the endpoint are on the coordinator Mac. Another Mac of the swarm can run
 `./swarm chat` too if the coordinator can be reached from it and you allow it:
 `./swarm role mac-b worker,client` on Mac A.
+
+## Several conversations at once
+
+With one conversation each Mac's GPU is idle most of the time: while Mac B computes its
+layers, Mac A waits, and both wait while a token is on the network. Measured on the two real
+Macs: 32.5 ms per token, of which each Mac computes about 8 ms. So the swarm now interleaves
+several conversations through the same Macs: while one conversation's token is on Mac B,
+Mac A computes a token of another.
+
+What to expect, from the stand-in model with the real Macs' timings injected (8 ms of
+computing per Mac per token, 4.65 ms each way on the link; measured by
+`python3 node/tests/bench_concurrency.py`, **not on real Macs**):
+
+| answers at once | 2 Macs: tokens/s together | each | 3 Macs: together | each |
+|---|---|---|---|---|
+| 1 | 34 | 34 | 21 | 21 |
+| 2 | 69 | 34 | 42 | 21 |
+| 3 | 103 | 34 | 63 | 21 |
+| 4 | 109 | 27 | 85 | 21 |
+| 8 | 110 | 14 | 115 | 14 |
+
+Each conversation keeps its own speed until one Mac's GPU is busy all the time (about 125
+tokens/s at 8 ms per step); after that they share. On the Macs the real curve will differ:
+several conversations on one GPU are run one step after the other here (not batched), and
+MLX's memory use per conversation is added (below). Measure with
+`./swarm bench --conversations 1,2,4`.
+
+- Each conversation has its own state on every Mac: about 64 MB plus 20 kB per token of
+  context, across the chain (measured on the real model). `./swarm status` shows how many are
+  kept and the estimate. By default at most 8 conversations and 1 GB of such state are kept;
+  the conversation that was idle longest is forgotten first (its next question is then
+  computed from the start). Environment: `SWARM_MAX_KEPT_CONVERSATIONS`, `SWARM_CONV_STATE_MB`.
+- One conversation's tokens never enter another's state: each has its own session on every
+  Mac. (Tested: interleaved answers are identical to the same answers generated alone.)
+- If a Mac leaves while several answers are being written, the model is laid out again once
+  and every one of them is replayed and continues; if the remaining Macs cannot hold the model,
+  every one of them stops with the reason.
+- `./swarm chat` in two Terminal windows are two conversations. `/reset` forgets only its own.
+
+## The fastest link is used automatically
+
+Every Mac reports all its network addresses. The coordinator measures each way of reaching
+each Mac (a few small exchanges over a real encrypted connection, every 30 s and whenever an
+interface appears or disappears) and uses the fastest for the model's traffic. Plug a
+Thunderbolt or Ethernet cable between two Macs and, within a few seconds and between two
+answers, the traffic moves to it; pull it and the answer in progress continues over Wi-Fi.
+`./swarm status` shows the link in use per Mac, for example `Thunderbolt 0.4 ms` or
+`Wi-Fi 9.3 ms` (the median round trip of the last measurement). When a Mac of the chain is
+reached over Wi-Fi although both Macs have Thunderbolt ports, `up` says once what a cable
+would gain.
+
+Not tested on Macs: the parsing of `ifconfig` and `networksetup -listallhardwareports` that
+names the kind of link (a wrong guess only mislabels it; the choice is by measurement), and
+how quickly macOS reports a pulled cable (until it does, the swarm notices by silence: about
+5 s).
+
+## Only the files a Mac needs
+
+The model's weights are several files, and each Mac loads only its own layers. A Mac that is
+not the first one can fetch just the files those layers are in:
+
+    ./swarm get-model --for-plan          # while `./swarm up` runs here: what the plan gives this Mac
+    ./swarm get-model --for-layers 21:40  # or name the layers yourself
+    ./swarm get-model --dry-run ...       # only say what would be fetched
+
+Each form says how many files and bytes it needs and asks before it starts (`--yes` answers for
+you); nothing is ever downloaded by `up` itself. Files already fetched are never fetched
+again; each is checked against the size, and the SHA-256, that the hub lists. A Mac with some
+of the files is only ever given layers it has the files for; when the Macs have the memory
+but not the files, `status` and `up` say which Mac needs which files and how much that is.
+
+How much this saves depends on how the model's files are cut, which we could not look at from
+here. A file may hold layers of two Macs, and then both need it. To see it for your model:
+
+    ./swarm model-layout                  # each file's layers and bytes, every layer's size, the cost of cutting in 2/3/4
+
+It prints numbers and file names only and saves them in `~/swarm-results/`; please send that
+file back. Not tested: a real download from huggingface.co (the tests use a stand-in hub on
+the same machine, with the real `huggingface_hub` library), and loading a model folder that
+holds only some of the weight files with the real MLX engine.
 
 ## What `up` shows
 
@@ -109,12 +203,13 @@ Chat and the endpoint are on the coordinator Mac. Another Mac of the swarm can r
 | `offers 14.2 GB` | Memory the guard allows for model weights right now. It comes from what is free, minus a reserve for you, never from the Mac's total memory. |
 | `holds layers 21–40` | What this Mac has loaded. `holds no layers` is normal until the coordinator has made a plan. `NO MODEL FILES`: run `./swarm get-model`. |
 | `coordinator: connected, dialled out` | This Mac opened the connection. `it dialled in` means the coordinator did. Either is fine; both are tried all the time. `NOT CONNECTED` comes with a line saying why. |
-| on Mac A: `2 Macs connected · ready` | `busy` while answering; `NOT SERVING` comes with a line saying what is missing. |
+| on Mac A: `2 Macs connected · ready` | `busy` while answering (`answering 3 at once`); `NOT SERVING` comes with a line saying what is missing. |
 | `AWDL up` | See "Speed" below. |
 | `last answer 28.9 tok/s` | Speed of the most recent answer. |
 
 `./swarm status` on any Mac prints the whole swarm: who holds which layers, memory used and
-offered, network round trip, AWDL, guard state, warnings, the last answer's speed and where
+offered, the link in use to each Mac and its round trip, how many conversations are active and
+kept, AWDL, guard state, warnings, the last answer's speed and where
 each token's time went (model, link, software), and recent events. After each answer
 `./swarm chat` prints the same split in one line and saves the numbers (never text) in
 `~/swarm-results/`.
@@ -209,7 +304,8 @@ Prompts, answers and token ids are never written to disk by the swarm. Logs and 
 | `up`: "A node is already running on this Mac" | One node per Mac. Stop the other one with Ctrl-C in its window (or `kill` the pid it prints). |
 | `up`: "Port ... is in use by another program" | On a worker Mac nothing needs doing: it picks another port. On Mac A: stop the other program, or `./swarm up --port N` and start the others with `./swarm up --coordinator <Mac A's address>:N`. |
 | `NOT SERVING` / "Not enough memory: ... X GB is missing" | The message lists what each Mac offers and why a Mac cannot help. Close large apps on the Mac that offers little, plug it in, open its lid; add a Mac; or allow more with `./swarm up --budget-gb N` on a Mac (the guard still protects you from memory pressure). |
-| "model files not complete" | `./swarm get-model` on that Mac (it resumes), or copy the `models` folder again. |
+| "model files not complete" | `./swarm get-model` on that Mac (run it again after an interruption), or copy the `models` folder again. |
+| "The Macs have the memory, but not all the model files where they are needed" | Do what the next lines say: `./swarm get-model --for-plan` on the Mac that is named. |
 | "has different model files than the coordinator" | The two Macs hold different builds of the model. Copy the `models` folder from Mac A. |
 | Half the expected speed | AWDL (see "Speed"). Also check `./swarm status`: the round trip per Mac should be a few ms on Wi-Fi. |
 | `guard: unloaded (settling)` for a while after starting | Normal for up to about two minutes after the Mac woke. |
@@ -227,11 +323,17 @@ Prompts, answers and token ids are never written to disk by the swarm. Logs and 
 - The dashboard page (`./swarm open`) and the control API behind it are new and have only been
   driven by tests, never by a browser on a Mac.
 - One coordinator. If Mac A stops, the service stops until `up` runs there again.
-- One answer at a time, one conversation's state kept. A second program talking to the
-  endpoint at the same time works but makes each wait and recompute the other's conversation.
-- A re-plan in the middle of an answer replays the whole conversation through the Macs, after
-  reloading weights. Long conversations make that pause longer. A warm spare avoids the
-  reload but still replays its own share.
+- Several conversations are interleaved, not batched: each Mac still computes one conversation's
+  step at a time. Whether MLX could batch them (more throughput still) has not been tried.
+- A re-plan in the middle of an answer replays every conversation in flight through the Macs,
+  after reloading weights; idle conversations lose their kept state. Long conversations make
+  that pause longer. A warm spare avoids the reload but still replays its own share.
+- When a re-plan gives a Mac a layer range that overlaps what it already holds, it still
+  unloads and loads the whole range (the engine cannot keep part of a slice yet).
+- Text in `./swarm chat` and the chat pane is shown at a steady pace (about 0.12 s behind the
+  model, never more than 0.15 s at the end of an answer) so short network stalls are not seen
+  as stutter; `./swarm chat --no-smooth` or the `smooth` setting turns that off. Programs using
+  the HTTP endpoint get every token the moment it exists.
 - A Mac that holds a spare copy holds its own layers and the spare's at once, so spares only
   appear when memory is plentiful. With two Macs and a 22 GB model there is usually none.
 - Thinking is off unless you ask (`--think`, `"enable_thinking": true`). With some chat
@@ -243,9 +345,11 @@ Prompts, answers and token ids are never written to disk by the swarm. Logs and 
   by Bonjour. If the coordinator's address changes, see the table above.
 - Certificates last 7 days and renew by themselves while the Macs are in contact. A Mac that
   was away longer than that must be invited again (`rm -rf ~/.swarm` there, `join`).
-- The speed split shown after an answer is an average per token; the per-layer memory figures
+- The speed split shown after an answer is an average per token (with several answers at once
+  it includes waiting for the other conversations' turns); the per-layer memory figures
   come from the model files' headers and are estimates of what a Mac really uses (5% is added
-  for working room; long conversations use more).
+  for working room; conversations use more: see above). Tensors no text slice loads (a vision
+  tower, an extra head) are not counted; `./swarm model-layout` lists them.
 - No tools / function calling, no images, no `n > 1`, no logprobs on the endpoint.
 - Workers pass data through the coordinator (never straight to each other), which costs one
   network round trip per Mac per token.

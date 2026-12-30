@@ -742,7 +742,7 @@ def node_of(st, name):
     return [n for n in st["nodes"] if n["name"] == name][0]
 
 
-@test(fast=True)
+@test()
 def links_and_paths(c):
     """Interface kinds from (sample) macOS command output; two virtual Macs with a slow and a
     fast link: the fast one is found by measuring, used for the chain's connections without
@@ -885,7 +885,7 @@ def hub_env(hub, root):
                 HF_HUB_OFFLINE="0", SWARM_MODEL_CHECK_S="0.5")
 
 
-@test(fast=True)
+@test()
 def only_the_files_a_mac_needs(c):
     """Which weight file holds which layers (headers, index); tensors no slice loads are not
     counted; `get-model --for-layers` against a local stand-in hub fetches only the shards of

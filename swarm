@@ -245,13 +245,18 @@ THE BETA: pool two or more Macs to run one large model (quick start: BETA.md)
   join <invite>            other Macs: join (if the first Mac cannot be reached it tells you what to do)
   up                       every Mac: start this Mac's node; leave it running; Ctrl-C stops it cleanly
   chat                     talk to the model (interactive); chat "question" for one answer
-  status                   every Mac of the swarm: layers, memory, round trip, AWDL, guard, warnings
+  status                   every Mac of the swarm: layers, memory, link in use, conversations, AWDL, guard, warnings
+  bench                    fixed prompts through the running swarm: tokens/s, first token, time split, links
+                           (--conversations 1,2,4 for several at once); saves numbers only
   invite                   first Mac: a fresh invite for one more Mac
   admit <address>          first Mac: connect to a Mac that is waiting in `join` (first Mac behind a firewall)
   devices / revoke <mac> / role <mac> worker,client        members, removing one, who may chat
   awdl-helper install|uninstall|status                     stop AirDrop's radio from halving the speed
   open                     the dashboard of this Mac's running node, in the browser (what the macOS app shows)
-  get-model                download the model named in models.env into models/ (about 23 GB)
+  get-model                download the model named in models.env into models/ (about 23 GB); asks first
+      --for-plan           only the weight files for the layers the running swarm gives this Mac
+      --for-layers A:B     only the weight files holding layers A up to B;  --dry-run says what, fetches nothing
+  model-layout             which weight file holds which layers and how big each layer is (numbers only)
   beta-test                the beta's own end-to-end tests with virtual Macs (no model needed)
   The coordinator Mac also serves an OpenAI-compatible endpoint on http://127.0.0.1:8080/v1
 
@@ -272,6 +277,7 @@ Measure this Mac (nothing to install):
 
 Real model (Apple Silicon; models are stored in this folder under models/):
   get-model                download the model named in models.env into models/ in this folder
+                           (or only part of it: see the beta commands above)
   smoke                    quick check with a tiny model
   slice-test               run the real model as 2 and 3 layer slices and check the output matches
   slice-bench              time the model unsliced and sliced several ways, to find where slicing costs time

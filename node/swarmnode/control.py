@@ -59,6 +59,14 @@ def _link_row(path):
                                  in_use=x.get("in_use")) for x in path.get("candidates") or []])
 
 
+def _needs_row(n):
+    """What a Mac would have to download for the plan that would work: numbers and file names."""
+    if not n:
+        return None
+    return dict(layers=n.get("layers"), files=n.get("files"), bytes=n.get("bytes"), missing_files=n.get("missing_files"),
+                missing_bytes=n.get("missing_bytes"), overhead_bytes=n.get("overhead_bytes"))
+
+
 def _conv_row(cv):
     """Conversations, for the app: counts and sizes only."""
     if not cv:
@@ -229,7 +237,8 @@ class Control:
                            role="coordinator" if n["role"].startswith("coordinator") else "worker",
                            layers=prim, spare_for=spare, offered_bytes=n.get("mem_offered"), used_bytes=n.get("mem_used"),
                            rtt_ms=n.get("rtt_ms"), awdl={"up": "up", "down": "down"}.get(n.get("awdl"), "unknown"),
-                           link=_link_row(n.get("path")),
+                           link=_link_row(n.get("path")), model_files=n.get("model_files"), needs=_needs_row(n.get("needs")),
+                           warm=n.get("warm"), last_load=n.get("last_load"), memory=n.get("memory") or [],
                            guard_stage=n.get("stage"), chip=n.get("chip"),
                            last_seen_s=(0 if n["connected"] else
                                         (int(time.time() - n["last_seen"]) if n.get("last_seen") else None)))
@@ -312,6 +321,8 @@ class Control:
         return dict(version=VERSION, state=state, state_detail=detail, me=me, network=network, nodes=nodes, plan=plan,
                     last_answer=last, api=api, warnings=warnings, busy=busy, model_download=dl,
                     conversations=_conv_row((cs or {}).get("conversations")),
+                    proposal=(cs or {}).get("proposal"), shards=(cs or {}).get("shards"),
+                    hints=[dict(code=h.get("kind"), text=h.get("text")) for h in (cs or {}).get("hints") or []],
                     join_pending=self.join_pending, settings=dict(self.settings))
 
     # ================================================================== actions

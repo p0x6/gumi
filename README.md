@@ -2,7 +2,8 @@
 
 **Start here: [BETA.md](BETA.md)**, the quick start for two Macs. In short:
 
-    ./setup.sh && ./swarm get-model      # once on every Mac (the model is about 23 GB)
+    ./setup.sh && ./swarm get-model      # once on the first Mac (about 23 GB); the others can fetch only
+                                         # their share later: ./swarm get-model --for-plan
     ./swarm init && ./swarm up           # first Mac; init prints an invite line
     ./swarm join swarm1:... && ./swarm up   # every other Mac (paste the invite)
     ./swarm chat                         # on the first Mac; or point an OpenAI client at http://127.0.0.1:8080/v1
@@ -58,9 +59,11 @@ To watch the owner guard decide live (it loads nothing):
 ## Where the model goes
 
 `./swarm get-model` downloads the model named in `models.env` into
-`models/` inside this folder (about 23 GB). To use it on a second Mac, copy
-the `models` folder across (AirDrop, an external disk, or over a Thunderbolt
-cable) into the same place there; no second download is needed.
+`models/` inside this folder (about 23 GB; it says the size and asks first). To use it on a
+second Mac, copy the `models` folder across (AirDrop, an external disk, or over a Thunderbolt
+cable) into the same place there, or let that Mac fetch only the weight files its own layers
+are in: `./swarm get-model --for-plan` while its node runs (BETA.md, "Only the files a Mac
+needs"). `./swarm model-layout` prints which file holds which layers.
 
 ## Requirements
 
