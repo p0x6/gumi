@@ -171,33 +171,85 @@ worker stderr is in `~/.swarm/run/worker-N.log`.
 
 ## Tests
 
-    python3 node/tests/run_tests.py            # everything, about 3.5 minutes on 2 cores
-    python3 node/tests/run_tests.py --fast     # the subset in ./swarm test, under a minute
+    python3 node/tests/run_tests.py            # everything, about 4.5 minutes on 2 cores
+    python3 node/tests/run_tests.py --fast     # the subset in ./swarm test, a little over a minute
     python3 node/tests/run_tests.py --list
+    python3 node/tests/bench_concurrency.py    # throughput against conversations at once, real Macs' timings injected
 
 `tests/vmac.py` runs each virtual Mac as real `swarmnode` processes with its own `SWARM_HOME`.
+`tests/fakehub.py` is a stand-in for the Hugging Face hub on localhost that the real
+`huggingface_hub` library downloads from (`HF_ENDPOINT`).
 
 ### Results (2026-12-30, Linux, 2 cores, Python 3.13, system `python3`)
 
 | suite | command | result |
 |---|---|---|
-| beta end to end | `python3 node/tests/run_tests.py` | **173 of 173 checks in 21 tests** (191 s) |
-| beta, fast subset (in `./swarm test`) | `python3 node/tests/run_tests.py --fast` | 129 of 129 checks in 12 tests (59 s) |
+| beta end to end | `python3 node/tests/run_tests.py` | **252 of 252 checks in 28 tests** (about 255 s) |
+| beta, fast subset (in `./swarm test`) | `python3 node/tests/run_tests.py --fast` | 151 of 151 checks in 14 tests (71 to 78 s) |
 
-What the 21 tests cover: the control API (first run on two Macs through the API alone, token / Host / Origin defences, the dashboard's HTML and script, reverse join, exit with the parent); init → join → up on two and three virtual Macs; join when only the
-joiner, only the first Mac, or neither can accept connections (refused and silently dropped);
-the plan against budgets, with equal and unequal layer sizes; one-shot and interactive chat;
-prefix re-use (the first slice's own step counter), rollback after an edit; the HTTP endpoint
-(shape, streaming, usage, stop, seed, errors, API key, 429, a client that hangs up); greedy
-equal to the single-process reference; sampled equal to the reference sampler on the same
-top-64; one request and one reply per token; goodbye, kill and guard back-off mid-answer with
-and without a spare; not enough room; a Mac returning; a second `up`; revoke; roles; AWDL
-notice; incomplete model files; the MLX engine code path on the numpy fake (plain and hybrid
-families); `--insecure`; certificate renewal when the first Mac is firewalled; no stray
-processes after Ctrl-C (checked with `ps`).
+Throughput with the real Macs' timings injected into the stand-in (8 ms of computing per slice
+per token, one step at a time per Mac; 4.65 ms each way between the coordinator's Mac and
+every other; `bench_concurrency.py --tokens 120`). "ideal" is what those timings allow if
+software cost nothing: min(N / (slices x 8 + remote Macs x 9.3 ms), 1 / 8 ms).
+
+| conversations at once | 2 Macs: together (ideal) | each | 3 Macs: together (ideal) | each |
+|---|---|---|---|---|
+| 1 | 35.3 (39.5) | 35.3 | 21.4 (23.5) | 21.4 |
+| 2 | 71.5 (79.0) | 35.8 | 42.6 (47.0) | 21.3 |
+| 3 | 107.2 (118.6) | 35.8 | 64.7 (70.4) | 21.6 |
+| 4 | 113.0 (125.0) | 28.3 | 85.8 (93.9) | 21.4 |
+| 8 | 112.9 (125.0) | 14.1 | 114.2 (125.0) | 14.3 |
+
+Other numbers from the tests (all on the stand-in / pretend devices, none on a Mac):
+
+- Paths: a link with 4 ms injected each way measures 8.2 to 8.3 ms, one with 0.2 ms each way
+  under 1 ms; a new interface is in use about 1 to 2 s after it appears (probe every 1 s in the
+  test, 30 s by default plus the 3 s interface poll); the second slice's round trip dropped by
+  the difference; pulling the fast link mid-answer: the answer completes, no re-plan.
+- Files: a Mac holding 2 of 6 layers fetched 38% of the weight bytes; the Mac given layers 3-6
+  of a model whose layer 4 is split over two files fetched 64% (2 of 3 files; the layers
+  themselves are 48%: the rest is the reported overhead); headers cost about 500 bytes per
+  shard by ranged requests.
+- Loads: with a pretend disk of 250 kB/s, a cold load of a 591 kB slice took 2.4 s, the warmed
+  one of 508 kB 0.0 s (the files had been read in the 3.5 s between plan and load).
+- Memory: a 47 MB slice (numpy): resident memory 97 MB loaded, back to the 46 MB from before
+  the load after an unload, twice in a row.
+- Steady output on the stall pattern of the real hop test with AWDL up (gaps: p95 68, p99 229,
+  max 453 ms): worst pause seen 453 -> 269 ms, 99th percentile 229 -> 60 ms, end of the answer
+  held back 122 ms (limit 150), text on average 140 ms behind.
+
+What the 28 tests cover: everything the 21 earlier tests did (the control API: first run on
+two Macs through the API alone, token / Host / Origin defences, the dashboard's HTML and
+script, reverse join, exit with the parent; init → join → up on two and three virtual Macs;
+join when only the joiner, only the first Mac, or neither can accept connections (refused and
+silently dropped); the plan against budgets, with equal and unequal layer sizes; one-shot and
+interactive chat; prefix re-use (the first slice's own step counter), rollback after an edit;
+the HTTP endpoint (shape, streaming, usage, stop, seed, errors, API key, 429, a client that
+hangs up); greedy equal to the single-process reference; sampled equal to the reference
+sampler on the same top-64; one request and one reply per token; goodbye, kill and guard
+back-off mid-answer with and without a spare; not enough room; a Mac returning; a second `up`;
+revoke; roles; AWDL notice; incomplete model files; the MLX engine code path on the numpy fake
+(plain and hybrid families); `--insecure`; certificate renewal when the first Mac is
+firewalled; no stray processes after Ctrl-C), and: four interleaved conversations (greedy and
+sampled) each equal to its solo run, follow-ups re-using each conversation's own state,
+matching without ids, eviction, session header; three conversations in flight when a Mac is
+killed (one re-plan, all resume; not enough room: all stop with the reason; with a spare: no
+re-plan); the throughput gain with injected timings; interface kinds from sample macOS
+command output, path measurement in both directions, moving to a faster path between answers
+with the state kept, the fast path vanishing mid-answer, the planner's link cost, the cable
+hint; the shard manifest, tensors not loaded, `get-model --for-layers / --for-plan / --dry-run`
+against the stand-in hub, consent, an interrupted download, size and hash checks, planning with
+the files each Mac has, a node picking up fetched files without a restart, `model-layout`;
+warming the file cache, memory back after unload; steady output; `bench`.
 
 Bugs these tests found in this package while it was written (all fixed): a child process
 started with `preexec_fn` from a threaded parent could hang before exec; the worker's `READY`
 line could interleave with another thread's output and never be seen; a name clash made every
 sampled request fail; a returning Mac pushed a working one out of the chain; the service and
 the chain shared a one-shot "revocation list changed" check, so a revoked Mac could stay linked.
+Found while the optimisations were written: after an unload the process kept the weights'
+memory (a stray reference to the engine in the unloading frame; and, on Linux only, the C
+allocator keeping freed arrays in per-thread arenas: `home.child_env` sets
+`MALLOC_MMAP_THRESHOLD_` for worker processes); a folder with a config file and a manifest but
+no weight files passed for a complete fake-MLX model; a dial-back over a path that no longer
+exists was waited for until its time-out, long enough for the chain to give the Mac up.

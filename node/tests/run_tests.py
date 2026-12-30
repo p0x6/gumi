@@ -1123,7 +1123,7 @@ def smooth_output_and_bench(c):
     try:
         a = w.found("mac-a", 8000)
         a.up()
-        b = w.join(a, "mac-b", 9000, SWARM_TEST_COMPUTE_MS=1)
+        b = w.join(a, "mac-b", 9000, SWARM_TEST_COMPUTE_MS=1, SWARM_TEST_HOP_MS=2, SWARM_TEST_IN_MS=2)
         b.up()
         w.wait_status(a, serving(2, 2), what="serving")
         p = a.run("bench", "--tokens", 30, "--conversations", "1,3", timeout=120)
@@ -1285,14 +1285,15 @@ def kill_without_spare_replans_and_node_returns(c):
         a.stop()
         a.up_args = ["--redundancy", "none"]
         a.up()
-        w.wait_status(a, lambda s: serving(3, 2)(s) and not any(h["role"] == "spare" for n in s["nodes"] for h in n["held"]),
-                      what="two slices, no spare", timeout=30)
+        st = w.wait_status(a, lambda s: serving(3, 2)(s) and not any(h["role"] == "spare" for n in s["nodes"] for h in n["held"]),
+                           what="two slices, no spare", timeout=30)
+        b = b if layers_of(st, "mac-b") else cc              # whichever of the two the plan uses (their links measure alike)
         r = stream_and(a, 200, 40, b.kill)
         c.ok(r["err"] is None and r["ids"] == reference_generate(r["prompt"], 200, MODEL),
              "the answer is complete and == reference after a sudden death and a re-plan", r["err"] or r["notes"])
         c.ok(r["rec"] and len(r["rec"]) >= 1, "it took a re-plan (%s s)" % r["rec"], r["notes"])
         b.up()
-        w.wait_status(a, serving(3, 2), what="mac-b back", timeout=30)
+        w.wait_status(a, serving(3, 2), what="the killed Mac back", timeout=30)
         r = a.chat("after", "--temperature", 0, "--max-tokens", 20)
         c.ok(r.get("ids") == ref_greedy("after", 20), "with the Mac back the swarm still answers correctly", r.get("error"))
     finally:
