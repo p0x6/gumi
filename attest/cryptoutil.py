@@ -181,12 +181,22 @@ def read_claim_ext(cert_pem, oid=CLAIM_OID):
 
 
 def _decode_utf8string(raw):
-    """Decode a DER UTF8String (tag 0x0C, short-form length) to str, else None."""
-    if len(raw) >= 2 and raw[0] == 0x0C:
-        n = raw[1]
-        if n < 0x80 and len(raw) >= 2 + n:
-            try:
-                return raw[2:2 + n].decode("utf-8")
-            except UnicodeDecodeError:
-                return None
-    return None
+    """Decode a DER UTF8String (tag 0x0C) to str, else None.  Handles short- and long-form
+    length (base64url claim payloads can exceed 127 bytes)."""
+    if len(raw) < 2 or raw[0] != 0x0C:
+        return None
+    first = raw[1]
+    if first < 0x80:
+        start, n = 2, first
+    else:
+        nbytes = first & 0x7F
+        if nbytes == 0 or len(raw) < 2 + nbytes:
+            return None
+        n = int.from_bytes(raw[2:2 + nbytes], "big")
+        start = 2 + nbytes
+    if len(raw) < start + n:
+        return None
+    try:
+        return raw[start:start + n].decode("utf-8")
+    except UnicodeDecodeError:
+        return None
