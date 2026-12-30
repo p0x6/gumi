@@ -38,6 +38,18 @@ Conventions the rest of the code relies on (not visible in the signatures):
         replay_exact (attribute, bool)           True if forward() on a batch of positions leaves
             bit-for-bit the state and outputs that the same positions one call each would
     Without export/import a holder can only keep the input log, and recovery replays all of it.
+  * OPTIONAL, drafts for pipelined speculation (coordinator Cfg.spec_hint; ../SPECULATION.md).
+    None of them may change what forward() / unembed() return.
+        draft_caps() -> {"lens": bool, "mtp": bool}       what this slice can propose
+        draft_exit(hidden, k) -> (ids [k], logits [k])   "lens": the k most likely NEXT tokens read
+            off this slice's own output row(s) (the last row is used), most likely first
+        draft_feed(session, start, hidden, tokens)       "mtp", last slice: append head steps
+            start, start+1, ...; step j pairs the final hidden state of position j with the
+            token at position j+1
+        draft_next(session, pos, hidden_row, token, k) -> (ids [k], logits [k])   append step pos
+            (hidden state of pos, `token` at pos+1) and return the k most likely tokens for
+            position pos+2: the token AFTER the one being produced
+        draft_trim(session, n)                           keep head steps [0, n)
 
 StandInEngine: a small decoder-only transformer with fixed random weights.  Every layer has
   - an append-only KV cache (attention), and
@@ -84,13 +96,14 @@ def _parse_spec(model_path):
 
 
 class _Session:
-    __slots__ = ("K", "V", "R", "length", "cap", "snaps")
+    __slots__ = ("K", "V", "R", "length", "cap", "snaps", "mtp")
 
 
 class StandInEngine(Engine):
     replay_exact = True     # a batch of positions gives bit-for-bit what one position at a time gives
     def __init__(self, model_path=None, layer_start=0, layer_end=None):
         s = _parse_spec(model_path)
+        self._spec_src = model_path
         self.n_layers, self.hidden_size, self.vocab_size = s["layers"], s["d"], s["vocab"]
         self.heads = s["heads"]
         self.dh = s["d"] // s["heads"]
@@ -130,6 +143,7 @@ class StandInEngine(Engine):
         s.R = np.zeros((nl, self.hidden_size))
         s.length = 0
         s.snaps = {}            # pos -> recurrent state AFTER position pos
+        s.mtp = []              # stand-in for the multi-token head's own cache: one vector per step
         return s
 
     def embed(self, token_ids):
@@ -211,6 +225,45 @@ class StandInEngine(Engine):
         nl = len(self.layers)
         kv = 2 * nl * self.heads * session.length * self.dh * 8
         return kv + session.R.nbytes + len(session.snaps) * session.R.nbytes
+
+    # ---- optional: drafts for speculation (stand-ins with the real methods' bookkeeping) ----
+    def draft_caps(self):
+        return {"lens": True, "mtp": self.layer_end == self.n_layers}
+
+    def _draft_tables(self):
+        if getattr(self, "_dU", None) is None:
+            seed = _parse_spec(self._spec_src)["seed"] if hasattr(self, "_spec_src") else 0
+            self._dU = self.U if self.U is not None else \
+                np.random.default_rng([seed, 10 ** 6 + 1]).normal(0, 1.0, (self.hidden_size, self.vocab_size))
+            self._dE = self.E if self.E is not None else \
+                np.random.default_rng([seed, 10 ** 6]).normal(0, 1.0, (self.vocab_size, self.hidden_size))
+        return self._dE, self._dU
+
+    def _topk(self, logits, k):
+        from .text import top_k_of
+        return top_k_of(logits, k)
+
+    def draft_exit(self, hidden, k=4):
+        """Early exit: the output head applied to this slice's own output (for the last slice
+        this is the real next token; for an earlier one a guess whose quality nobody promises)."""
+        _, U = self._draft_tables()
+        return self._topk(_ln(np.asarray(hidden, dtype=np.float64)[-1]) @ U, k)
+
+    def draft_feed(self, session, start, hidden, tokens):
+        if start != len(session.mtp):
+            raise ValueError("head step %d but %d steps held" % (start, len(session.mtp)))
+        E, _ = self._draft_tables()
+        for h, t in zip(np.asarray(hidden, dtype=np.float64), tokens):
+            session.mtp.append(np.tanh(_ln(h) + _ln(E[int(t)])))
+
+    def draft_next(self, session, pos, hidden_row, token, k=4):
+        self.draft_feed(session, pos, np.asarray(hidden_row)[None], [token])
+        _, U = self._draft_tables()
+        m = np.mean(session.mtp[-4:], axis=0)           # "attends" to its own earlier steps
+        return self._topk(_ln(m) @ U, k)
+
+    def draft_trim(self, session, n):
+        del session.mtp[n:]
 
     # ---- optional extension ----------------------------------------------------------
     def confirm(self, session, pos):

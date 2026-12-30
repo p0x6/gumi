@@ -392,10 +392,18 @@ def make_sampling_coordinator(temperature, top_p=1.0, seed=0):
             if s.idx == len(self.slices) - 1 and h.get("want") == "logits":
                 t, p, sd = self.sample_cfg
                 row = wire.unpack(h, payload)[-1]
-                tok = pick_token(row, t, p, sd, position=len(self.tokens))
+                # accept_pos: the index this output predicts (equal to len(self.tokens) on the
+                # last slice, which only ever runs released positions; see coordinator.py)
+                tok = pick_token(row, t, p, sd, position=getattr(self, "accept_pos", len(self.tokens)))
                 meta, payload = wire.pack(np.asarray([tok], dtype=np.int64))
                 h = dict(h, want="argmax", **meta)
             return super()._accept(s, rep, h, payload)
+
+        def _draft_pick(self, position, ids, logits):
+            """Speculation: feed what the sampler would draw at this position from the draft's
+            candidates (same uniform number as the real draw), not merely the most likely."""
+            t, p, sd = self.sample_cfg
+            return pick_token_top_k(ids, logits, t, p, sd, position)
 
     return SamplingCoordinator
 
@@ -408,6 +416,11 @@ def generate_text(co, tok, prompt_ids, max_tokens, on_piece=None, on_token=None,
     stop = set(tok.eos_ids if stop_ids is None else stop_ids)
     dec = tok.stream_decoder()
     co.start([int(t) for t in prompt_ids])
+    if getattr(co.cfg, "spec", 0):
+        # speculation never runs past the end of the answer: not behind a stop token, and not
+        # behind the last token max_tokens allows
+        co.spec_stop = set(stop)
+        co.spec_until = len(prompt_ids) + int(max_tokens)
     ids, stamps, why = [], [], "max_tokens"
     t0 = time.time()
     for i in range(int(max_tokens)):

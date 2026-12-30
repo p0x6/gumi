@@ -39,6 +39,7 @@ Mechanisms (Cfg):
              inputs from the upstream slice's output buffer
     (cold recovery = shadow and hedge off;  floating spare = a pool worker started without layers)
 """
+import collections
 import os
 import queue
 import socket
@@ -115,6 +116,16 @@ class Cfg:
     leave_conf = 0.5         # leaving_soon with at least this confidence and at most leave_lead_s of
     leave_lead_s = 30.0      # warning starts a hand-off at once; a weaker one only attaches a standby
     warn_hold_s = 60.0       # how long a leaving_soon warning counts
+    # pipelined speculation (relayed path only; see ../SPECULATION.md).  Off by default.
+    spec = 0                 # depth: at most this many UNCONFIRMED guessed positions past the confirmed log
+    spec_hint = None         # "lens": slice 0 proposes the next token from its own output (early exit);
+                             # "mtp": the last slice proposes the token after the one it returns
+    spec_k = 4               # how many candidates a worker's hint carries
+    spec_adapt = True        # switch speculation off (and on again) by the measured acceptance rate
+    spec_min_accept = 0.30   # floor for the switch: below this the wasted compute is not worth it
+    spec_min_n = 12          # guesses scored before the switch may act
+    spec_win = 32            # the acceptance rate is taken over this many most recent guesses
+    spec_hyst = 0.10         # switched off, it comes back on only this far above the threshold
 
     def __init__(self, **kw):
         for k, v in kw.items():
@@ -313,6 +324,28 @@ class Coordinator:
         self.restores = []          # what each restore from a holder reported
         self.stats.update(restores=0, restore_fallbacks=0, suspicions=0, false_suspicions=0, preloads=0,
                           exact_replays=0, batch_replays=0)
+        # ---- pipelined speculation ----
+        # The working log is tokens + wtok: wtok[0] is the entry at index len(tokens).  Its first
+        # wconf entries are CONFIRMED (produced by the last slice) but not yet released by
+        # generate(); the rest are guesses that slices may already be computing on.
+        self.wtok, self.wiid, self.wconf = [], [], 0
+        self.draft = None           # draft(position, context) -> token | (ids, logits) | None
+        self.hints = {}             # index -> hint a worker sent (Cfg.spec_hint)
+        self.spec_stop = set()      # token ids that end the answer: nothing is fed past one
+        self.spec_until = None      # the answer ends before this index (prompt + max_tokens)
+        self.accept_pos = 0         # index of the token the reply being accepted predicts
+        self._gen_live = False
+        self._sp_on = True
+        self._sp_hist = collections.deque(maxlen=max(1, self.cfg.spec_win))
+        self._sp_thr = (0.0, None)
+        self._flush_t = None
+        self.sp = dict(rb_n=0, rb_s=0.0)
+        self.stats.update(spec_guesses=0, spec_hits=0, spec_misses=0, spec_wasted=0, spec_off=0, spec_on=0,
+                          spec_scored_off=0, spec_hints=0, spec_fed=0)
+        if self.cfg.spec and (self.cfg.direct or self.cfg.checkpoint):
+            raise RuntimeError("speculation (Cfg.spec) is built for the relayed data path without checkpoint "
+                               "holders: with --direct the coordinator does not see the hidden states it "
+                               "would have to hold back, and a holder would log guessed inputs")
         if self.cfg.checkpoint and (self.cfg.direct or self.cfg.log != "coord"):
             raise RuntimeError("checkpoint mode needs the relayed data path with log=coord: the coordinator's "
                                "copy of every input is what makes the holders optional")
@@ -406,6 +439,7 @@ class Coordinator:
 
     # ================================================================== public API
     def start(self, prompt_tokens):
+        self._spec_reset()
         for t in prompt_tokens:
             self._append(int(t))
 
@@ -415,7 +449,8 @@ class Coordinator:
         for _ in range(n):
             if self.cfg.max_lag:
                 self._gate(self._lag_ok, "lag")
-            tok = self._advance()
+            spec = bool(self.cfg.spec)
+            tok = self._advance_spec() if spec else self._advance()
             if self.cfg.output_rule:
                 self._gate(self._rule_ok, "rule")
                 if not self._rule_covered():
@@ -423,8 +458,11 @@ class Coordinator:
             if self.on_commit:
                 # replicate before release: the backup coordinator has the token (and the input
                 # id it will carry) before the client or any worker sees it.  Raises Superseded.
-                self.on_commit(len(self.tokens), tok, self._iid + 1)
-            self._append(tok)
+                self.on_commit(len(self.tokens), tok, self.wiid[0] if spec else self._iid + 1)
+            if spec:
+                self._spec_release()    # the confirmed head of the working log becomes a released token
+            else:
+                self._append(tok)
             if self.cfg.spot_check and len(self.tokens) % self.cfg.spot_check == 0:
                 self._spot_check()
             now = time.time()
@@ -439,6 +477,10 @@ class Coordinator:
         speculation flush does).  Every replica rolls back; the next generate() continues."""
         q = len(self.tokens) - k
         assert q >= 0
+        # every replica is rolled back to q below, which also undoes whatever was computed on
+        # guesses: only the coordinator's own speculative state has to go
+        self.wtok, self.wiid, self.wconf = [], [], 0
+        self.hints.clear()
         del self.tokens[q:]
         del self.iids[q:]
         for p in [p for p in self.calls if p + self.calls[p] > q]:
@@ -479,7 +521,7 @@ class Coordinator:
             for s in self.slices:
                 for r in (s.primary, s.standby):
                     if r is not None and (r is s.primary or r.fed) and not (
-                            r.synced and not r.loading and r.acked >= s.done):
+                            r.synced and not r.loading and r.acked >= self._owed(s, r)):
                         return False
                 if self.cfg.shadow and s.standby is None and self._candidates(s):
                     return False
@@ -545,7 +587,7 @@ class Coordinator:
         last = len(self.slices) - 1
         for s in self.slices:
             P, S = s.primary, s.standby
-            pos = s.done - 1
+            pos = min(s.done, len(self.tokens)) - 1
             if pos < 0 or pos + 1 >= len(self.tokens) or P is None or S is None:
                 continue
             if not (S.synced and S.fed and S.caught and not S.loading and S.acked > pos and P.synced and P.acked > pos):
@@ -614,18 +656,19 @@ class Coordinator:
         then held only by the coordinator (log=coord) or the upstream neighbour (log=neighbour)."""
         for s in self.slices:
             S = s.standby
-            if S is not None and S.synced and not S.loading and S.fed and S.caught and S.rcpt < s.done:
+            if S is not None and S.synced and not S.loading and S.fed and S.caught and S.rcpt < self._owed(s, S):
                 return False
         return True
 
     def _rule_covered(self):
-        return all(s.standby is not None and s.standby.caught and s.standby.rcpt >= s.done for s in self.slices)
+        return all(s.standby is not None and s.standby.caught and s.standby.rcpt >= self._owed(s, s.standby)
+                   for s in self.slices)
 
     def _lag_ok(self):
         for s in self.slices:
             S = s.standby
             if S is not None and S.synced and not S.loading and S.fed:
-                if S.caught and s.done - S.acked > self.cfg.max_lag:
+                if S.caught and self._owed(s, S) - S.acked > self.cfg.max_lag:
                     return False
         return True
 
@@ -634,6 +677,261 @@ class Coordinator:
         self._iid += 1
         self.tokens.append(tok)
         self.iids.append(self._iid)
+
+    # ---- pipelined speculation ---------------------------------------------------------------
+    # Positions and what may run on them (n = len(tokens), the released log):
+    #   [0, n)            released: every slice, primaries and standbys
+    #   [n, n + wconf)    confirmed by the last slice, not yet handed to the caller: primaries of
+    #                     every slice but the last
+    #   [n + wconf, ...)  guesses: primaries of every slice but the last.  A guess gets its own
+    #                     input id.  If the last slice then produces the same token the entry
+    #                     simply counts as confirmed (same id: the work done on it stands); if
+    #                     not, every replica that was sent it is rolled back under a new sync
+    #                     generation and the real token is appended under a NEW id.
+    # The last slice only ever runs released positions, so each of its outputs is the token for
+    # index n exactly, and nothing it computes can be wasted.  Standbys are fed released
+    # positions only ("shadow on confirmed inputs"), and a step is hedged only once its
+    # positions are released.
+    def _mint(self):
+        self._iid += 1
+        return self._iid
+
+    def _wlen(self):
+        return len(self.tokens) + len(self.wtok)
+
+    def _wt(self, lo, hi):
+        n = len(self.tokens)
+        return self.tokens[lo:hi] if hi <= n else self.tokens[lo:n] + self.wtok[max(0, lo - n):hi - n]
+
+    def _wi(self, lo, hi):
+        n = len(self.iids)
+        return self.iids[lo:hi] if hi <= n else self.iids[lo:n] + self.wiid[max(0, lo - n):hi - n]
+
+    def _owed(self, s, r):
+        """Positions replica r of slice s must hold to count as caught up: a standby is never
+        given more than the released log."""
+        return s.done if r is s.primary else min(s.done, len(self.tokens))
+
+    def _advance_spec(self):
+        self._gen_live = True
+        try:
+            self._pump(lambda: self.wconf > 0, what="token %d (speculation depth %d)" % (len(self.tokens), self.cfg.spec))
+        finally:
+            self._gen_live = False
+        return self.wtok[0]
+
+    def _spec_release(self):
+        self.tokens.append(self.wtok.pop(0))
+        self.iids.append(self.wiid.pop(0))
+        self.wconf -= 1
+
+    def _spec_reset(self):
+        """Forget everything past the released log (a new turn, an edit)."""
+        if self.wtok:
+            self._spec_flush(len(self.tokens))
+        self.wtok, self.wiid, self.wconf = [], [], 0
+        self.hints.clear()
+
+    def _spec_flush(self, q):
+        """Positions >= q were computed on a wrong guess (or are being abandoned): drop them from
+        the working log and roll back every replica that was sent any of them.  The rollback
+        raises the replica's sync generation, so a reply from the abandoned branch that is still
+        on its way carries an old tag and is ignored; it also names input ids that no step will
+        ever wait for again."""
+        n = len(self.tokens)
+        del self.wtok[q - n:]
+        del self.wiid[q - n:]
+        self.wconf = min(self.wconf, len(self.wtok))
+        for p in [p for p in self.calls if p + self.calls[p] > q]:
+            del self.calls[p]
+        for k in [k for k in self.hints if k > q]:
+            del self.hints[k]
+        now = time.time()
+        for s in self.slices:
+            if s.pending is not None and s.pending.pos + s.pending.T > q:
+                self.stats["spec_wasted"] += 1
+                s.pending = None
+            if s.done > q:
+                self.stats["spec_wasted"] += s.done - q
+                s.done = q
+            for p in [p for p in s.inp if p >= q]:
+                del s.inp[p]
+            for r in (s.primary, s.standby):
+                if r is None or r.loading:
+                    continue
+                if not r.synced:
+                    self._sync(r)           # mid-(re)sync: what it will report was matched against the old ids
+                elif r.sent > q:
+                    r.gen += 1
+                    r.synced = False
+                    r.asked = None
+                    r.due = None
+                    self._send(r, {"t": "rollback", "pos": q})
+                    if s.idx == 0 and r is s.primary:
+                        self._flush_t = now
+
+    def _spec_out(self, p, tok):
+        """The last slice produced `tok` for index p.pos + p.T.  Confirm or refute the guess."""
+        idx = p.pos + p.T
+        if idx != len(self.tokens) or self.wconf:
+            return                          # a position repeated after a recovery: its token is already known
+        if self.wtok:
+            hit = self.wtok[0] == tok
+            self._sp_score(hit)
+            if hit:
+                self.stats["spec_hits"] += 1
+                self.wconf = 1
+                return
+            self.stats["spec_misses"] += 1
+            self._spec_flush(idx)
+        elif not self._sp_on and self.cfg.spec_adapt:
+            g = self._guess(idx)            # switched off: keep scoring the draft, feed nothing
+            if g is not None:
+                self.stats["spec_scored_off"] += 1
+                self._sp_score(g == tok)
+        self.wtok.append(tok)
+        self.wiid.append(self._mint())
+        self.wconf = 1
+
+    def _hint_in(self, rep, h):
+        s = rep.slice
+        if s is None or rep is not s.primary or "at" not in h:
+            return
+        self.stats["spec_hints"] += 1
+        self.hints[h["at"]] = h
+        for k in [k for k in self.hints if k < len(self.tokens)]:
+            del self.hints[k]
+
+    def _hint_for(self, i):
+        """A worker's proposal for index i, if it was made from what the working log now holds."""
+        h = self.hints.get(i)
+        if h is None or not h.get("ids"):
+            return None
+        if h.get("kind") == "mtp":          # made from the hidden state at i-2 and the token `cand` at i-1
+            if i < 2 or self._wi(i - 2, i - 1) != [h.get("i1")] or self._wt(i - 1, i) != [h.get("cand")]:
+                return None
+        elif i < 1 or self._wi(i - 1, i) != [h.get("i1")]:
+            return None                     # lens: made from this slice's output at i-1
+        return h["ids"], h.get("lg")
+
+    def _draft_pick(self, position, ids, logits):
+        """Which of a draft's candidates to feed.  Greedy decoding: the most likely one.  A
+        sampling coordinator overrides this with its own sampler for (seed, position)."""
+        return int(ids[0])
+
+    def _feedable(self, i, tok):
+        """May `tok`, not yet released, be fed as position i?  Not past the end of the answer."""
+        if tok in self.spec_stop:
+            return False
+        return self.spec_until is None or i + 1 < self.spec_until
+
+    def _guess(self, i):
+        g = self._hint_for(i) if self.cfg.spec_hint else None
+        if g is None and self.draft is not None:
+            g = self.draft(i, self.tokens + self.wtok)
+        if g is None:
+            return None
+        if isinstance(g, (tuple, list)):
+            ids, lg = g
+            if len(ids) == 0:
+                return None
+            g = self._draft_pick(i, ids, lg) if lg is not None else int(ids[0])
+        return int(g)
+
+    def _spec_allowed(self, now):
+        """New guesses only while every slice's primary is healthy and its owner is away: no
+        guard stage above 0, nobody leaving, warned or suspected (speculation burns compute on
+        a machine that is being asked to back off)."""
+        if not self._sp_on or (self.draft is None and not self.cfg.spec_hint):
+            return False
+        for s in self.slices:
+            P = s.primary
+            if P is None or P.stage >= 1 or P.leaving or P.bye or s.suspect or self._warned(P, now):
+                return False
+        return True
+
+    def _spec_plan(self):
+        """Give every free slice its next step.  Runs from _maintain while generate() waits."""
+        n = len(self.tokens)
+        s0 = self.slices[0]
+        W = n + len(self.wtok)
+        if (s0.pending is None and s0.done >= W and len(self.wtok) - self.wconf < self.cfg.spec
+                and (not self.wtok or self._feedable(W - 1, self.wtok[-1])) and self._spec_allowed(time.time())):
+            g = self._guess(W)
+            if g is not None and self._feedable(W, g):
+                self.wtok.append(g)
+                self.wiid.append(self._mint())
+                self.stats["spec_guesses"] += 1
+                W += 1
+        last = len(self.slices) - 1
+        for s in self.slices:
+            if s.pending is not None:
+                continue
+            lo = s.done
+            avail = W if s.idx == 0 else self.slices[s.idx - 1].done
+            if s.idx == last:
+                avail = min(avail, n)
+            if lo >= avail:
+                continue
+            if lo < n:
+                hi = min(avail, n)                      # released positions: one step, as without speculation
+            else:
+                if not self._feedable(lo, self.wtok[lo - n]):
+                    continue
+                hi = lo + 1                             # past the released log: one position per step
+                self.stats["spec_fed"] += 1
+            self.calls.setdefault(lo, hi - lo)
+            s.pending = Pending(lo, hi - lo, self._wi(lo, hi))
+
+    def _sp_score(self, hit):
+        self._sp_hist.append(1 if hit else 0)
+        cfg = self.cfg
+        if not cfg.spec_adapt or len(self._sp_hist) < cfg.spec_min_n:
+            return
+        rate = sum(self._sp_hist) / float(len(self._sp_hist))
+        thr = self.spec_threshold()
+        if self._sp_on and rate < thr:
+            self._sp_on = False
+            self.stats["spec_off"] += 1
+            self._note("speculation off: %.0f%% of the last %d guesses were right, break-even is %.0f%%" % (
+                rate * 100, len(self._sp_hist), thr * 100))
+        elif not self._sp_on and rate >= thr + cfg.spec_hyst:
+            self._sp_on = True
+            self.stats["spec_on"] += 1
+            self._note("speculation on again: %.0f%% of the last %d guesses were right" % (
+                rate * 100, len(self._sp_hist)))
+
+    def spec_threshold(self):
+        """Acceptance rate below which speculation is switched off: the larger of the configured
+        floor and the break-even of the timing model, from this coordinator's own counters
+        (per-slice round trips as in timing(), and the measured wait for a rollback)."""
+        return max(self.cfg.spec_min_accept, self.spec_numbers().get("break_even", 0.0))
+
+    def spec_numbers(self):
+        """The inputs and outputs of the break-even formula (ms; see ../SPECULATION.md):
+            T0 = sum of the slices' round trips      time per token without speculation
+            H  = time per token when every guess is right, at this depth (draft.spec_period)
+            R  = wait for the rollback after a wrong guess
+            a token costs  p * H + (1 - p) * (T0 + R),  so speculation gains when  p > R / (T0 - H + R)."""
+        n_steps = [self.rt.get(s.idx, (0, 0.0)) for s in self.slices]
+        out = dict(on=self._sp_on, recent=len(self._sp_hist),
+                   recent_rate=(sum(self._sp_hist) / float(len(self._sp_hist))) if self._sp_hist else None,
+                   guesses=self.stats["spec_guesses"], hits=self.stats["spec_hits"],
+                   misses=self.stats["spec_misses"], wasted_steps=self.stats["spec_wasted"])
+        if any(k < 8 for k, _ in n_steps):
+            return out
+        key = tuple(k for k, _ in n_steps) + (self.sp["rb_n"],)
+        if self._sp_thr[1] == key:
+            return dict(out, **self._sp_thr[0])
+        from .draft import spec_period
+        rts = [sec / k * 1e3 for k, sec in n_steps]
+        T0 = sum(rts)
+        H = spec_period(rts, self.cfg.spec)
+        R = self.sp["rb_s"] / self.sp["rb_n"] * 1e3 if self.sp["rb_n"] else 0.0
+        m = dict(round_trips_ms=rts, T0_ms=T0, H_ms=H, rollback_ms=R,
+                 break_even=(R / (T0 - H + R)) if T0 - H + R > 0 else 1.0)
+        self._sp_thr = (m, key)
+        return dict(out, **m)
 
     def _advance(self):
         pos = min(s.done for s in self.slices)
@@ -715,7 +1013,7 @@ class Coordinator:
 
     def _rows(self, s, lo, hi):
         if s.idx == 0:
-            return "tokens", np.asarray(self.tokens[lo:hi], dtype=np.int64)
+            return "tokens", np.asarray(self._wt(lo, hi), dtype=np.int64)
         return "hidden", np.stack([s.inp[p] for p in range(lo, hi)])
 
     def _accept(self, s, rep, h, payload):
@@ -731,6 +1029,8 @@ class Coordinator:
         e[1] += self.last_progress - p.t0
         if s.idx == len(self.slices) - 1:
             self._next_tok = int(wire.unpack(h, payload)[-1])
+            if self.cfg.spec:
+                self._spec_out(p, self._next_tok)
         elif self.cfg.direct:
             self._handoff(s.idx + 1, self.last_progress)     # the data went worker to worker
         else:
@@ -748,6 +1048,11 @@ class Coordinator:
     # ================================================================== event loop
     def _pump(self, cond, what="", hang=True):
         self.last_progress = time.time()
+        while True:                         # what arrived while nobody was pumping is not silence:
+            try:                            # read it before any timer looks at how long a replica has been quiet
+                self._handle(self.q.get_nowait())
+            except queue.Empty:
+                break
         while True:
             if self.superseded:
                 raise Superseded("a coordinator with a higher term has taken over (own term %d)" % self.term)
@@ -1010,7 +1315,15 @@ class Coordinator:
         accept_stale = "accept_stale" in BUGS                # injected bug, tests only
         if h.get("tag") != rep.gen and not accept_stale:
             return                                           # answer to something from before the last resync
+        if t == "hint":
+            if h.get("epoch", 0) >= rep.fence:
+                self._hint_in(rep, h)
+            return
         if t in ("sync_ack", "rb_ack"):
+            if self._flush_t is not None and rep.slice is self.slices[0] and rep is rep.slice.primary:
+                self.sp["rb_n"] += 1        # how long a wrong guess kept the first slice from restarting
+                self.sp["rb_s"] += time.time() - self._flush_t
+                self._flush_t = None
             if h.get("was", 0) > h["len"]:
                 # the worker really had to undo something (not just a no-op)
                 k = "undo_by_snapshot" if h["len"] == min(h.get("keep", 0), h["was"]) else "undo_by_reset"
@@ -1075,6 +1388,7 @@ class Coordinator:
                     ok = (h.get("pos") == p.pos and h.get("T") == p.T and h.get("i0") == p.iids[0]
                           and h.get("i1") == p.iids[-1] and h.get("want") == self._want(s))
                 if ok:
+                    self.accept_pos = p.pos + p.T        # index of the token this output predicts
                     self._accept(s, rep, h, payload)
 
     def _timers(self, now):
@@ -1083,7 +1397,8 @@ class Coordinator:
         for s in self.slices:
             p, P = s.pending, s.primary
             if cfg.hedge and p is not None and not p.hedged and P is not None and P.asked == p.id and (
-                    not cfg.direct or s.idx == 0 or self.slices[s.idx - 1].done >= p.pos + p.T):
+                    not cfg.direct or s.idx == 0 or self.slices[s.idx - 1].done >= p.pos + p.T) and (
+                    p.pos + p.T <= len(self.tokens)):       # never a step on unreleased (guessed) input
                 if p.simple:
                     due = p.t0 + cfg.hedge_ms / 1e3
                 else:
@@ -1265,7 +1580,7 @@ class Coordinator:
         self._send(rep, self._sync_msg(rep))
 
     def _sync_msg(self, rep=None):
-        m = {"t": "sync", "iids": self.iids}
+        m = {"t": "sync", "iids": self.iids + self.wiid if self.wiid else self.iids}
         if self.sec is not None:
             m["peers"], m["coords"] = self._peers(), self.coords
         H = self._holder_for(rep.slice) if rep is not None and rep.slice is not None else None
@@ -1419,6 +1734,8 @@ class Coordinator:
         cfg = self.cfg
         now = time.time()
         risky = self._risk_target(now)
+        if cfg.spec and self._gen_live and self.slices and not self.superseded:
+            self._spec_plan()
         for s in self.slices:
             if s.standby is not None and s.standby.leaving:
                 self._release(s.standby)
@@ -1464,7 +1781,7 @@ class Coordinator:
             S = s.standby
             if S is not None:
                 S.fed = bool(want_standby)
-                if going and S.synced and not S.loading and S.acked >= s.done and not self._yielding(S, now):
+                if going and S.synced and not S.loading and S.acked >= self._owed(s, S) and not self._yielding(S, now):
                     if not P.leaving:
                         self.stats["planned_handoffs"] += 1
                     self._promote(s, "goodbye handoff")
@@ -1494,8 +1811,10 @@ class Coordinator:
         cfg = self.cfg
         direct = cfg.direct
         conf = max(0, len(self.tokens) - cfg.window)
-        if rep.sent < s.done:                       # replay what it is missing
-            a, b = rep.sent, s.done
+        owed = self._owed(s, rep)
+        hint = self._hint_hdr(s) if is_p and cfg.spec_hint else {}
+        if rep.sent < owed:                         # replay what it is missing
+            a, b = rep.sent, owed
             if (cfg.log == "coord" and not direct) or s.idx == 0:
                 # A short catch-up is replayed as the very calls the primary received (exact on an
                 # engine whose batched forward differs from token-by-token); a long one in batches.
@@ -1517,16 +1836,17 @@ class Coordinator:
                 for lo, hi in cuts:
                     kind, x = self._rows(s, lo, hi)
                     meta, payload = wire.pack(x)
-                    self._send(rep, dict({"t": "fwd", "pos": lo, "T": hi - lo, "iids": self.iids[lo:hi],
+                    self._send(rep, dict({"t": "fwd", "pos": lo, "T": hi - lo, "iids": self._wi(lo, hi),
                                           "kind": kind, "conf": conf, "rcpt": cfg.output_rule,
-                                          "dm": direct, "ck": ck}, **meta), payload)
+                                          "dm": direct, "ck": ck}, **dict(meta, **self._hint_tok(hint, lo, hi))),
+                               payload)
                 self.stats["replayed"] += b - a
             else:
                 src = self._source(s.idx - 1, b, rep)
                 if src is None:
                     return                          # upstream has to be whole first
                 rep.pull_src = src.addr
-                self._send(rep, {"t": "pull", "a": a, "b": b, "iids": self.iids[a:b], "dm": direct,
+                self._send(rep, {"t": "pull", "a": a, "b": b, "iids": self._wi(a, b), "dm": direct,
                                  "src": [src.addr[0], src.addr[1], src.device], "timeout": cfg.pull_timeout})
                 self.stats["pulled"] += b - a
                 rep.replayed = True
@@ -1536,6 +1856,8 @@ class Coordinator:
             return
         wanted = is_p or p.hedged
         end = p.pos + p.T
+        if not is_p and end > len(self.tokens):
+            return                  # a standby is never given an unreleased (possibly guessed) position
         if p.pos < rep.sent < end:
             rep.sent = p.pos        # holds part of the step (only after a coordinator take-over): send
                                     # all of it, the worker skips the positions it already has
@@ -1573,7 +1895,8 @@ class Coordinator:
             m = dict({"t": "fwd", "pos": p.pos, "T": p.T, "iids": p.iids, "kind": kind, "conf": conf,
                       "rcpt": cfg.output_rule and not is_p, "dm": direct,
                       "want": self._want(s) if wanted else None,
-                      "ck": self._ck_hdr(s, True) if is_p else None}, **meta)
+                      "ck": self._ck_hdr(s, True) if is_p else None},
+                     **dict(meta, **dict(hint, **self._hint_tok(hint, p.pos, end))))
             if direct and wanted:
                 m["route"] = self._route(s, p)
             self._send(rep, m, payload)
@@ -1593,3 +1916,19 @@ class Coordinator:
             if is_p:
                 p.t0 = time.time()
                 p.simple = p.T == 1
+
+    def _hint_hdr(self, s):
+        """What to add to a forward message so the worker also proposes a token (Cfg.spec_hint):
+        "lens" asks slice 0, "mtp" asks the last slice."""
+        how = self.cfg.spec_hint
+        if not self.cfg.spec or len(self.slices) < 2:
+            return {}
+        if (how == "lens" and s.idx == 0) or (how == "mtp" and s.idx == len(self.slices) - 1):
+            return {"dn": int(self.cfg.spec_k), "dnk": how}
+        return {}
+
+    def _hint_tok(self, hint, lo, hi):
+        """The multi-token head needs the token AT each position next to the hidden state."""
+        if hint.get("dnk") != "mtp":
+            return {}
+        return {"tok": [int(t) for t in self._wt(lo, hi)]}

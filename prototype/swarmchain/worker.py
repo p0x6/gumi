@@ -79,6 +79,10 @@ class _Sess:
         self.ck_full = True   # the next snapshot for the holder must be a complete one
         self.ck_pos = 0       # position of the last snapshot sent
         self.ck_dst = None
+        # drafts for the coordinator's speculation (fwd with "dn"; see _hint)
+        self.top = None       # (position, most likely next token) of the last output that was unembedded
+        self.tk = {}          # position -> token id at that position, as the coordinator stated it ("tok")
+        self.dn_tok = []      # multi-token head: the token fed with the hidden state of each position
 
 
 class _Ck:
@@ -720,6 +724,7 @@ class Worker:
             m = 0
         del s.iids[m:]
         del s.outs[m:]
+        self._draft_trim(s, m)
         s.base = min(s.base, m)
         s.ck_full = True                    # the holder's copy no longer continues this state
 
@@ -787,9 +792,11 @@ class Worker:
         if want == "argmax":                    # last slice: token id of the last position only
             rows = np.argmax(np.asarray(self.engine.unembed(rows[-1:])), axis=-1).astype(np.int64)
             self.stats["unembed_s"] += time.perf_counter() - t0
+            s.top = (pos + T - 1, int(rows[-1]))
         elif want == "logits":
             rows = np.asarray(self.engine.unembed(rows))
             self.stats["unembed_s"] += time.perf_counter() - t0
+            s.top = (pos + T - 1, int(np.argmax(rows[-1])))
         elif isinstance(want, str) and want.startswith("topk:"):
             # sampling without shipping the vocabulary (wire version 2): the K most likely token
             # ids of the last position and their logits, float32 [2, K]: a few hundred bytes.
@@ -797,9 +804,96 @@ class Worker:
             tid, lg = top_k_of(np.asarray(self.engine.unembed(rows[-1:]))[-1], int(want.split(":", 1)[1]))
             rows = np.stack([tid.astype(np.float32), lg])
             self.stats["unembed_s"] += time.perf_counter() - t0
+            s.top = (pos + T - 1, int(tid[0]))
         meta, payload = wire.pack(rows)
         r = self._reply(h, "out", len=len(s.iids), want=want, **dict(ids, **meta))
         self._tx(c, h, r, payload, out=delay)
+
+    # ---- drafts for speculation (additive; nothing here can change a token) ---------------
+    def _draft_trim(self, s, m):
+        """The session now holds positions [0, m): forget what was noted about later ones.  The
+        head's step for position m-1 was fed the token at position m, which may now change."""
+        for k in [k for k in s.tk if k >= m]:
+            del s.tk[k]
+        if s.top is not None and s.top[0] >= m:
+            s.top = None
+        keep = max(0, m - 1)
+        if len(s.dn_tok) > keep:
+            del s.dn_tok[keep:]
+            trim = getattr(self.engine, "draft_trim", None)
+            if trim is not None:
+                try:
+                    trim(s.state, keep)
+                except Exception:
+                    s.dn_tok = []
+                    self.stats["draft_errors"] = self.stats.get("draft_errors", 0) + 1
+
+    def _hint(self, c, h, s, pos, T):
+        """After the reply for [pos, pos+T) has been sent: propose a token for the coordinator's
+        pipelined speculation and send it as an unsolicited "hint".  It is computed after the
+        reply so that the token itself is never held back by it; a failure here is counted and
+        otherwise ignored (a missing hint only means the chain does not speculate).
+
+          dnk="lens"  any slice: the engine's draft_exit() on this slice's own output of the last
+                      position: a guess for the token at index pos+T (hint.at).
+          dnk="mtp"   last slice: the engine's multi-token head.  It is fed, for every position
+                      j, the hidden state of j and the token at j+1, and proposes the token at
+                      j+2.  The tokens of earlier positions come in "tok"; the newest is the most
+                      likely token of the output just sent (s.top).  If the coordinator then
+                      samples another one, the next "tok" says so and that step is redone."""
+        eng = self.engine
+        last = pos + T - 1
+        for i, t in enumerate(h.get("tok") or ()):
+            s.tk[pos + i] = int(t)
+        k = int(h.get("dn") or 0)
+        t0 = time.perf_counter()
+        try:
+            r = None
+            if h.get("dnk") == "lens" and k:
+                ids, lg = eng.draft_exit(np.asarray(s.outs[last])[None], k)
+                r = dict(kind="lens", at=last + 1)
+            elif h.get("dnk") == "mtp" or (h.get("tok") and s.dn_tok):
+                for j, t in enumerate(s.dn_tok):            # a step fed with a token that was not chosen
+                    if s.tk.get(j + 1, t) != t:
+                        del s.dn_tok[j:]
+                        eng.draft_trim(s.state, j)
+                        break
+                if not k or s.top is None or s.top[0] != last:
+                    return
+                j = len(s.dn_tok)
+                if j < last:                                # catch up (the prompt, a replay)
+                    if j < s.base or any((i + 1) not in s.tk for i in range(j, last)):
+                        return
+                    toks = [s.tk[i + 1] for i in range(j, last)]
+                    eng.draft_feed(s.state, j, np.stack(s.outs[j:last]), toks)
+                    s.dn_tok.extend(toks)
+                elif j > last:
+                    del s.dn_tok[last:]
+                    eng.draft_trim(s.state, last)
+                cand = s.top[1]
+                ids, lg = eng.draft_next(s.state, last, np.asarray(s.outs[last]), cand, k)
+                s.dn_tok.append(cand)
+                r = dict(kind="mtp", at=last + 2, cand=cand)
+            if r is None:
+                return
+            r.update(t="hint", sid=h.get("sid"), epoch=h.get("epoch"), tag=h.get("tag"), u=1, i1=s.iids[last],
+                     ids=[int(v) for v in np.asarray(ids).reshape(-1)],
+                     lg=[float(v) for v in np.asarray(lg).reshape(-1)] if lg is not None else None)
+        except Exception:
+            self.stats["draft_errors"] = self.stats.get("draft_errors", 0) + 1
+            if self.stats["draft_errors"] <= 3:
+                import traceback
+                print("worker %s: draft failed (no hint sent):\n%s" % (self.layers, traceback.format_exc()),
+                      file=sys.stderr, flush=True)
+            return
+        finally:
+            self.stats["draft_s"] = self.stats.get("draft_s", 0.0) + time.perf_counter() - t0
+            self.stats["draft_n"] = self.stats.get("draft_n", 0) + 1
+        d = self._delay()
+        if d > 0:
+            c.send_later(d, r)          # the artificial link, without blocking the next step
+        else:
+            c.send(r)
 
     def _link(self, dest):
         key = (dest[0], dest[1], dest[3] if len(dest) > 3 else None)
@@ -855,6 +949,7 @@ class Worker:
                     "standby": self.standby_flag, "leaving": self.leaving.is_set(),
                     "replay_exact": bool(getattr(eng, "replay_exact", False)) if eng else None,
                     "floating": self.floating, "intake": self.intake, "guard": dict(self.guard),
+                    "draft": eng.draft_caps() if eng is not None and hasattr(eng, "draft_caps") else None,
                     "slice_bytes": self.slice_bytes()})
             return
         if t == "ping":
@@ -1026,6 +1121,8 @@ class Worker:
             self._out(c, h, s, pos, T)
             if h.get("ck"):
                 self._ck_push(s, h, pos, iids, x)
+            if h.get("dn") or h.get("tok"):
+                self._hint(c, h, s, pos, T)
         elif pos < L and s.iids[pos:L] == iids[:L - pos]:
             # holds the first part already (same input ids): apply only the rest
             x = wire.unpack(h, payload)
