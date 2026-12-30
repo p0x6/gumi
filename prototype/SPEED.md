@@ -177,7 +177,10 @@ keeps them on one Mac. A cheaper fix with no layout change: let the last slice's
 top-p, seed and position, so every replica draws the same token) and return the id. That is a
 message-set change and should raise `wire.VERSION`. Layout (a) is also what option (b) needs.
 
-**(b) A draft that guesses the next token.** With the guess for token t+2 available when
+**(b) A draft that guesses the next token.** *(2026-12-30: the protocol side is built, see
+`SPECULATION.md`. As built, a right guess removes the first slice's time from the token, not
+the link: the last slice never runs a guess. The figures in this paragraph assume the link is
+overlapped too, which is not built.)* With the guess for token t+2 available when
 token t+1 is produced, the first slice runs position t+2 while the last slice is still on
 t+1. When guesses hold, the chain is a pipeline and a token costs the slower stage, not the
 sum plus the link: about max(7.4, 7.4 + 2.3 + draft) ≈ 10.5 to 13.5 ms depending on whether

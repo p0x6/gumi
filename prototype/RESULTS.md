@@ -13,6 +13,45 @@ with 2 CPU cores, Python 3.13, numpy 2.5.3. All processes ran on localhost.
    factor of two between otherwise identical cells. Orders of magnitude and the trend with context
    are trustworthy; small differences between rows are not.
 
+## 2026-12-30: pipelined speculation
+
+Full account in `SPECULATION.md` (design, formula, tables, what to run on the Macs, risks).
+Same Linux machine, stand-in and null models. **Nothing here ran on a Mac or on MLX.**
+
+Tests, final state of the tree (system `python3`, from `prototype/`):
+
+| suite | command | result |
+|---|---|---|
+| invariant | `python3 tests/test_invariant.py` | **249 of 249 runs** (9 directed, 96 relayed, 48 direct, 96 relayed with speculation: depth 1 to 3, draft accuracy 0 / 0.5 / 0.9 / 1 or a worker's hint, greedy or sampled, drawn per seed). 256 further speculative runs (seeds 1 to 8) also held. |
+| speculation | `python3 tests/test_spec.py` | **14 of 14** (includes a grid of 144 fault runs: depth x accuracy x sampling x standbys) |
+| link counts | `python3 tests/test_onetrip.py` | **12 of 12** (9 as before, 3 new with speculation on) |
+| secure / fail-over / guard / low redundancy | `tests/test_secure.py`, `test_ha.py`, `test_guard.py`, `test_lowred.py` | 9 of 9, 7 of 7, 8 of 8, 8 of 8 (unchanged tests) |
+| text path | `python3 chat.py --selftest` | 50 checks (13 new: speculation with each draft, the comparison run, the MLX engine's drafts on the numpy stand-in) |
+| MLX adapter on the numpy stand-in | `python3 engines/fake_engine_test.py` | 148 checks in 4 layouts (drafts: bookkeeping only) |
+
+Emulated links (`measure_spec.py`, 8 ms sleep per slice, 4.65 ms each way to remote slices,
+250 tokens per cell, oracle draft):
+
+| layout | no speculation | 50 % asked (45 % realised) | 70 % (66 %) | 90 % (91 %) | ceiling (every guess right) |
+|---|---|---|---|---|---|
+| 2 slices, 2 machines, depth 1 | 26.88 ms | 22.82 (1.18x) | 21.23 (1.27x) | 19.17 (1.40x) | 18.05 |
+| 3 slices, 3 machines, depth 1 | 46.32 ms | 37.15 (1.25x) | 32.00 (1.45x) | 25.24 (1.84x) | 22.82 |
+| 3 slices, 3 machines, depth 2 | 46.32 ms | 38.93 (1.19x) | 30.56 (1.52x) | 21.98 (2.11x) | 18.48 |
+
+Found while building it:
+
+- A frozen primary that is in the middle of acknowledging a rollback had not been asked for
+  the next step, so the step was not hedged and the chain waited for the silence detector.
+  Before speculation a rollback only followed an edit; with speculation it follows every
+  wrong guess. Fixed for runs with speculation on (the step is hedged anyway).
+- Events that arrived while nobody was pumping the coordinator (between two `generate()`
+  calls) were read after the timers ran, so a reply that was already there could count as
+  silence. `_pump` now reads the queue first. Applies with and without speculation.
+- The last slice must not be handed a position before its token is released, or a sampler
+  that takes the position from the length of the token list (the one in `node/`) would draw
+  for the wrong position. The scheduler enforces it; the sampler in `text.py` now takes the
+  position from the step.
+
 ## 2026-12-29, evening: owner-guard hooks, zero-trust gaps, one shared spare + checkpoint holders
 
 Three additions, in this order, on top of everything below. Same Linux machine (2 cores,

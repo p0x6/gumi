@@ -35,6 +35,16 @@ mode" below; numbers in the newest dated section of `RESULTS.md`):
   dedicated standbys; one floating spare and checkpoint holders that keep a recent state
   snapshot plus the inputs since. Relayed path only.
 
+Added on 2026-12-30 (own document: `SPECULATION.md`):
+
+- **Pipelined speculation** (`Cfg(spec=depth)`, `chat.py --spec`; off by default, relayed path
+  only): the slices before the last one start on the next position with a guessed token
+  while the last slice is still producing the real one; a right guess is kept, a wrong one is
+  rolled back. Only confirmed tokens are ever released. Guesses come from a pluggable draft
+  (`swarmchain/draft.py`), from the first slice's early exit or from the last slice's
+  multi-token head. **The two real-model drafts are untested on MLX and their accuracy on the
+  real model is unknown; nothing about speed on real hardware is claimed.**
+
 Results, measured numbers, bugs found and the list of what is not finished are in `RESULTS.md`.
 
 ## Files
@@ -62,6 +72,12 @@ Results, measured numbers, bugs found and the list of what is not finished are i
 | `measure_ha.py` | Pause seen by the client when the primary coordinator is killed or frozen. |
 | `examples/cli_demo_secure.sh` | The CLI demo over mutual TLS with the direct path; ends by showing an outsider being refused. |
 | `measure_rule.py` | Cost of the output rule and the lag bound. |
+| `swarmchain/draft.py` | Draft sources for speculation (oracle, repeat table, interface for a local model) and the timing model (`spec_model`, `break_even`). |
+| `tests/test_spec.py` | Pipelined speculation: nothing unconfirmed released, stale branch fenced, stop / max_tokens, adaptive switch, guard stage, kill / freeze / take-over mid-speculation, a grid of depth x accuracy x sampling x standbys under faults. |
+| `measure_spec.py` | ms per token with speculation on an emulated two- and three-machine chain (`engines/sleep_engine.py`), against the model. |
+| `draft_diagnose.py` | What a model folder holds for drafts, from file headers alone; one file to send back. |
+| `draft_measure.py` | On a Mac: acceptance rate, cost and memory of the real-model drafts. Never run on MLX. |
+| `SPECULATION.md` | How speculation works, the break-even formula, stand-in numbers, what to run on the Macs, risks. |
 | `examples/template_engine.py` | Skeleton for a real engine; also used to test the plug point. |
 | `examples/cli_demo.sh` | Seven workers and a run through the CLI on one machine, with a `kill -9` halfway. |
 | `out/` | Raw output of the runs quoted in `RESULTS.md`. |
@@ -72,12 +88,15 @@ All commands from this directory (`proto/`).
 
 ```
 python3 -m swarmchain.engine                 # stand-in model self-check, 2 s
-python3 tests/test_invariant.py              # 9 directed checks + (32 relayed + 16 direct combinations) x 3 seeds, 2 to 4 min
+python3 tests/test_invariant.py              # 9 directed checks + (32 relayed + 16 direct + 32 relayed with speculation) x 3 seeds, 3 to 5 min
 python3 tests/test_invariant.py --direct 1   # only the direct data path (0 = only relayed)
 python3 tests/test_secure.py                 # secure mode, 9 tests, about 80 s (needs the openssl command)
 python3 tests/test_ha.py                     # coordinator fail-over, 7 tests, about 70 s
 python3 tests/test_guard.py                  # owner guard driving a real chain, 8 tests, about 1.5 min
 python3 tests/test_lowred.py                 # one shared spare + checkpoint holders, 8 tests, about 45 s
+python3 tests/test_spec.py                   # pipelined speculation, 14 tests, about 2 min
+python3 tests/test_invariant.py --spec 1 --direct 0   # only the random fault runs with speculation on
+python3 measure_spec.py --quick              # speculation: ms per token on the emulated links, 1.5 min (full: 7 min)
 python3 measure_lowred.py pause --ctx 1000   # recovery pause table (also: --link wired|wifi, freeze, overhead)
 python3 measure_direct.py --secure           # relayed against direct, plain against TLS, about 3 min
 python3 measure_tls.py                       # TLS cost per hop, 20 s
