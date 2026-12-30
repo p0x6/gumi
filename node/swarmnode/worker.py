@@ -159,6 +159,53 @@ class NodeWorker(Worker):
             except Exception:
                 continue
 
+    # ---- certificate renewal over the standing link -------------------------------------------
+    # A device normally renews by dialling the first Mac (swarmnet's `renew`).  When the first
+    # Mac cannot accept connections that never works, so once the ordinary renewal is overdue
+    # the request goes over the link the coordinator (= the founder) opened to us.  Same rule
+    # as swarmnet's own renewal: the request is authenticated by the current certificate of a
+    # mutually authenticated TLS connection, and what comes back is installed only if it is
+    # for our new key, chains to the network CA and names this device.
+    def _renew_loop(self):
+        every = float(os.environ.get("SWARM_RENEW_CHECK_S") or 300.0)
+        while not self.leaving.is_set():
+            time.sleep(every)
+            try:
+                net = self.sec.net
+                if net.is_founder():
+                    return
+                life = net.config().get("cert_lifetime_s", 7 * 86400)
+                c = self.monitor
+                if self.sec.cert_remaining() < 0.4 * life and c is not None and not c.closed \
+                        and c.peer == net.config().get("founder_id"):
+                    from swarmnet import pki
+                    key = pki.gen_key_pem()
+                    self._renew_key = key
+                    c.send({"t": "renew_req", "csr": pki.make_csr(key, net.device_id)})
+            except Exception:
+                pass
+
+    def _renewed(self, c, h):
+        from swarmnet import enroll, store, tls, roles
+        net = self.sec.net
+        key = getattr(self, "_renew_key", None)
+        if key is None or c.peer != net.config().get("founder_id"):
+            return
+        self._renew_key = None
+        enroll._check_issued(net.ca_pem, h["cert"], key, net.device_id)      # raises unless it is really ours
+        if h.get("crl"):
+            try:
+                tls.install_crl(net, h["crl"])
+            except Exception:
+                pass
+        if h.get("roles"):
+            try:
+                roles.install(net, h["roles"])
+            except Exception:
+                pass
+        store.write_private(net.device_pem, key + h["cert"].encode())
+        self._ctl(ev="renewed")
+
     # ---- serving ---------------------------------------------------------------------------
     def serve(self):
         """Worker.serve() with two differences: READY is printed before anything else can write
@@ -171,6 +218,8 @@ class NodeWorker(Worker):
         threading.Thread(target=self._goodbye, daemon=True).start()
         print("READY %d" % self.port, flush=True)
         threading.Thread(target=self._attach_loop, daemon=True).start()
+        if self.sec is not None and self.slot == 0:
+            threading.Thread(target=self._renew_loop, daemon=True).start()
         while not self.accepting:
             time.sleep(3600)
         while True:
@@ -207,7 +256,7 @@ class NodeWorker(Worker):
                 if self.link_state is None or not self.link_state[0]:
                     self._link(True, "in")
             return
-        if t in ("dialback", "unload", "status") and not self._coord_ok(c):
+        if t in ("dialback", "unload", "status", "renew_ack") and not self._coord_ok(c):
             self.stats["unauth"] += 1
             raise EOFError("not an allowed coordinator")
         if t == "dialback":
@@ -219,6 +268,10 @@ class NodeWorker(Worker):
             return
         if t == "status":
             self._ctl(ev="status", data=h.get("data"))
+            return
+        if t == "renew_ack":
+            if self.sec is not None:
+                self._renewed(c, h)
             return
         if t == "load":
             want = list(h["layers"])

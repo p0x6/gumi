@@ -895,6 +895,49 @@ def insecure_mode(c):
         w.close()
 
 
+@test()
+def renewal_when_first_mac_is_firewalled(c):
+    """Certificates that live one minute; the first Mac cannot accept connections, so the other
+    Mac cannot renew the ordinary way.  It renews over the link the coordinator opened."""
+    from swarmnet import enroll
+    w = World(env={"SWARM_RENEW_CHECK_S": "2"})
+    try:
+        a = w.mac("mac-a", 8000, firewall="refuse")
+        a.enrol_port = vmac.free_port()
+        a.run("init", "--name", "mac-a", "--model", MODEL, "--port", a.port, "--enrol-port", a.enrol_port,
+              "--cert-days", 60.0 / 86400, check=True)
+        a.up()
+        b = w.mac("mac-b", 9000)
+        j = b.popen("join", w.invite(a), "--name", "mac-b", "--port", b.port, "--wait", 40)
+        addr = None
+        while addr is None:
+            line = j.stdout.readline()
+            if not line:
+                break
+            m = re.search(r"\./swarm admit (\S+)", line)
+            addr = m.group(1) if m else None
+        a.run("admit", addr, check=True)
+        j.communicate(timeout=30)
+        net = json.load(open(os.path.join(b.home, "node.json")))["network"]
+        exp0 = enroll.cert_expiry(net, os.path.join(b.home, "net"))
+        b.up()
+        w.wait_status(b, serving(2, 2), what="serving")
+        end = time.time() + 60
+        exp1 = exp0
+        while time.time() < end and exp1 <= exp0:
+            time.sleep(1.0)
+            exp1 = enroll.cert_expiry(net, os.path.join(b.home, "net"))
+        c.ok(exp1 > exp0, "mac-b got a new certificate over the coordinator's link (%.0f s later expiry)" % (exp1 - exp0))
+        wait = exp0 - time.time() + 4
+        if wait > 0:
+            time.sleep(wait)
+        st = w.wait_status(b, serving(2, 2), what="serving after the first certificates expired", timeout=30)
+        r = a.chat("renewed", "--temperature", 0, "--max-tokens", 20)
+        c.ok(r.get("ids") == ref_greedy("renewed", 20), "after the original certificates expired the swarm still answers", r.get("error"))
+    finally:
+        w.close()
+
+
 # =========================================================================== runner
 def main():
     ap = argparse.ArgumentParser()

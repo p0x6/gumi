@@ -52,7 +52,16 @@ case "$cmd" in
   setup)        exec "$ROOT/setup.sh" "$@" ;;
 
   # ------------------------------------------------------- the beta (see BETA.md)
-  init|invite|join|admit|up|chat|status|devices|revoke|role|awdl-helper)
+  up)
+    # Not exec'd: if a macOS library call inside the owner guard crashes the node, say what to try.
+    rc=0
+    (beta up "$@") || rc=$?
+    if [[ $rc -gt 128 && $rc -ne 129 && $rc -ne 130 && $rc -ne 143 ]]; then
+      echo "The node crashed (exit $rc). If it happens again, try: ./swarm up --no-native   (the owner guard then"
+      echo "uses command-line readings only), or ./swarm up --no-guard --budget-gb N. Worker logs: ~/.swarm/run/"
+    fi
+    exit $rc ;;
+  init|invite|join|admit|chat|status|devices|revoke|role|awdl-helper)
     beta "$cmd" "$@" ;;
   beta-test)
     # End-to-end tests of the beta with virtual Macs on this machine (stand-in model; about 2.5 min).

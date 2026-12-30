@@ -381,6 +381,30 @@ class Service:
             if self.net.sec is not None:
                 self.net.sec.install_lists(h.get("crl"), h.get("roles"))
             return
+        if t == "renew_req":
+            self._renew_for(link, h)
+            return
+
+    def _renew_for(self, link, h):
+        """A member whose ordinary renewal (dialling this Mac) is overdue asks over its link.
+        The link is mutual TLS and link.device is the id in the certificate it presented, so
+        this is the check swarmnet's own renewal service makes: an active, un-revoked member
+        gets a new certificate for the same device id, nothing else."""
+        sec = self.net.sec
+        if sec is None or not sec.net.is_founder() or not isinstance(h.get("csr"), str):
+            return
+        try:
+            from swarmnet.founder import Founder
+            f = Founder(sec.net)
+            dev = f.devices().get(link.device)
+            if dev is None or dev.get("revoked") or link.device in self.banned:
+                return
+            cert = f.issue(h["csr"], link.device, dev["name"])
+            crl, roles = sec.lists()
+            link.send({"t": "renew_ack", "cert": cert, "crl": crl, "roles": roles})
+            self.events.append((time.time(), "renewed the certificate of %s over its link" % self._name(link.device)))
+        except Exception as e:
+            self.events.append((time.time(), "could not renew %s: %s" % (self._name(link.device), e)))
 
     def _remember(self, link):
         """Where this Mac can be dialled next time (its own listening addresses and port)."""
