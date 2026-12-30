@@ -1755,6 +1755,43 @@ class Service:
             for v in [v for v in self.convs.values() if not v.busy]:
                 self._forget(v)
 
+    def hints(self):
+        """Things that would make it faster and that can be known for sure.  Today one: a Mac
+        of the chain is reached over Wi-Fi although both it and this Mac HAVE Thunderbolt ports
+        (as their own port lists say).  The gain is worked out from the measured round trip and,
+        when one conversation ran alone, the last answer's speed; nothing is guessed."""
+        out = []
+        co = self.chain
+        if co is None:
+            return out
+        try:
+            from . import links
+            mine = set(links.hardware_kinds())
+            prim = {d for d, ly, role, addr in co.arrangement() if role == "primary"}
+        except Exception:
+            return out
+        with self.lock:
+            infos = {d: l.info for (d, s), l in self.links.items() if s == 0}
+        for d in sorted(prim):
+            if d == self.local_device:
+                continue
+            best = self._best(d)
+            theirs = set((infos.get(d) or {}).get("hw_ports") or [])
+            if best is None or best["kind"] not in ("wifi",) or best["rtt_ms"] is None or best["rtt_ms"] < 3.0:
+                continue
+            if "thunderbolt" not in mine or "thunderbolt" not in theirs:
+                continue
+            text = ("%s is reached over Wi-Fi: %.1f ms per token goes to that link. Both Macs have Thunderbolt ports; "
+                    "joined by a Thunderbolt cable that link would take well under 1 ms" % (self._name(d), best["rtt_ms"]))
+            ls = self.last_stats
+            if ls and ls.get("tok_s") and ls.get("concurrent", 1) <= 1:
+                T = 1e3 / ls["tok_s"]
+                saved = best["rtt_ms"] - 0.5
+                if T - saved > 1.0:
+                    text += " (at the last answer's %.1f tokens/s that would be about %.1f tokens/s)" % (ls["tok_s"], 1e3 / (T - saved))
+            out.append(dict(key="cable:" + d, device=d, kind="cable", text=text + ". The swarm starts using it by itself."))
+        return out
+
     def _files_row(self, info):
         """Which of the model's weight files a Mac has: counts and layer ranges."""
         h = info.get("model_have")
@@ -1873,7 +1910,7 @@ class Service:
                     coordinator=self.node.get("name"), serving=co is not None, busy=self.busy, waiting=self.waiting,
                     conversations=self.conversations(),
                     proposal=(dict(text=self.proposal["text"]) if self.proposal and co is None else None),
-                    shards=self._shards_row(plan),
+                    shards=self._shards_row(plan), hints=self.hints(),
                     plan=plan.text() if plan is not None else None, problem=None if co is not None else self.problem,
                     link_ms_per_token=getattr(plan, "link_ms", None) if plan is not None else None,
                     paths_probed_s_ago=round(time.monotonic() - self.probed_at, 1) if self.probed_at else None,

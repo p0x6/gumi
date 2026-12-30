@@ -149,6 +149,12 @@ class Agent:
         self.info_lock = threading.Lock()
         self.ifaces = []
         self.look_ifaces()
+        try:
+            from . import links
+            self.hw_ports = links.hardware_kinds()
+        except Exception:
+            self.hw_ports = []
+        self._hints_said = set()
 
     # ---- printing: lines above, one status line that is rewritten
     def say(self, text):
@@ -218,7 +224,7 @@ class Agent:
                     model_have=None if m["complete"] else m.get("have"),
                     model_id=m["id"], model_fp=m["fp"], model_why=m["why"],
                     awdl_up=self.awdl_up, awdl_helper=self.awdl_helper, addrs=self.addrs(), ifaces=self.ifaces,
-                    ports=ports, guard=self.guard_kind, version=1, **home.machine_info())
+                    ports=ports, guard=self.guard_kind, version=1, hw_ports=self.hw_ports, **home.machine_info())
 
     def say_needs(self):
         """The coordinator worked out a plan that needs weight files this Mac does not have: say
@@ -585,6 +591,11 @@ class Agent:
             if now - t_need > 2.0:
                 t_need = now
                 self.say_needs()
+                if self.svc is not None:
+                    for h in self.svc.hints():
+                        if h["key"] not in self._hints_said:
+                            self._hints_said.add(h["key"])
+                            self.say("Hint: " + h["text"])
             for s in self.slots:
                 if s.child is not None and s.child.poll() is not None and self.stage < 4 and not self.stop.is_set():
                     if getattr(s, "quiet_restart", False):

@@ -145,6 +145,26 @@ def interfaces(hm=None):
         return []
 
 
+def hardware_kinds(ports_text=None):
+    """Which kinds of network port this Mac HAS, connected or not: from the names in
+    `networksetup -listallhardwareports` ("Thunderbolt 1", "Wi-Fi", "Ethernet").  -> sorted list.
+    macOS only, UNTESTED ON A MAC.  TEST ONLY: SWARM_TEST_HWPORTS="thunderbolt,wifi"."""
+    t = os.environ.get("SWARM_TEST_HWPORTS")
+    if t is not None:
+        return sorted(x for x in t.split(",") if x)
+    if ports_text is None:
+        import sys
+        if sys.platform != "darwin":
+            return []
+        ports_text = home.sh(["networksetup", "-listallhardwareports"])
+    out = set()
+    for dev, port in parse_hardware_ports(ports_text).items():
+        k = classify(dev, "0.0.0.0", {dev: port})
+        if k in ("thunderbolt", "ethernet", "wifi"):
+            out.add(k)
+    return sorted(out)
+
+
 def label(kind):
     return LABEL.get(kind, "network")
 

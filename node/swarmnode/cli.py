@@ -450,6 +450,102 @@ def cmd_model_layout(a):
     return 0
 
 
+# --------------------------------------------------------------------------- bench
+BENCH_PROMPTS = ("Explain in three sentences why the sky is blue.",
+                 "Write a short poem about the sea.",
+                 "List five uses for a paperclip, one per line.",
+                 "Summarise the plot of Romeo and Juliet in one paragraph.",
+                 "Describe how a bicycle stays upright.",
+                 "Give a recipe for pancakes, step by step.",
+                 "What are the planets of the solar system, in order?",
+                 "Explain what a hash table is to a beginner.")
+
+
+def cmd_bench(a):
+    """A fixed set of prompts through the running swarm, greedy, a fixed number of tokens: the same
+    numbers every time, so one change can be compared with the next.  With --conversations 1,2,4
+    the same again with that many at once.  Prints and saves numbers only."""
+    import threading
+    from . import client
+    try:
+        st, _ = client.status(insecure=a.insecure)
+    except client.ClientError as e:
+        return _die(str(e))
+    if not st.get("serving"):
+        return _die("The swarm is not serving: %s" % (st.get("problem") or "starting"))
+    try:
+        levels = [max(1, int(x)) for x in str(a.conversations).split(",") if x.strip()]
+    except ValueError:
+        return _die("--conversations wants numbers, for example 1,2,4")
+    print("Swarm %s · model %s · %s" % (st.get("network"), st.get("model"), st.get("plan")))
+    links = []
+    for n in st.get("nodes", []):
+        p = n.get("path") or {}
+        held = next((h["layers"] for h in n.get("held", []) if h["role"] == "primary"), None)
+        links.append(dict(name=n["name"], layers=held, link=p.get("kind"), link_ms=p.get("rtt_ms"), link_worst_ms=p.get("worst_ms"),
+                          measured=p.get("measured"), awdl=n.get("awdl")))
+        if held:
+            print("  %s: layers %d–%d, link: %s" % (n["name"], held[0], held[1], p.get("text") or "-"))
+    tag = "bench-%d-%d" % (os.getpid(), int(time.time()))
+    opts = dict(max_tokens=a.tokens, temperature=0.0, top_p=1.0)
+    rows = []
+    for n in levels:
+        for rep in range(a.runs):
+            res = [None] * n
+
+            def one(i):
+                try:
+                    for h in client.request(dict(opts, op="chat", session="%s-%d" % (tag, i),
+                                                 messages=[{"role": "user", "content": BENCH_PROMPTS[(i + rep) % len(BENCH_PROMPTS)]}]),
+                                            insecure=a.insecure, timeout=5.0):
+                        if h.get("t") == "done":
+                            res[i] = h
+                        elif h.get("t") == "error":
+                            res[i] = dict(error=h.get("message"))
+                except client.ClientError as e:
+                    res[i] = dict(error=str(e))
+            ths = [threading.Thread(target=one, args=(i,)) for i in range(n)]
+            t0 = time.time()
+            for t in ths:
+                t.start()
+            for t in ths:
+                t.join()
+            wall = time.time() - t0
+            bad = [r for r in res if r is None or r.get("error")]
+            if bad:
+                return _die("A request failed: %s" % ((bad[0] or {}).get("error") or "no answer"))
+            per = [r.get("tok_s") or 0.0 for r in res]
+            firsts = sorted(r.get("first_token_s") or 0.0 for r in res)
+            row = dict(conversations=n, run=rep, aggregate_tok_s=round(sum(per), 2), per_conversation_tok_s=round(sum(per) / n, 2),
+                       slowest_tok_s=round(min(per), 2), first_token_s=round(firsts[len(firsts) // 2], 3),
+                       tokens=sum(r.get("completion_tokens") or 0 for r in res), wall_s=round(wall, 2),
+                       prompt_tokens=sum(r.get("prompt_tokens") or 0 for r in res), timing=res[0].get("timing"),
+                       recoveries=sum(len(r.get("recoveries") or []) for r in res))
+            rows.append(row)
+            print("%d at once: %.1f tokens/s together, %.1f each (slowest %.1f); first token after %.2f s" % (
+                n, row["aggregate_tok_s"], row["per_conversation_tok_s"], row["slowest_tok_s"], row["first_token_s"]))
+            if n == levels[0] and rep == 0 and timing_line(row["timing"]):
+                print("  " + timing_line(row["timing"]))
+    for i in range(max(levels)):                             # leave no bench conversations behind
+        try:
+            list(client.request({"op": "reset", "session": "%s-%d" % (tag, i)}, insecure=a.insecure))
+        except client.ClientError:
+            pass
+    try:
+        rd = _results_dir()
+        os.makedirs(rd, exist_ok=True)
+        path = os.path.join(rd, "swarm-bench-%s-%d.json" % (time.strftime("%Y%m%d-%H%M%S"), os.getpid()))
+        with open(path, "w") as f:
+            json.dump(dict(kind="swarm-bench", time=int(time.time()), model=st.get("model"), n_layers=st.get("n_layers"),
+                           plan=[dict(name=x["name"], layers=x["layers"], link=x["link"], link_ms=x["link_ms"],
+                                      link_worst_ms=x["link_worst_ms"], awdl=x["awdl"]) for x in links],
+                           link_ms_per_token=st.get("link_ms_per_token"), tokens_per_answer=a.tokens, rows=rows), f, indent=1)
+        print("[numbers saved in %s (no text)]" % path)
+    except OSError:
+        pass
+    return 0
+
+
 # --------------------------------------------------------------------------- chat
 def _ask(messages, opts, a, out):
     """One turn.  Streams the answer to `out`; returns (text, result) or raises ClientError."""
@@ -458,12 +554,17 @@ def _ask(messages, opts, a, out):
     first = dict(opts, op="chat", messages=messages)
     if getattr(a, "session", None):
         first["session"] = a.session
-    for h in client.request(first, insecure=a.insecure, timeout=5.0):
+    frames = client.request(first, insecure=a.insecure, timeout=5.0)
+    smooth = not getattr(a, "no_smooth", False) and not getattr(a, "json", False) and hasattr(out, "isatty") and out.isatty()
+    if smooth:
+        frames = _smoothed(frames, out)
+    for h in frames:
         t = h.get("t")
         if t == "piece":
             text.append(h["text"])
-            out.write(h["text"])
-            out.flush()
+            if not smooth:
+                out.write(h["text"])
+                out.flush()
         elif t == "note":
             sys.stderr.write("\n[%s]\n" % h["text"])
             sys.stderr.flush()
@@ -474,6 +575,59 @@ def _ask(messages, opts, a, out):
     if res is None:
         raise client.ClientError("the coordinator went away in the middle of the answer")
     return "".join(text), res
+
+
+def _smoothed(frames, out):
+    """The same frames, but the text is written to `out` at a steady pace (smooth.py) by this
+    generator; every frame is still handed on as it arrives, the final ones after the text."""
+    import queue
+    import threading
+    from . import client
+    from .smooth import Smoother
+    q = queue.Queue()
+
+    def pull():
+        try:
+            for h in frames:
+                q.put(h)
+        except client.ClientError as e:
+            q.put(e)
+        except Exception as e:
+            q.put(client.ClientError(str(e)))
+        q.put(None)
+    threading.Thread(target=pull, daemon=True).start()
+    sm = Smoother()
+    held, ended = [], False
+    while True:
+        now = time.monotonic()
+        for piece in sm.due(now):
+            out.write(piece)
+            out.flush()
+        if ended and sm.empty():
+            break
+        nxt = sm.next_time(now)
+        try:
+            h = q.get(timeout=max(0.001, min(0.25, (nxt - now) if nxt is not None else 0.25))) if not ended else None
+            if ended:
+                time.sleep(max(0.001, min(0.05, (nxt - now) if nxt is not None else 0.001)))
+                continue
+        except queue.Empty:
+            continue
+        if h is None or isinstance(h, Exception) or h.get("t") in ("done", "error"):
+            ended = True
+            sm.finish(time.monotonic())
+            held.append(h)
+            continue
+        if h.get("t") == "piece":
+            sm.push(h["text"], time.monotonic())
+            yield h
+        else:
+            yield h
+    for h in held:
+        if isinstance(h, Exception):
+            raise h
+        if h is not None:
+            yield h
 
 
 def _stats(res):
@@ -690,6 +844,13 @@ def main(argv=None):
         s = sub.add_parser(name, help=hlp)
         up_options(s, name)
 
+    s = sub.add_parser("bench", help="a fixed set of prompts through the running swarm: tokens/s, first token, where the time goes")
+    s.add_argument("--tokens", type=int, default=128, help="tokens generated per answer (default 128)")
+    s.add_argument("--conversations", default="1", help="how many at once, e.g. 1,2,4 (default 1)")
+    s.add_argument("--runs", type=int, default=1)
+    s.add_argument("--insecure", metavar="HOST:PORT", default=None, help=argparse.SUPPRESS)
+    s.set_defaults(fn=cmd_bench)
+
     s = sub.add_parser("get-model", help="download the model: all of it, or only the weight files this Mac's layers are in")
     s.add_argument("model", nargs="?", help="repository or folder (default: the swarm's model, else TARGET_MODEL in models.env)")
     s.add_argument("--repo", help="the repository to fetch from, when the model is named by a folder")
@@ -715,6 +876,8 @@ def main(argv=None):
     s.add_argument("--top-p", type=float, default=0.95)
     s.add_argument("--seed", type=int, default=None)
     s.add_argument("--stop", action="append", help="stop when this text appears (repeatable)")
+    s.add_argument("--no-smooth", action="store_true", help="show each piece of text the moment it arrives (default: at "
+                                                            "a steady pace, so short network stalls are not seen)")
     s.add_argument("--session", default=None, help="name of the conversation on the swarm (its state is kept apart "
                                                    "from others'; interactive chat picks its own)")
     s.add_argument("--json", action="store_true", help="one-shot: print one JSON object (numbers, text, token ids)")

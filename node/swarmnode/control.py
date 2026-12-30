@@ -39,8 +39,8 @@ from .agent import Agent, STAGE_WORDS
 DEFAULT_PORT = 8377
 VERSION = 1
 SETTINGS = dict(max_memory_bytes=None, ac_only=True, awdl="off_while_serving", quiet_hours=None, api_enabled=True,
-                api_port=home.DEFAULT_API_PORT, start_at_login=False, think=False)
-LIVE = ("max_memory_bytes", "ac_only", "awdl", "quiet_hours", "think")
+                api_port=home.DEFAULT_API_PORT, start_at_login=False, think=False, smooth=True)
+LIVE = ("max_memory_bytes", "ac_only", "awdl", "quiet_hours", "think", "smooth")
 RESTART = ("api_enabled", "api_port")
 REASON_WORDS = dict(settling="it just woke up", lid_closed="the lid is closed", paused="you paused it",
                     quiet_hours="quiet hours", low_power_mode="Low Power Mode is on", thermal_critical="it is too hot",
@@ -417,7 +417,7 @@ class Control:
                                                  and all(isinstance(x, int) and 0 <= x <= 24 for x in new["quiet_hours"])))
         if not ok:
             raise ApiError(400, "bad_setting", "a setting has a value that is not allowed")
-        for k in ("ac_only", "api_enabled", "start_at_login", "think"):
+        for k in ("ac_only", "api_enabled", "start_at_login", "think", "smooth"):
             new[k] = bool(new[k])
         changed = [k for k in new if new[k] != self.settings.get(k)]
         self.settings = new

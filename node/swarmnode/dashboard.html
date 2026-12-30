@@ -395,27 +395,62 @@ function loadDevices() {
   }).catch(function () { return null; });
 }
 // ---- chat
+// Steady output (the same rule as swarmnode/smooth.py): text is shown at an even pace from a
+// reserve of about 120 ms, so a short network stall is not seen as a stutter; the end of an
+// answer is never held back by more than 150 ms.  Off: the "smooth" setting.
+function Smoother(showPiece) {
+  var q = [], est = null, lastIn = null, lastOut = null, done = false, flushGap = 0, timer = null;
+  function now() { return (window.performance && performance.now ? performance.now() : Date.now()) / 1000; }
+  function gap() {
+    if (est === null) { return 0; }
+    if (done) { return flushGap; }
+    var tgt = Math.min(0.12, 4 * est), b = tgt > 0 ? q.length * est / tgt : 2;
+    return b < 0.5 ? 1.35 * est : (b < 1 ? 1.15 * est : (b < 1.5 ? est : 0.7 * est));
+  }
+  function pump() {
+    timer = null;
+    var t = now();
+    while (q.length) {
+      if (lastOut !== null && t < lastOut + gap() - 1e-6) { break; }
+      showPiece(q.shift());
+      lastOut = (lastOut === null || est === null) ? t : Math.max(lastOut + gap(), t - est);
+    }
+    if (q.length && timer === null) { timer = setTimeout(pump, Math.max(1, (lastOut + gap() - t) * 1000)); }
+  }
+  return {
+    push: function (piece) {
+      var t = now();
+      if (lastIn !== null) { var dt = t - lastIn; est = est === null ? dt : 0.85 * est + 0.15 * Math.min(dt, 3 * est); }
+      lastIn = t; q.push(piece); pump();
+    },
+    finish: function () { done = true; flushGap = q.length ? Math.min(est || 0, 0.15 / q.length) : 0; pump(); }
+  };
+}
 function addMsg(cls, text) { var d = document.createElement("div"); d.className = "msg " + cls; d.textContent = text; $("log").appendChild(d); return d; }
 function send() {
   var text = $("chat-in").value.trim();
   if (!text || chatBusy) { return; }
   $("chat-in").value = ""; chatBusy = true; show($("btn-stopgen"), true); $("btn-send").disabled = true; $("chat-stats").textContent = "";
   chatMsgs.push({ role: "user", content: text }); addMsg("user", text);
-  var out = addMsg("assistant", ""), answer = "", failed = false;
+  var out = addMsg("assistant", ""), answer = "", shown = "", failed = false;
+  var smooth = !(S && S.settings && S.settings.smooth === false);
+  var sm = Smoother(function (piece) { shown += piece; out.textContent = shown; });
   chatAbort = (typeof AbortController !== "undefined") ? new AbortController() : null;
   fetch("/api/chat", { method: "POST", headers: { "X-Swarm-Token": TOKEN, "Content-Type": "application/json" },
     body: JSON.stringify({ messages: chatMsgs }), signal: chatAbort ? chatAbort.signal : undefined }).then(function (r) {
     if (!r.ok) { return r.json().then(function (j) { throw new Error((j.error && j.error.text) || ("HTTP " + r.status)); }); }
     return readStream(r, function (ev) {
-      if (ev.delta) { answer += ev.delta; out.textContent = answer; }
+      if (ev.delta) { answer += ev.delta; if (smooth) { sm.push(ev.delta); } else { out.textContent = answer; } }
       else if (ev.note) { addMsg("note", ev.note); $("log").appendChild(out); }
       else if (ev.error) { failed = true; addMsg("note", ev.error.text); }
       else if (ev.done) {
+        sm.finish();
         var st = ev.stats || {};
         $("chat-stats").textContent = (st.completion_tokens || 0) + " tokens" + (st.tok_s ? " · " + st.tok_s.toFixed(1) + " per second" : "");
       }
     });
   }).catch(function (e) { if (!(e && e.name === "AbortError")) { failed = true; addMsg("note", e.message); } }).then(function () {
+    sm.finish();
     if (answer) { chatMsgs.push({ role: "assistant", content: answer }); } else if (failed) { chatMsgs.pop(); }
     chatBusy = false; show($("btn-stopgen"), false); $("btn-send").disabled = false;
   });

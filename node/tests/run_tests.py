@@ -759,6 +759,7 @@ def links_and_paths(c):
     c.ok(got["169.254.12.7"] == "thunderbolt" and got["192.168.1.10"] == "other" and LK.from_text("garbage\n\x00", "??") == [],
          "without networksetup the bridge with a self-assigned address is still called Thunderbolt; nonsense gives nothing", got)
     c.ok(LK.describe("thunderbolt", 0.42) == "Thunderbolt 0.4 ms" and LK.describe("wifi", 9.31) == "Wi-Fi 9.3 ms", "labels")
+    c.ok(LK.hardware_kinds(PORTS_SAMPLE) == ["ethernet", "thunderbolt", "wifi"], "which ports a Mac has (sample networksetup text)")
     # the planner: same number of Macs, the faster link wins when it is clearly faster
     lay = Layout([1000] * 12)
     V = lambda i, b, rtt, local=False: P.NodeView(i, i, b, local=local, rtt_ms=rtt)      # noqa: E731
@@ -777,10 +778,10 @@ def links_and_paths(c):
     try:
         env = dict(SWARM_PROBE_S=1.0, SWARM_IFACE_S=0.3)
         delays = "127.0.2.=0.2,127.0.1.=4.0,127.0.0.=4.0"
-        a = w.found("mac-a", 8000, **env)
+        a = w.found("mac-a", 8000, SWARM_TEST_HWPORTS="thunderbolt,wifi", **env)
         set_ifaces(a, "127.0.1.1=wifi")
         a.up()
-        b = w.join(a, "mac-b", 9000, SWARM_TEST_ADDR_MS=delays, SWARM_TEST_COMPUTE_MS=1, **env)
+        b = w.join(a, "mac-b", 9000, SWARM_TEST_ADDR_MS=delays, SWARM_TEST_COMPUTE_MS=1, SWARM_TEST_HWPORTS="thunderbolt,wifi", **env)
         set_ifaces(b, "127.0.1.2=wifi")
         b.up()
         cc = w.join(a, "mac-c", 2000, firewall="refuse", SWARM_TEST_ADDR_MS=delays, **env)
@@ -801,6 +802,10 @@ def links_and_paths(c):
         rt1 = r1["swarm"]["timing"][1]["round_trip_ms"]
         c.ok(r1["swarm"]["token_ids"] == reference_generate(r1["swarm"]["prompt_token_ids"], 30, MODEL) and rt1 > 8.0,
              "over Wi-Fi the second slice's round trip includes the link (%.1f ms)" % rt1)
+        st = a.status()
+        c.ok(len(st["hints"]) == 1 and "Thunderbolt cable" in st["hints"][0]["text"] and "mac-b" in st["hints"][0]["text"]
+             and "tokens/s" in st["hints"][0]["text"] and "Hint: mac-b is reached over Wi-Fi" in a.output(),
+             "both Macs have Thunderbolt ports and the link in use is Wi-Fi: `up` says once what a cable would gain", st["hints"])
         # the cable is plugged in: both ends get a second interface
         set_ifaces(a, "127.0.1.1=wifi,127.0.2.1=thunderbolt")
         set_ifaces(b, "127.0.1.2=wifi,127.0.2.2=thunderbolt")
@@ -1084,6 +1089,56 @@ def warm_file_cache_and_memory_returns(c):
                  u0["after"]["rss"] / 1e6, u0["base"] / 1e6))
         c.ok(u1["at"] != u0["at"] and abs(u1["after"]["rss"] - u0["after"]["rss"]) < 0.15 * real,
              "load and unload again: the same size again (%.0f MB), nothing accumulates" % (u1["after"]["rss"] / 1e6), u1)
+    finally:
+        w.close()
+
+
+
+# =========================================================================== smaller things
+@test(fast=True)
+def smooth_output_and_bench(c):
+    """Steady output on a virtual clock with the stall pattern of the real hop test (AWDL up):
+    the worst pause a reader sees, the delay at the end.  `./swarm bench` against two Macs."""
+    from swarmnode import smooth as SM
+    arr = SM.stall_pattern()
+    gaps = sorted((y - x) * 1e3 for x, y in zip(arr, arr[1:]))
+    q = lambda p: gaps[int(p * (len(gaps) - 1))]            # noqa: E731
+    c.ok(55 <= q(0.95) <= 70 and 200 <= q(0.99) <= 250 and 452 <= gaps[-1] <= 454,
+         "the injected pattern has the measured gaps: p95 %.0f, p99 %.0f, max %.0f ms" % (q(0.95), q(0.99), gaps[-1]))
+    off, on = SM.simulate(arr, enabled=False), SM.simulate(arr)
+    c.ok(off["worst_gap_ms"] > 450 and on["worst_gap_ms"] < 0.7 * off["worst_gap_ms"] and on["p99_gap_ms"] < 0.5 * off["p99_gap_ms"],
+         "steady output: worst pause %.0f -> %.0f ms, 99th percentile %.0f -> %.0f ms" % (
+             off["worst_gap_ms"], on["worst_gap_ms"], off["p99_gap_ms"], on["p99_gap_ms"]), (off, on))
+    c.ok(on["end_delay_ms"] <= 151 and on["max_delay_ms"] < 260 and off["end_delay_ms"] < 2,
+         "the end of the answer is held back %.0f ms (limit 150); no text is ever more than %.0f ms late" % (
+             on["end_delay_ms"], on["max_delay_ms"]), on)
+    short = SM.simulate([0.0, 0.03, 0.06])
+    c.ok(short["end_delay_ms"] <= 151, "a three-token answer ends within the limit too", short)
+    s = SM.Smoother(enabled=False)
+    s.push("a", 0.0)
+    s.push("b", 0.0)
+    c.ok(s.due(0.0) == ["a", "b"], "switched off, everything passes straight through")
+    w = World()
+    try:
+        a = w.found("mac-a", 8000)
+        a.up()
+        b = w.join(a, "mac-b", 9000, SWARM_TEST_COMPUTE_MS=1)
+        b.up()
+        w.wait_status(a, serving(2, 2), what="serving")
+        p = a.run("bench", "--tokens", 30, "--conversations", "1,3", timeout=120)
+        files = [f for f in os.listdir(os.path.join(w.root, "results")) if f.startswith("swarm-bench-")]
+        d = json.load(open(os.path.join(w.root, "results", files[0]))) if files else {}
+        c.ok(p.returncode == 0 and "1 at once:" in p.stdout and "3 at once:" in p.stdout and "per token:" in p.stdout
+             and "link:" in p.stdout, "bench prints tokens/s, first-token time, the timing split and each Mac's link", p.stdout + p.stderr)
+        rows = d.get("rows") or [{}, {}]
+        c.ok(len(rows) == 2 and rows[1]["conversations"] == 3 and rows[1]["aggregate_tok_s"] > 1.5 * rows[0]["aggregate_tok_s"]
+             and rows[0]["timing"] and d["plan"][1]["link"] and "sky" not in json.dumps(d),
+             "bench saves numbers only; three at once gave %.0f tokens/s against %.0f alone" % (
+                 rows[1].get("aggregate_tok_s", 0), rows[0].get("aggregate_tok_s", 0)), d)
+        st = a.status()["conversations"]
+        c.ok(st["kept"] == 0, "bench leaves no conversations behind", st)
+        p = a.run("chat", "--temperature", 0, "--max-tokens", 12, "--no-smooth", "plain", timeout=60)
+        c.ok(p.returncode == 0 and "tokens/s" in p.stderr, "chat --no-smooth works", p.stderr[-300:])
     finally:
         w.close()
 
