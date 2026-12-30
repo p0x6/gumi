@@ -8,4 +8,4 @@ Built on the pieces that already exist in this bundle and changes none of their 
 Everything in this package was developed and tested on Linux with stand-in engines.  Code that
 only runs on macOS is marked "macOS only, UNTESTED" where it lives.
 """
-VERSION = "0.1-beta"
+VERSION = "0.1-beta2"
