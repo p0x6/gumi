@@ -68,7 +68,7 @@ case "$cmd" in
     # --for-plan). Always says what it will fetch and asks first; resumes; checks sizes and hashes.
     beta get-model "$@" ;;
   beta-test)
-    # End-to-end tests of the beta with virtual Macs on this machine (stand-in model; about 2.5 min).
+    # End-to-end tests of the beta with virtual Macs on this machine (stand-in model; about 15 min).
     ensure_env
     exec "$PY" "$ROOT/node/tests/run_tests.py" "$@" ;;
 
