@@ -557,6 +557,28 @@ def run_chat(a, out=None, say=None):
         except Exception:
             pass
         co = None
+        if spec and not killed and not a.kill_after and not getattr(a, "no_spec_compare", False):
+            # the same prompt once more on the same workers WITHOUT speculation: the token ids
+            # must be identical, and the difference in ms per token is what speculation bought
+            try:
+                co = cls([w.addr for w in prim], [w.addr for w in stand], [], Cfg(**dict(kw, spec=0, spec_hint=None)))
+                g0 = T.generate_text(co, tok, prompt_ids, a.max_tokens, stop_ids=stop_ids)
+                gaps0 = np.diff([0.0] + g0["stamps"])
+                same, at, _ = compare(g["ids"], g0["ids"])
+                chain["speculation"].update(
+                    identical_to_no_speculation=same, first_difference=at,
+                    median_gap_ms_without=float(np.median(gaps0[1:]) * 1e3) if len(gaps0) > 1 else None,
+                    tokens_per_s_without=T.rates(g0["stamps"])[1], timing_without=co.timing())
+                if not same:
+                    code = 1
+            except Exception as ex:
+                chain["speculation"]["compare_error"] = repr(ex)
+            finally:
+                try:
+                    co.close()
+                except Exception:
+                    pass
+                co = None
         time.sleep(0.3)                    # one more ps sample
         est1 = ws.engine_stats()
         rep["workers"] = []
@@ -646,6 +668,14 @@ def print_report(rep, say):
         say("speculation    : depth %d, draft %s: %d guesses checked, %s right; %d slice steps thrown away (%.2f per token); %s" % (
             sp["depth"], sp["draft"], g, "%.0f%%" % (100.0 * sp["hits"] / g) if g else "n/a", sp["wasted_steps"],
             sp["wasted_steps"] / float(max(1, c["n_tokens"])), "on at the end" if sp["on"] else "SWITCHED OFF by the adaptive switch"))
+        if "identical_to_no_speculation" in sp:
+            say("                 same prompt, same workers, speculation off: %s ms/token median (with: %s) -> token ids %s" % (
+                "%.1f" % sp["median_gap_ms_without"] if sp.get("median_gap_ms_without") is not None else "n/a",
+                "%.1f" % c["median_gap_ms"] if c["median_gap_ms"] is not None else "n/a",
+                "IDENTICAL" if sp["identical_to_no_speculation"] else
+                "DIFFERENT (first difference at generated token %s): THIS IS A BUG, send the file" % sp["first_difference"]))
+        elif sp.get("compare_error"):
+            say("                 comparison run without speculation failed: %s" % sp["compare_error"])
         if sp.get("T0_ms"):
             say("                 without speculation %.1f ms/token by the slices' round trips; all guesses right would be "
                 "%.1f; break-even acceptance %.0f%%" % (sp["T0_ms"], sp["H_ms"], 100 * sp["break_even"]))
@@ -1227,6 +1257,14 @@ def cmd_selftest(a):
                   sp.get("guesses", 0) > 0 and (draft == "ngram" or st.get("spec_hints", 0) > 0),
                   "%d guesses, %d right, %d wrong, %d hints from workers" % (
                       sp.get("guesses", 0), sp.get("hits", 0), sp.get("misses", 0), st.get("spec_hints", 0)))
+    rep_s, sink_s = run("standin speculation compare", spec=1, spec_draft="lens+ngram", standbys="none")
+    judge("speculation (depth 1, lens+ngram, no standbys) == single process", rep_s, sink_s)
+    if rep_s:
+        sp = rep_s["chain"].get("speculation") or {}
+        check("  and identical to the same chain without speculation (second run on the same workers)",
+              sp.get("identical_to_no_speculation") is True and sp.get("median_gap_ms_without") is not None,
+              "%.2f ms/token with, %.2f without (stand-in: no real model time)" % (
+                  rep_s["chain"]["median_gap_ms"], sp.get("median_gap_ms_without") or 0))
     rep2, _ = run("standin sampling seed", temperature=0.8, top_p=0.9, seed=12)
     if rep and rep2:
         check("  a different seed gives a different answer", rep["_ids"] != rep2["_ids"])
@@ -1424,6 +1462,8 @@ def main(argv=None):
                     help="--spec: where guesses come from: lens = the first slice's early exit, mtp = the last "
                          "slice's multi-token head, ngram = repeat table in the coordinator")
     ap.add_argument("--spec-no-adapt", action="store_true", help="--spec: never switch speculation off")
+    ap.add_argument("--no-spec-compare", action="store_true",
+                    help="--spec: skip the second run without speculation (same workers) that checks the tokens are identical")
     ap.add_argument("--spec-min-accept", type=float, default=0.30,
                     help="--spec: switch off below this acceptance rate (default 0.30)")
     ap.add_argument("--no-hedge", action="store_true")

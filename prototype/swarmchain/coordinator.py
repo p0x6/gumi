@@ -333,6 +333,8 @@ class Coordinator:
         self.hints = {}             # index -> hint a worker sent (Cfg.spec_hint)
         self.spec_stop = set()      # token ids that end the answer: nothing is fed past one
         self.spec_until = None      # the answer ends before this index (prompt + max_tokens)
+        self.spec_hold = False      # set by the owner of this object to pause new guesses (for example
+                                    # while other conversations are waiting for the same workers)
         self.accept_pos = 0         # index of the token the reply being accepted predicts
         self._gen_live = False
         self._sp_on = True
@@ -854,7 +856,7 @@ class Coordinator:
         """New guesses only while every slice's primary is healthy and its owner is away: no
         guard stage above 0, nobody leaving, warned or suspected (speculation burns compute on
         a machine that is being asked to back off)."""
-        if not self._sp_on or (self.draft is None and not self.cfg.spec_hint):
+        if not self._sp_on or self.spec_hold or (self.draft is None and not self.cfg.spec_hint):
             return False
         for s in self.slices:
             P = s.primary
