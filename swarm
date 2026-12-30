@@ -61,7 +61,7 @@ case "$cmd" in
       echo "uses command-line readings only), or ./swarm up --no-guard --budget-gb N. Worker logs: ~/.swarm/run/"
     fi
     exit $rc ;;
-  init|invite|join|admit|chat|status|devices|revoke|role|awdl-helper)
+  init|invite|join|admit|chat|status|devices|revoke|role|awdl-helper|app-serve|open)
     beta "$cmd" "$@" ;;
   beta-test)
     # End-to-end tests of the beta with virtual Macs on this machine (stand-in model; about 2.5 min).
@@ -259,6 +259,7 @@ THE BETA: pool two or more Macs to run one large model (quick start: BETA.md)
   admit <address>          first Mac: connect to a Mac that is waiting in `join` (first Mac behind a firewall)
   devices / revoke <mac> / role <mac> worker,client        members, removing one, who may chat
   awdl-helper install|uninstall|status                     stop AirDrop's radio from halving the speed
+  open                     the dashboard of this Mac's running node, in the browser (what the macOS app shows)
   get-model                download the model named in models.env into models/ (about 23 GB)
   beta-test                the beta's own end-to-end tests with virtual Macs (no model needed)
   The coordinator Mac also serves an OpenAI-compatible endpoint on http://127.0.0.1:8080/v1

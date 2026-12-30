@@ -171,6 +171,7 @@ class Service:
         self.links = {}                 # (device, slot) -> Link
         self.lock = threading.RLock()
         self.banned = set()
+        self._crl_stamp = None
         self.names = {}
         self.data_waits = {}            # nonce -> [Event, sock]
         self.dial_next = {}
@@ -189,6 +190,9 @@ class Service:
         self.last = None                # chatfmt.Last
         self.last_stats = None
         self.last_build = dict(seconds=0.0, load_s=0.0, what="")
+        self.building = False
+        self.missing = 0                # bytes of memory missing, when that is why it is not serving
+        self.think_default = False
         self.max_queue = 4
         self.settle_s = _f("SWARM_SETTLE_S", 2.0)
         self.grace_s = _f("SWARM_GRACE_S", 2.0)
@@ -234,9 +238,13 @@ class Service:
 
     # ================================================================== connections in
     def _accept_loop(self, lsock):
-        while not self.stop.is_set():
+        lsock.settimeout(0.5)               # so that close() really frees the port (a thread blocked in
+        while not self.stop.is_set():       # accept() would keep the socket alive)
             try:
                 tcp, addr = lsock.accept()
+                tcp.settimeout(None)
+            except TimeoutError:
+                continue
             except OSError:
                 if self.stop.is_set():
                     return
@@ -530,12 +538,16 @@ class Service:
 
     def _check_revoked(self):
         sec = self.net.sec
+        # Our own look at the file: sec.revoked_if_changed() answers only the first caller after a
+        # change, and the chain's Coordinator (same identity, same process) asks it too.
         try:
-            bad = sec.revoked_if_changed()
+            stamp = sec._file_stamp(sec.net.crl_pem)
             sec.roles._refresh()
+            if stamp == self._crl_stamp:
+                return
+            bad = sec.revoked()
+            self._crl_stamp = stamp
         except Exception:
-            return
-        if bad is None:
             return
         with self.lock:
             links = list(self.links.values())
@@ -676,8 +688,10 @@ class Service:
         if co is None:
             new = P.make_plan(self.layout, views, redundancy=self.redundancy)
             if not new.ok:
+                self.missing = new.missing
                 self._set_problem(new.message)
                 return
+            self.missing = 0
             if settled:
                 self._build(new, "plan")
             return
@@ -755,6 +769,13 @@ class Service:
 
     def _build(self, plan, what):
         """Load the layers the plan gives each Mac and start a chain over them.  Returns True."""
+        self.building = True
+        try:
+            return self._build2(plan, what)
+        finally:
+            self.building = False
+
+    def _build2(self, plan, what):
         t0 = time.monotonic()
         self._drop_chain()
         used = {}
@@ -1033,6 +1054,8 @@ class Service:
         if prompt_ids is not None:
             ids, messages = [int(x) for x in prompt_ids], None
         else:
+            if opts.get("thinking") is None:
+                opts["thinking"] = self.think_default
             thinking = bool(opts.get("thinking"))
             ext = self.prompter.extend(self.last, messages, thinking)
             ids, text = ext if ext is not None else self.prompter.build(messages, thinking)
@@ -1112,4 +1135,6 @@ class Service:
                     plan=plan.text() if plan is not None else None, problem=None if co is not None else self.problem,
                     layout_source=self.layout.source, model_bytes=self.layout.total,
                     last=self.last_stats, api=self.api_addr, secure=self.net.secure, nodes=nodes,
+                    building=self.building, missing=0 if co is not None else self.missing,
+                    n_layers=self.layout.n_layers,
                     events=[(round(t, 1), s) for t, s in list(self.events)[-12:]])

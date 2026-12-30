@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Swarm is NOT sandboxed: there is deliberately no com.apple.security.app-sandbox key.
+     It has to launch the project's scripts and read ~/.swarm, which a sandboxed app cannot.
+     This file is only needed when signing with the hardened runtime (see SIGNING.md);
+     the app needs no hardened-runtime exceptions, so the dictionary is empty. -->
+<plist version="1.0">
+<dict>
+</dict>
+</plist>

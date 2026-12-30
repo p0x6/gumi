@@ -71,6 +71,9 @@ class Home:
         self.lock_file = os.path.join(self.run, "up.lock")
         self.up_json = os.path.join(self.run, "up.json")
         self.status_json = os.path.join(self.run, "status.json")
+        self.control_json = os.path.join(self.dir, "control.json")
+        self.settings_json = os.path.join(self.dir, "settings.json")
+        self.node_log = os.path.join(self.run, "node.log")
         self._lock_fd = None
 
     # ---- small JSON files (atomic, private)
@@ -127,7 +130,7 @@ class Home:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             os.close(fd)
-            return (self.read(self.up_json) or {}).get("pid") or 0
+            return (self.read(self.control_json) or self.read(self.up_json) or {}).get("pid") or 0
         self._lock_fd = fd
         return None
 

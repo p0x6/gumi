@@ -244,6 +244,25 @@ def cmd_status(a):
     return 0
 
 
+def cmd_open(a):
+    hm = home.Home()
+    c = hm.read(hm.control_json) if hm.running() is not None else None
+    if not c:
+        return _die("No node is running on this Mac (start it with ./swarm up), or it was started with --no-control.")
+    # the token travels in the URL fragment, which browsers never send to any server
+    url = "http://127.0.0.1:%d/#token=%s" % (c["port"], c["token"])
+    if a.print_url:
+        print(url)
+        return 0
+    import subprocess
+    import webbrowser
+    if sys.platform == "darwin":                           # macOS only, UNTESTED
+        subprocess.call(["open", url])
+    elif not webbrowser.open(url):
+        print(url)
+    return 0
+
+
 # --------------------------------------------------------------------------- chat
 def _ask(messages, opts, a, out):
     """One turn.  Streams the answer to `out`; returns (text, result) or raises ClientError."""
@@ -315,7 +334,7 @@ def save_numbers(answers):
 
 def cmd_chat(a):
     from . import client
-    opts = dict(max_tokens=a.max_tokens, temperature=a.temperature, top_p=a.top_p, thinking=a.think)
+    opts = dict(max_tokens=a.max_tokens, temperature=a.temperature, top_p=a.top_p, thinking=True if a.think else None)
     if a.seed is not None:
         opts["seed"] = a.seed
     if a.stop:
@@ -406,6 +425,37 @@ def cmd_chat(a):
 
 
 # --------------------------------------------------------------------------- main
+def up_options(s, name):
+    s.add_argument("--no-guard", action="store_true", help="do not run the owner guard; offer a fixed memory budget")
+    s.add_argument("--budget-gb", type=float, default=None, help="most memory this Mac may give to model weights")
+    s.add_argument("--awdl", choices=["auto", "leave-on"], default="auto",
+                   help="leave-on: never touch AWDL (AirDrop, AirPlay, Handoff) and do not mention it")
+    s.add_argument("--model", help="override the model recorded at init / join")
+    s.add_argument("--port", type=int, help="coordinator: listen on this port instead of the one chosen at init")
+    s.add_argument("--coordinator", help="worker: HOST:PORT of the coordinator, if it has moved")
+    s.add_argument("--api-host", default="127.0.0.1", help="coordinator: address the HTTP endpoint listens on (default loopback only)")
+    s.add_argument("--api-port", type=int, default=None, help="coordinator: HTTP endpoint port (default %d)" % home.DEFAULT_API_PORT)
+    s.add_argument("--api-key", default=None, help="coordinator: require this key on the HTTP endpoint (or set SWARM_API_KEY)")
+    s.add_argument("--no-api", action="store_true", help="coordinator: do not start the HTTP endpoint")
+    s.add_argument("--redundancy", choices=["auto", "spare", "none"], default="auto",
+                   help="what to do with memory left over: auto = one warm spare, then standbys (default)")
+    s.add_argument("--top-k", type=int, default=64, help="sampling: the last slice sends this many candidates (0 = whole vocabulary)")
+    s.add_argument("--slots", type=int, default=2, help=argparse.SUPPRESS)
+    s.add_argument("--grace-ms", type=float, default=3000, help=argparse.SUPPRESS)
+    s.add_argument("--no-native", action="store_true", help="macOS guard: command-line readings only (if the guard crashes)")
+    s.add_argument("--insecure", action="store_true", help="DEBUGGING ONLY: no encryption and no authentication")
+    s.add_argument("--name", help=argparse.SUPPRESS)
+    s.add_argument("--control-port", type=int, default=None, help="local control server port (default 8377, or the next free one)")
+    s.add_argument("--enrol-port", type=int, default=None, help=argparse.SUPPRESS)
+    if name == "up":
+        s.add_argument("--no-control", action="store_true", help="do not start the local control server (no dashboard)")
+        s.set_defaults(fn=lambda a: __import__("swarmnode.control", fromlist=["run"]).run(a, "up"))
+    else:
+        s.add_argument("--foreground", action="store_true", help="exit when the parent process goes away (the app passes this)")
+        s.add_argument("--no-start", action="store_true", help="do not start the node even if this Mac is set up")
+        s.set_defaults(fn=lambda a: __import__("swarmnode.control", fromlist=["run"]).run(a, "app"))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="./swarm", description="Pool Apple Silicon Macs to run one large model. See BETA.md.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -439,27 +489,11 @@ def main(argv=None):
     s.add_argument("address", help="the address that Mac printed, host:port")
     s.set_defaults(fn=cmd_admit)
 
-    s = sub.add_parser("up", help="start this Mac's node (foreground; Ctrl-C stops it cleanly)")
-    s.add_argument("--no-guard", action="store_true", help="do not run the owner guard; offer a fixed memory budget")
-    s.add_argument("--budget-gb", type=float, default=None, help="most memory this Mac may give to model weights")
-    s.add_argument("--awdl", choices=["auto", "leave-on"], default="auto",
-                   help="leave-on: never touch AWDL (AirDrop, AirPlay, Handoff) and do not mention it")
-    s.add_argument("--model", help="override the model recorded at init / join")
-    s.add_argument("--port", type=int, help="coordinator: listen on this port instead of the one chosen at init")
-    s.add_argument("--coordinator", help="worker: HOST:PORT of the coordinator, if it has moved")
-    s.add_argument("--api-host", default="127.0.0.1", help="coordinator: address the HTTP endpoint listens on (default loopback only)")
-    s.add_argument("--api-port", type=int, default=None, help="coordinator: HTTP endpoint port (default %d)" % home.DEFAULT_API_PORT)
-    s.add_argument("--api-key", default=None, help="coordinator: require this key on the HTTP endpoint (or set SWARM_API_KEY)")
-    s.add_argument("--no-api", action="store_true", help="coordinator: do not start the HTTP endpoint")
-    s.add_argument("--redundancy", choices=["auto", "spare", "none"], default="auto",
-                   help="what to do with memory left over: auto = one warm spare, then standbys (default)")
-    s.add_argument("--top-k", type=int, default=64, help="sampling: the last slice sends this many candidates (0 = whole vocabulary)")
-    s.add_argument("--slots", type=int, default=2, help=argparse.SUPPRESS)
-    s.add_argument("--grace-ms", type=float, default=3000, help=argparse.SUPPRESS)
-    s.add_argument("--no-native", action="store_true", help="macOS guard: command-line readings only (if the guard crashes)")
-    s.add_argument("--insecure", action="store_true", help="DEBUGGING ONLY: no encryption and no authentication")
-    s.add_argument("--name", help=argparse.SUPPRESS)
-    s.set_defaults(fn=lambda a: __import__("swarmnode.agent", fromlist=["up"]).up(a))
+    for name, hlp in (("up", "start this Mac's node (foreground; Ctrl-C stops it cleanly)"),
+                      ("app-serve", "what the macOS app runs: the local control server (and the node, once this Mac "
+                                    "is set up); prints CONTROL {\"port\",\"token\"} when ready")):
+        s = sub.add_parser(name, help=hlp)
+        up_options(s, name)
 
     s = sub.add_parser("chat", help="talk to the model (no prompt: interactive; with a prompt: one answer)")
     s.add_argument("prompt", nargs="*")
@@ -489,6 +523,10 @@ def main(argv=None):
     s.add_argument("device")
     s.add_argument("roles", help="comma-separated: worker (always), client (may chat), coordinator, backup")
     s.set_defaults(fn=cmd_role)
+
+    s = sub.add_parser("open", help="open the dashboard of this Mac's running node in the browser")
+    s.add_argument("--print", action="store_true", dest="print_url", help="print the address instead of opening it")
+    s.set_defaults(fn=cmd_open)
 
     s = sub.add_parser("awdl-helper", help="install / uninstall / status of the helper that turns AWDL off while serving")
     s.add_argument("action", choices=["install", "uninstall", "status"])

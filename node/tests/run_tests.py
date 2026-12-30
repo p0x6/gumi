@@ -141,6 +141,10 @@ def two_macs_join_up_chat(c):
              r.get("error") or r.get("ids"))
         c.ok(r.get("prompt_ids") == prompt_ids("hello swarm") and r.get("completion_tokens") == 40 and r.get("tok_s"),
              "the answer comes with token counts and tokens/s")
+        a.read_control()
+        code, cst = a.ctl("GET", "/api/status")
+        c.ok(code == 200 and cst["state"] == "serving" and cst["me"]["layers"] == [0, 6] and cst["nodes"][0]["role"] == "coordinator",
+             "`up` also runs the local control server (control.json, /api/status)", cst.get("state_detail"))
         fr, tm = r.get("frames_per_token") or {}, r.get("timing") or []
         c.ok(fr.get("1") == [1.0, 1.0] and fr.get("0") == [1.0, 1.0],
              "exactly one request and one reply per token on each slice's connection (reverse-attached, mutual TLS)", fr)
@@ -934,6 +938,219 @@ def renewal_when_first_mac_is_firewalled(c):
         st = w.wait_status(b, serving(2, 2), what="serving after the first certificates expired", timeout=30)
         r = a.chat("renewed", "--temperature", 0, "--max-tokens", 20)
         c.ok(r.get("ids") == ref_greedy("renewed", 20), "after the original certificates expired the swarm still answers", r.get("error"))
+    finally:
+        w.close()
+
+
+# =========================================================================== the control server (macOS app / dashboard)
+STATUS_KEYS = {"version", "state", "state_detail", "me", "network", "nodes", "plan", "last_answer", "api", "warnings", "busy"}
+ME_KEYS = {"device_id", "name", "role", "is_coordinator", "chip", "ram_bytes", "offered_bytes", "used_bytes", "layers",
+           "guard_stage", "guard_reasons", "awdl", "awdl_helper", "on_ac", "model_present"}
+NODE_KEYS = {"device_id", "name", "online", "role", "layers", "spare_for", "offered_bytes", "used_bytes", "rtt_ms", "awdl",
+             "guard_stage", "chip", "last_seen_s"}
+
+
+@test(fast=True)
+def control_api_first_run(c):
+    """The whole first-run flow through the local control API on two virtual Macs, as the macOS
+    app will drive it; and the API's defences against other web pages."""
+    import stat as _stat
+    import subprocess
+    w = World()
+    try:
+        a, b = w.mac("mac-a", 8000), w.mac("mac-b", 9000)
+        a.api_port, a.enrol_port = vmac.free_port(), vmac.free_port()
+        ctl = a.app_serve("--model", MODEL, "--port", a.port, "--enrol-port", a.enrol_port, "--api-port", a.api_port)
+        b.app_serve("--port", b.port)
+        cj = os.path.join(a.home, "control.json")
+        d = json.load(open(cj))
+        c.ok(d["port"] == ctl["port"] and d["token"] == ctl["token"] and len(d["token"]) >= 32 and d["version"] == 1
+             and d["pid"] == a.proc.pid and _stat.S_IMODE(os.stat(cj).st_mode) == 0o600,
+             "control.json: port, token, pid, version; mode 0600; same as the CONTROL line", d)
+        code, st = a.ctl("GET", "/api/status")
+        c.ok(code == 200 and st["state"] == "not_set_up" and STATUS_KEYS <= set(st) and ME_KEYS <= set(st["me"])
+             and st["network"] is None and st["nodes"] == [], "before set-up: state not_set_up, every key present", st)
+        # ---- defences
+        c.ok(a.ctl("GET", "/api/status", token=False)[0] == 401 and a.ctl("GET", "/api/status", token="0" * 48)[0] == 401
+             and a.ctl("POST", "/api/start", {}, token=False)[0] == 401, "missing or wrong token: 401")
+        c.ok(a.ctl("GET", "/api/status", headers={"Host": "evil.example:%d" % ctl["port"]})[0] == 403
+             and a.ctl("GET", "/", token=False, headers={"Host": "evil.example"})[0] == 403,
+             "a Host header that is not this server's own: 403 (DNS rebinding)")
+        r = a.ctl("POST", "/api/init", {"name": "x"}, headers={"Origin": "http://evil.example"})
+        c.ok(r[0] == 403 and r[1]["error"]["code"] == "cross_origin" and a.ctl("OPTIONS", "/api/init", token=False)[0] == 403,
+             "a cross-origin POST (and a preflight) is refused", r)
+        r = a.ctl("POST", "/api/init", raw_body=b'{"name":"x"}', ctype="text/plain")
+        c.ok(r[0] == 415, "a POST that is not application/json: 415", r)
+        r1, r2 = a.ctl("GET", "/api/start"), a.ctl("GET", "/api/init?name=x")
+        c.ok(r1[0] == 404 and r2[0] == 404 and a.ctl("GET", "/api/status")[1]["state"] == "not_set_up"
+             and not os.path.exists(os.path.join(a.home, "node.json")), "GET never changes state")
+        conn = __import__("http.client").client.HTTPConnection("127.0.0.1", ctl["port"], timeout=10)
+        conn.request("GET", "/")
+        resp = conn.getresponse()
+        html = resp.read().decode()
+        hdrs = {k.lower(): v for k, v in resp.getheaders()}
+        conn.close()
+        c.ok(resp.status == 200 and "access-control-allow-origin" not in hdrs and "default-src 'none'" in hdrs.get("content-security-policy", ""),
+             "the dashboard is served without the token, with a strict content policy and no CORS header", hdrs)
+        import html.parser as hp
+
+        class P(hp.HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.stack, self.bad, self.ext, self.ids = [], [], [], set()
+
+            def handle_starttag(self, tag, attrs):
+                at = dict(attrs)
+                if at.get("id"):
+                    self.ids.add(at["id"])
+                for k in ("src", "href"):
+                    if at.get(k):
+                        self.ext.append(at[k])
+                if tag not in ("meta", "input", "br", "link", "img"):
+                    self.stack.append(tag)
+
+            def handle_endtag(self, tag):
+                if not self.stack or self.stack.pop() != tag:
+                    self.bad.append(tag)
+        prs = P()
+        prs.feed(html)
+        js = re.search(r"<script>(.*)</script>", html, re.S).group(1)
+        used = set(re.findall(r'\$\("([a-z0-9-]+)"\)', js))
+        c.ok(not prs.bad and not prs.stack and not prs.ext and "http://" not in html.replace("http://127.0.0.1:port", "")
+             and "https://" not in html and used <= prs.ids and "localStorage" not in js,
+             "dashboard: well-formed, self-contained (no external resource), every element the script uses exists, no localStorage",
+             (prs.bad, prs.stack, prs.ext, sorted(used - prs.ids)))
+        jf = os.path.join(w.root, "dash.js")
+        open(jf, "w").write(js)
+        import shutil
+        if shutil.which("node"):
+            p = subprocess.run(["node", "--check", jf], capture_output=True, text=True)
+            c.ok(p.returncode == 0, "dashboard: the script has no syntax errors (node --check)", p.stderr)
+        # ---- first run: init on A, join on B, both through the API
+        code, r = a.ctl("POST", "/api/init", {"name": "mac-a"})
+        c.ok(code == 200 and r["invite"].startswith("swarm1:") and r["started"], "POST /api/init creates the network and returns an invite", r)
+        code, r2 = a.ctl("POST", "/api/invite", {})
+        c.ok(code == 200 and r2["invite"].startswith("swarm1:") and r2["invite"] != r["invite"] and r2["expires_s"] > 0,
+             "POST /api/invite gives a fresh invite", r2)
+        c.ok(b.ctl("POST", "/api/invite", {})[0] == 403 and b.ctl("POST", "/api/join", {"invite": "nonsense"})[0] == 400,
+             "invite on a Mac that is not the coordinator, and a bad invite: clear errors")
+        code, r = b.ctl("POST", "/api/join", {"invite": r2["invite"], "name": "mac-b"})
+        c.ok(code == 200 and r["joined"] and r["started"], "POST /api/join enrols the second Mac", r)
+        sa = a.wait_state(("serving",))
+        sb = b.wait_state(("serving",), cond=lambda s: len(s["nodes"]) == 2)
+        c.ok(sa["me"]["layers"] == [0, 6] and sb["me"]["layers"] == [6, 12] and sa["me"]["is_coordinator"] and not sb["me"]["is_coordinator"]
+             and sa["network"]["members"] == 2 and sa["network"]["online"] == 2 and sa["network"]["n_layers"] == 12
+             and all(NODE_KEYS <= set(n) for n in sa["nodes"]) and "mac-b: layers 6–12" in sa["plan"]["text"]
+             and sa["plan"]["missing_bytes"] == 0 and sa["api"]["openai_url"] == "http://127.0.0.1:%d/v1" % a.api_port
+             and sb["me"]["offered_bytes"] == 9000 and sb["me"]["used_bytes"] == 6000,
+             "status reaches `serving` on both Macs, with the plan, the nodes and this Mac's share", (sa, sb))
+        code, ev = a.ctl_stream("GET", "/api/events", max_events=1)
+        c.ok(code == 200 and ev and ev[0]["state"] == "serving", "GET /api/events streams status events")
+        # ---- chat pane
+        code, ev = a.ctl_stream("POST", "/api/chat", {"messages": [{"role": "user", "content": "hello"}], "max_tokens": 20, "temperature": 0})
+        text = "".join(e.get("delta", "") for e in ev)
+        c.ok(code == 200 and text and ev[-1].get("done") and ev[-1]["stats"]["completion_tokens"] == 20 and ev[-1]["stats"]["tok_s"],
+             "POST /api/chat streams text, then done with the numbers", ev[-2:])
+        code, ev2 = a.ctl_stream("POST", "/api/chat", {"messages": [{"role": "user", "content": "hello"}, {"role": "assistant", "content": text},
+                                                                      {"role": "user", "content": "more"}], "max_tokens": 10, "temperature": 0})
+        c.ok(ev2[-1].get("done") and ev2[-1]["stats"]["reused_tokens"] >= 20, "the chat pane's follow-up re-uses the first turn", ev2[-1])
+        st = a.wait_state(("serving",), cond=lambda s: s["last_answer"] is not None)
+        la = st["last_answer"]
+        c.ok(la["n_tokens"] == 10 and la["tokens_per_s"] and len(la["timing"]) == 2 and
+             {"layers", "round_trip_ms", "engine_ms", "link_ms"} <= set(la["timing"][0]), "status has the last answer with its timing split", la)
+        gen = {}
+
+        def long_chat():
+            gen["r"] = a.ctl_stream("POST", "/api/chat", {"messages": [{"role": "user", "content": "long"}], "max_tokens": 200000, "temperature": 0})
+        th = threading.Thread(target=long_chat)
+        th.start()
+        a.wait_state(("serving",), cond=lambda s: s["busy"])
+        code, r = a.ctl("POST", "/api/chat/cancel", {})
+        th.join(20)
+        c.ok(code == 200 and r["cancelled"] and not th.is_alive() and gen["r"][1][-1].get("done")
+             and gen["r"][1][-1]["stats"]["completion_tokens"] < 200000, "POST /api/chat/cancel stops the answer", gen.get("r", [0, [0]])[1][-1])
+        # ---- pause / resume, settings, stop / start
+        c.ok(b.ctl("POST", "/api/pause", {})[0] == 200, "POST /api/pause")
+        sb = b.wait_state(("paused",))
+        sa = a.wait_state(("waiting_for_peers",), cond=lambda s: s["plan"]["missing_bytes"] > 0)
+        c.ok(sa["plan"]["missing_bytes"] == 4600 and any(x["code"] == "not_enough_memory" for x in sa["warnings"]),
+             "paused Mac: the coordinator says how much memory is missing", sa["plan"])
+        b.ctl("POST", "/api/resume", {})
+        b.wait_state(("serving",))
+        code, r = b.ctl("POST", "/api/settings", {"max_memory_bytes": 7000, "think": True, "api_port": 9911, "start_at_login": True})
+        c.ok(code == 200 and "max_memory_bytes" in r["applied_live"] and r["needs_restart"] == ["api_port"] and r["settings"]["start_at_login"],
+             "POST /api/settings: says what was applied live and what needs a restart", r)
+        sb = b.wait_state(("serving",), cond=lambda s: s["me"]["offered_bytes"] == 7000)
+        code, r = b.ctl("GET", "/api/settings")
+        c.ok(r["settings"]["max_memory_bytes"] == 7000 and json.load(open(os.path.join(b.home, "settings.json")))["think"] is True
+             and b.ctl("POST", "/api/settings", {"awdl": "sometimes"})[0] == 400,
+             "the memory ceiling is applied live, settings persist, a bad value is refused", r)
+        code, r = a.ctl("GET", "/api/devices")
+        c.ok(code == 200 and len(r["devices"]) == 2 and b.ctl("GET", "/api/devices")[0] == 403, "GET /api/devices on the coordinator only", r)
+        c.ok(a.ctl("POST", "/api/model/download", {})[0] == 400, "model download is refused when there is nothing to download")
+        c.ok(b.ctl("POST", "/api/stop", {})[0] == 200, "POST /api/stop")
+        sb = b.wait_state(("stopped",))
+        c.ok(len(b.pids()) <= 1 or not any(vmac.pid_alive(p) for p in b.pids()[1:]), "stopped: the workers are gone, the control server still answers")
+        b.ctl("POST", "/api/start", {})
+        b.wait_state(("serving",))
+        a.wait_state(("serving",), cond=lambda s: any(n["name"] == "mac-b" and n["layers"] for n in s["nodes"]))
+        code, r = a.ctl("POST", "/api/revoke", {"device_id": sb["me"]["device_id"]})
+        sa = a.wait_state(("waiting_for_peers",), cond=lambda s: any(n["name"] == "mac-b" and not n["online"] for n in s["nodes"]))
+        c.ok(code == 200 and [n for n in sa["nodes"] if n["name"] == "mac-b" and not n["online"]], "POST /api/revoke drops the Mac", (r, sa["nodes"], sa["state_detail"]))
+        # ---- `open`, and leaving
+        p = a.run("open", "--print")
+        c.ok(p.stdout.strip() == "http://127.0.0.1:%d/#token=%s" % (ctl["port"], ctl["token"]), "`swarm open --print` gives the dashboard address with the token fragment", p.stdout)
+        pids = a.pids()
+        os.kill(a.proc.pid, 15)
+        a.proc.wait(20)
+        c.ok(not os.path.exists(cj), "control.json is removed on a clean exit")
+        no_processes(c, a, pids, "nothing of that Mac is left running")
+    finally:
+        w.close()
+
+
+@test()
+def control_api_reverse_join_and_parent_death(c):
+    """Through the control API: join when the first Mac cannot be reached (the error carries the
+    address to admit), admit from the first Mac; and app-serve --foreground exits with its parent."""
+    import subprocess
+    w = World()
+    try:
+        a = w.found("mac-a", 8000, firewall="refuse")
+        a.up()
+        a.read_control()
+        b = w.mac("mac-b", 9000)
+        b.app_serve("--port", b.port)
+        code, r = b.ctl("POST", "/api/join", {"invite": w.invite(a), "name": "mac-b", "wait_s": 40}, timeout=120)
+        addr = (r.get("error") or {}).get("admit_address")
+        c.ok(code == 503 and r["error"]["code"] == "founder_unreachable" and addr and "admit" in r["error"]["text"].lower(),
+             "join: the first Mac is unreachable -> a clear error with the address to admit", r)
+        st = b.ctl("GET", "/api/status")[1]
+        c.ok(st["state"] == "not_set_up" and st["join_pending"]["admit_address"] == addr and addr in st["state_detail"],
+             "status says it is waiting to be admitted", st["state_detail"])
+        code, r = a.ctl("POST", "/api/admit", {"address": addr})
+        c.ok(code == 200 and r["device_id"].startswith("mac-b"), "POST /api/admit on the first Mac enrols it", r)
+        sb = b.wait_state(("serving",), timeout=40)
+        c.ok(sb["join_pending"] is None and sb["me"]["layers"] == [6, 12], "the waiting Mac continues by itself and serves", sb["state_detail"])
+        code, ev = b.ctl_stream("POST", "/api/chat", {"messages": [{"role": "user", "content": "x"}], "max_tokens": 5})
+        c.ok(ev and "error" in ev[-1], "chat on a Mac that cannot reach the coordinator ends with an error event, not a hang", ev)
+        # app-serve --foreground under a parent that dies
+        cc = w.mac("mac-c", 5000)
+        launcher = ("import subprocess,sys,time\np=subprocess.Popen([sys.executable,'-m','swarmnode','app-serve','--foreground'],"
+                    "stdin=subprocess.PIPE)\nprint(p.pid,flush=True)\ntime.sleep(600)\n")
+        par = subprocess.Popen([sys.executable, "-c", launcher], env=cc.env(), stdout=subprocess.PIPE, text=True, cwd=w.root)
+        child = int(par.stdout.readline())
+        end = time.time() + 15
+        while time.time() < end and not os.path.exists(os.path.join(cc.home, "control.json")):
+            time.sleep(0.1)
+        ok_up = os.path.exists(os.path.join(cc.home, "control.json"))
+        par.kill()
+        par.wait()
+        end = time.time() + 10
+        while time.time() < end and vmac.pid_alive(child):
+            time.sleep(0.1)
+        c.ok(ok_up and not vmac.pid_alive(child) and not os.path.exists(os.path.join(cc.home, "control.json")),
+             "app-serve --foreground exits (and removes control.json) when its parent dies")
     finally:
         w.close()
 

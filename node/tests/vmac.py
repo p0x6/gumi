@@ -83,6 +83,8 @@ class VMac:
 
     # ---- the node
     def up(self, *args, wait="is up", timeout=30, **env):
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.wait(20)                       # a stop requested a moment ago is still finishing
         if self.is_coord() and self.api_port is None:
             self.api_port = free_port()
         cmd = [sys.executable, "-m", "swarmnode", "up"] + [str(a) for a in list(self.up_args) + list(args)]
@@ -96,6 +98,86 @@ class VMac:
         if wait:
             self.wait_log(wait, timeout)
         return self
+
+    # ---- the control server (what the macOS app talks to)
+    def app_serve(self, *args, **env):
+        """`swarmnode app-serve`: returns once it printed its CONTROL line."""
+        cmd = [sys.executable, "-m", "swarmnode", "app-serve"] + [str(a) for a in args]
+        self.mark = os.path.getsize(self.log) if os.path.exists(self.log) else 0
+        self.proc = subprocess.Popen(cmd, env=self.env(**env), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     cwd=self.world.root, start_new_session=True, text=True)
+        line = self.proc.stdout.readline()
+        if not line.startswith("CONTROL "):
+            raise Failed("%s: app-serve did not print CONTROL: %r %s" % (self.name, line, self.proc.stdout.read()[-1500:]
+                                                                        if self.proc.poll() is not None else ""))
+        self.control = json.loads(line[8:])
+        self.control_line = line
+        return self.control
+
+    def read_control(self):
+        with open(os.path.join(self.home, "control.json")) as f:
+            self.control = json.load(f)
+        return self.control
+
+    def ctl(self, method, path, body=None, token=True, headers=None, raw_body=None, ctype="application/json", timeout=60):
+        c = http.client.HTTPConnection("127.0.0.1", self.control["port"], timeout=timeout)
+        h = {}
+        if token:
+            h["X-Swarm-Token"] = self.control["token"] if token is True else token
+        data = raw_body
+        if body is not None:
+            data = json.dumps(body).encode()
+        if data is not None and ctype:
+            h["Content-Type"] = ctype
+        h.update(headers or {})
+        c.request(method, path, body=data, headers=h)
+        r = c.getresponse()
+        raw = r.read()
+        c.close()
+        try:
+            return r.status, json.loads(raw)
+        except ValueError:
+            return r.status, raw.decode(errors="replace")
+
+    def ctl_stream(self, method, path, body=None, max_events=None, timeout=60):
+        """A server-sent-event response: -> (status, [parsed data objects])."""
+        c = http.client.HTTPConnection("127.0.0.1", self.control["port"], timeout=timeout)
+        h = {"X-Swarm-Token": self.control["token"]}
+        data = None
+        if body is not None:
+            data, h["Content-Type"] = json.dumps(body).encode(), "application/json"
+        c.request(method, path, body=data, headers=h)
+        r = c.getresponse()
+        out = []
+        if r.status != 200:
+            raw = r.read()
+            c.close()
+            return r.status, [json.loads(raw)]
+        while True:
+            line = r.readline()
+            if not line:
+                break
+            if line.startswith(b"data: "):
+                out.append(json.loads(line[6:]))
+                if max_events and len(out) >= max_events:
+                    break
+        c.close()
+        return r.status, out
+
+    def wait_state(self, states, timeout=25, cond=None):
+        end = time.time() + timeout
+        st = None
+        while time.time() < end:
+            code, st = self.ctl("GET", "/api/status")
+            if code == 200 and st["state"] in states and (cond is None or cond(st)):
+                return st
+            time.sleep(0.2)
+        try:
+            log = open(os.path.join(self.home, "run", "node.log")).read()[-2500:]
+        except OSError:
+            log = self.output()[-2500:]
+        raise Failed("%s: state %s not reached within %s s; last: %s\n%s\n%s" % (
+            self.name, states, timeout, json.dumps(st)[:300], json.dumps((st or {}).get("nodes"))[:1200], log))
 
     def is_coord(self):
         try:

@@ -149,8 +149,19 @@ def admit(hm, address, log=None, timeout=20.0):
 
 
 # --------------------------------------------------------------------------- other Macs
-def join(hm, invite_text, name=None, model=None, node_port=None, listen=False, wait_s=600.0, say=print):
-    """Enrol this Mac.  Tries to reach the first Mac; if that fails, waits to be reached."""
+class Unreachable(EnrolError):
+    """The first Mac could not be reached at any address in the invite.  .node_port is the port
+    this Mac would listen on for `admit`."""
+
+    def __init__(self, msg, node_port):
+        super().__init__(msg)
+        self.node_port = node_port
+
+
+def join(hm, invite_text, name=None, model=None, node_port=None, listen=False, wait_s=600.0, say=print,
+         fallback=True):
+    """Enrol this Mac.  Tries to reach the first Mac; if that fails, waits to be reached
+    (fallback=False: raises Unreachable instead, so the caller can decide)."""
     enroll, founder, store, errors = _sn()
     if hm.node():
         raise EnrolError("this Mac is already set up (%s). To join another network, delete that folder first." % hm.dir)
@@ -172,6 +183,8 @@ def join(hm, invite_text, name=None, model=None, node_port=None, listen=False, w
             except _Unreachable as e:
                 errs.append("%s:%d (%s)" % (a, d["ep"], e))
     if net is None:
+        if not listen and not fallback:
+            raise Unreachable("Could not reach the first Mac at %s." % ", ".join(errs), node_port)
         if not listen:
             say("Could not reach the first Mac at %s." % ", ".join(errs))
             say("Its firewall may be blocking incoming connections. That is fine: this Mac now waits for the "

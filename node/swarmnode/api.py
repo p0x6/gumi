@@ -75,7 +75,8 @@ def parse_request(body):
                 temperature=num("temperature", 0.0, 2.0, DEFAULT_TEMPERATURE),
                 top_p=num("top_p", 0.0, 1.0, DEFAULT_TOP_P), stop=stop,
                 seed=num("seed", -(1 << 62), 1 << 62, None, int),
-                thinking=bool(body.get("enable_thinking") or (body.get("chat_template_kwargs") or {}).get("enable_thinking")),
+                thinking=(bool(body.get("enable_thinking") or (body.get("chat_template_kwargs") or {}).get("enable_thinking"))
+                          if ("enable_thinking" in body or "chat_template_kwargs" in body) else None),
                 return_ids=bool(body.get("swarm_return_ids")))
     if opts["top_p"] <= 0:
         opts["top_p"] = 1.0

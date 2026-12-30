@@ -46,6 +46,8 @@ class FixedSampler:
                  mem_total=max(4 * (b + self.headroom), 1 << 30), mem_free=max(0, b - self.slice_bytes) + self.headroom,
                  mem_reclaimable=0, slice_bytes=self.slice_bytes, route_wifi=False,
                  paused=os.path.exists(self.pause_file), quit=os.path.exists(self.quit_file))
+        lt = time.localtime()
+        s["local_min"] = lt.tm_hour * 60 + lt.tm_min
         if self.first:
             s["since_wake_s"] = 1e6
             self.first = False
@@ -115,8 +117,13 @@ class Slot(SV.Supervisor):
 
 
 class Agent:
-    def __init__(self, hm, node, a, out=None):
+    def __init__(self, hm, node, a, out=None, settings=None):
         self.home, self.node, self.a = hm, node, a
+        self.settings = dict(settings or {})
+        self.ready = False
+        self.last_said = None
+        self.rc = None
+        self.error = None
         self.out = out or sys.stdout
         self.tty = self.out.isatty()
         self.plock = threading.Lock()
@@ -143,6 +150,7 @@ class Agent:
 
     # ---- printing: lines above, one status line that is rewritten
     def say(self, text):
+        self.last_said = text
         with self.plock:
             if self.tty and self.line:
                 self.out.write("\r\033[K")
@@ -213,6 +221,31 @@ class Agent:
             info = self.node_info()
             for s in ([only] if only is not None else self.slots):
                 s.send("node_info", **info)
+
+    # ---- settings (from the control server; see control.py).  The guard reads its config on
+    # every sample, so these take effect within a second.
+    def apply_settings(self, s):
+        self.settings = dict(s or {})
+        r = self.runner
+        if r is None:
+            return
+        cfg = r.cfg
+        if self.guard_kind == "live":                       # macOS only, UNTESTED
+            cap = s.get("max_memory_bytes")
+            base = getattr(self, "_base_frac", cfg.max_slice_frac)
+            cfg.max_slice_frac = min(1.0, cap / max(1, home.phys_ram())) if cap else base
+            if s.get("ac_only") is not None:
+                cfg.require_mains = bool(s["ac_only"])
+            if s.get("awdl") in ("off_while_serving", "leave_on") and self.a.awdl != "leave-on":
+                cfg.awdl = s["awdl"]
+        q = s.get("quiet_hours")
+        if q and len(q) == 2 and q[0] != q[1]:
+            a, b = int(q[0]) * 60, int(q[1]) * 60
+            cfg.quiet_hours = [[a, b]] if a < b else [[a, 1440], [0, b]]
+        elif "quiet_hours" in s:
+            cfg.quiet_hours = []
+        if self.svc is not None and s.get("think") is not None:
+            self.svc.think_default = bool(s["think"])
 
     # ---- guard events (subscribed before the slots, so the numbers are fresh when they report)
     def on_guard(self, e):
@@ -321,16 +354,20 @@ class Agent:
                 def budget():
                     try:
                         with open(bfile) as f:
-                            return int(float(f.read().strip()))
+                            b = int(float(f.read().strip()))
                     except (OSError, ValueError):
-                        return int(float(test_budget))
+                        b = int(float(test_budget))
+                    cap = self.settings.get("max_memory_bytes")
+                    return min(b, int(cap)) if cap else b
                 headroom = 1 << 20
             else:
                 total = home.phys_ram()
                 base = GuardConfig()
                 static = int(a.budget_gb * 1e9) if a.budget_gb else int(min(base.max_slice_frac * total,
                                                                              total - base.headroom(total)))
-                budget = lambda: static                         # noqa: E731
+                def budget():
+                    cap = self.settings.get("max_memory_bytes")
+                    return min(static, int(cap)) if cap else static
                 headroom = int(base.headroom(total))
                 self.guard_kind = "guard off" if a.no_guard else "no live guard on this system"
                 self.say("Owner guard: %s. Offering a fixed %s%s." % (
@@ -356,12 +393,14 @@ class Agent:
                                        on_cancelled=self.runner.on_sleep_cancelled)
             macos.SleepWatcher(policy).start()
             self.runner.worker_attached = True
+            self._base_frac = cfg.max_slice_frac
             # You just typed `up`: do not make you wait the full two minutes the guard normally takes
             # to trust a Mac again after a wake.  The normal waits are restored once it serves.
             self._quick = dict(budget_grow_hold_s=cfg.budget_grow_hold_s, dwell_s=dict(cfg.dwell_s))
             cfg.budget_grow_hold_s = 3.0
             cfg.dwell_s = {k: 1.0 for k in cfg.dwell_s}
         self.runner.subscribe(self.on_guard)
+        self.apply_settings(self.settings)
 
         # ---- the coordinator service (first Mac)
         secure = not a.insecure
@@ -423,6 +462,7 @@ class Agent:
                 self.stop.set()
         threading.Thread(target=guard_loop, daemon=True).start()
 
+        self.ready = True
         self.say("Node %s is up%s. Press Ctrl-C to stop." % (
             node.get("name"), " (coordinator of network %s, model %s)" % (node.get("network"), m["id"])
             if self.is_coord else ", worker in network %s" % node.get("network")))
@@ -487,9 +527,10 @@ class Agent:
             except OSError as e:
                 self.say("Could not start the enrolment service on port %d (%s): other Macs cannot join until "
                          "this is fixed, but the Macs already joined work." % (ep, e))
-        if not a.no_api:
-            want = a.api_port or node.get("api_port") or home.DEFAULT_API_PORT
-            for p in [want] + ([] if a.api_port else list(range(want + 1, want + 20))):
+        st = self.settings
+        if not a.no_api and st.get("api_enabled", True):
+            want = a.api_port or st.get("api_port") or node.get("api_port") or home.DEFAULT_API_PORT
+            for p in [want] + ([] if (a.api_port or st.get("api_port")) else list(range(want + 1, want + 20))):
                 try:
                     self.api = api.make_server(self.svc, a.api_host, p, a.api_key or os.environ.get("SWARM_API_KEY"))
                     break
@@ -527,7 +568,17 @@ class Agent:
         if self.svc is not None:
             self.svc.close()
         if self.api is not None:
-            threading.Thread(target=self.api.shutdown, daemon=True).start()
+            try:
+                self.api.shutdown()
+                self.api.server_close()
+            except Exception:
+                pass
+        fs = self.founder_svc
+        if fs is not None:
+            try:
+                fs.close()
+            except Exception:
+                pass
         try:
             self.runner.awdl_release()                       # give AWDL back if the guard took it
         except Exception:
@@ -542,45 +593,5 @@ class Agent:
 
 
 def up(a):
-    hm = home.Home()
-    node = hm.node()
-    if a.insecure and node is None:
-        node = dict(role="coordinator" if not a.coordinator else "worker", network="insecure",
-                    name=a.name or home.default_name(), model=a.model or M.default_model_name(),
-                    node_port=a.port or home.DEFAULT_NODE_PORT)
-    if node is None:
-        print("This Mac is not part of a swarm yet.\n  First Mac:   ./swarm init\n  Other Macs:  ./swarm join <invite>")
-        return 2
-    if a.model:
-        node = dict(node, model=a.model)
-    if not node.get("model"):
-        print("No model is set. Pass --model, or set TARGET_MODEL in models.env.")
-        return 2
-    pid = hm.lock()
-    if pid is not None:
-        print("A node is already running on this Mac%s (state folder %s).\nStop it with Ctrl-C in its Terminal "
-              "window%s before starting another." % (" (pid %d)" % pid if pid else "", hm.dir,
-                                                    ", or `kill %d`," % pid if pid else ""))
-        return 5
-    agent = Agent(hm, node, a)
-    try:                                        # debugging aid: `kill -USR2 <pid>` writes every thread's stack
-        import faulthandler
-        agent._stacks = open(os.path.join(hm.run, "stacks.log"), "w")
-        faulthandler.register(signal.SIGUSR2, file=agent._stacks, all_threads=True)
-    except Exception:
-        pass
-
-    def on_signal(signum, frame):
-        agent.stop.set()
-    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, on_signal)
-    try:
-        return agent.run()
-    except Exception as e:
-        agent.say("stopped because of an error: %s" % e)
-        agent.stop.set()
-        try:
-            agent.shutdown()
-        except Exception:
-            pass
-        raise
+    from . import control
+    return control.run(a, "up")
