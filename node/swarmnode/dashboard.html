@@ -276,7 +276,8 @@ function render(s) {
     if (n.spare_for) { f.push("spare for layers " + n.spare_for[0] + "–" + n.spare_for[1]); }
     if (!n.layers && !n.spare_for) { f.push(n.online ? "holds nothing" : "offline"); }
     if (n.offered_bytes !== null && n.offered_bytes !== undefined) { f.push(gb(n.used_bytes || 0) + " of " + gb(n.offered_bytes)); }
-    if (n.rtt_ms !== null && n.rtt_ms !== undefined && n.online) { f.push(n.rtt_ms.toFixed(1) + " ms"); }
+    if (n.link && n.link.text && n.online) { f.push(n.link.text); }
+    else if (n.rtt_ms !== null && n.rtt_ms !== undefined && n.online) { f.push(n.rtt_ms.toFixed(1) + " ms"); }
     if (n.awdl && n.awdl !== "unknown") { f.push("AWDL " + n.awdl); }
     if (n.guard_stage !== null && n.guard_stage !== undefined) { f.push("guard: " + STAGES[Math.min(4, n.guard_stage)]); }
     if (!n.online && n.last_seen_s) { f.push("last seen " + Math.round(n.last_seen_s / 60) + " min ago"); }

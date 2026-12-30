@@ -147,6 +147,8 @@ class Agent:
         self.model = None
         self.runner = None
         self.info_lock = threading.Lock()
+        self.ifaces = []
+        self.look_ifaces()
 
     # ---- printing: lines above, one status line that is rewritten
     def say(self, text):
@@ -213,8 +215,21 @@ class Agent:
         ports = {str(s.slot): s.port for s in self.slots if s.port}
         return dict(name=self.node.get("name"), node_budget=int(self.node_budget), reasons=list(self.reasons),
                     has_model=bool(m["complete"]), model_id=m["id"], model_fp=m["fp"], model_why=m["why"],
-                    awdl_up=self.awdl_up, awdl_helper=self.awdl_helper, addrs=home.local_addresses(),
+                    awdl_up=self.awdl_up, awdl_helper=self.awdl_helper, addrs=self.addrs(), ifaces=self.ifaces,
                     ports=ports, guard=self.guard_kind, version=1, **home.machine_info())
+
+    def look_ifaces(self):
+        """Every interface address with a guess at its kind (links.py).  -> True if it changed."""
+        from . import links
+        new = links.interfaces(self.home)
+        if new != self.ifaces:
+            self.ifaces = new
+            return True
+        return False
+
+    def addrs(self):
+        mine = [i["addr"] for i in self.ifaces if i.get("kind") != "loopback"]
+        return mine or home.local_addresses()
 
     def push_info(self, only=None):
         with self.info_lock:
@@ -467,9 +482,17 @@ class Agent:
         self.say("Node %s is up%s. Press Ctrl-C to stop." % (
             node.get("name"), " (coordinator of network %s, model %s)" % (node.get("network"), m["id"])
             if self.is_coord else ", worker in network %s" % node.get("network")))
-        t_awdl = 0.0
+        t_awdl = t_if = 0.0
+        if_every = float(os.environ.get("SWARM_IFACE_S") or 3.0)
         while not self.stop.is_set():
             now = time.monotonic()
+            if now - t_if > if_every:                       # a cable plugged in or pulled, Wi-Fi changed
+                t_if = now
+                try:
+                    if self.look_ifaces():
+                        self.push_info()
+                except Exception:
+                    pass
             if now - t_awdl > 10.0:
                 t_awdl = now
                 try:

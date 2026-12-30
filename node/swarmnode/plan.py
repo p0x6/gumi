@@ -10,11 +10,18 @@ Rules, in order:
      whose budget is smaller than the slice plus working room (`margin`).
   2. The coordinator's own Mac first: it gets the first slice, so the embedding and the token
      loop start locally and its slice costs no network round trip.
-  3. As few other Macs as possible (each one adds a network round trip per token): the Macs
-     with the largest budgets are taken first, and only as many as are needed.
+  3. As few other Macs as possible (each one adds a network round trip per token).
+  4a. Among the sets of that many Macs that fit, the one with the lowest total link time per
+     token wins: the sum of the measured round trips between the coordinator and each other
+     Mac of the chain (data is relayed through the coordinator, never passed from worker to
+     worker, so a token costs one round trip per remote Mac and the ORDER of the remote Macs
+     along the chain does not change the cost; were workers ever to pass data directly, the
+     cost to minimise would be the links between consecutive slices instead).  A set is only
+     preferred over the largest-budgets choice when it is clearly faster (20% and 0.5 ms).
   4. Among the chosen Macs the cuts minimise the fullest Mac's share of its own budget, which
      is "proportional to budgets" made exact for layers of unequal size.
 """
+import itertools
 import math
 
 from .home import fmt_gb
@@ -62,8 +69,19 @@ class Extra:
         self.node, self.slice, self.nbytes, self.kind = node, slice_idx, nbytes, kind
 
 
+UNKNOWN_RTT_MS = 5.0   # a Mac whose link has not been measured yet
+
+
+def link_ms(nodes):
+    """Per-token link time of a chain over these Macs: one round trip per Mac that is not the
+    coordinator's own."""
+    return round(sum((n.rtt_ms if n.rtt_ms is not None else UNKNOWN_RTT_MS) for n in nodes if not n.local), 3)
+
+
 class Plan:
-    def __init__(self, ok, slices=(), extras=(), message="", need=0, offered=0, missing=0, reasons=None, names=None):
+    def __init__(self, ok, slices=(), extras=(), message="", need=0, offered=0, missing=0, reasons=None, names=None,
+                 link_ms=None):
+        self.link_ms = link_ms          # measured network round trips per token, summed over the chain (ms)
         self.ok, self.slices, self.extras = ok, list(slices), list(extras)
         self.message, self.need, self.offered, self.missing = message, need, offered, missing
         self.reasons = reasons or {}
@@ -101,6 +119,7 @@ class Plan:
 
     def as_dict(self):
         return dict(ok=self.ok, text=self.text(), need=self.need, offered=self.offered, missing=self.missing,
+                    link_ms=self.link_ms,
                     slices=[dict(node=s.node, layers=[s.a, s.b], bytes=s.nbytes) for s in self.slices],
                     extras=[dict(node=e.node, slice=e.slice, bytes=e.nbytes, kind=e.kind) for e in self.extras])
 
@@ -151,10 +170,22 @@ def make_plan(layout, nodes, margin=MARGIN, redundancy="auto", keep=None):
     order = sorted(usable, key=lambda n: (not n.local, -n.budget, n.id))
     total_need = need_bytes(layout, 0, layout.n_layers, margin)
     chosen = cuts = None
+    have_local = bool(order) and order[0].local
     for k in range(1, len(order) + 1):
-        c = _split(layout, [n.budget for n in order[:k]], margin)
-        if c is not None:
-            chosen, cuts = order[:k], c
+        best = None
+        # sets of k Macs in the order "coordinator's own, then largest budgets": the first that
+        # fits is the largest-budgets choice; a later one replaces it only if clearly faster
+        for combo in itertools.islice(itertools.combinations(order, k), 400):
+            if have_local and not combo[0].local:
+                continue
+            c = _split(layout, [n.budget for n in combo], margin)
+            if c is None:
+                continue
+            cost = link_ms(combo)
+            if best is None or cost < 0.8 * best[0] - 0.5:
+                best = (cost, list(combo), c)
+        if best is not None:
+            chosen, cuts = best[1], best[2]
             break
     if keep is not None and keep.ok and chosen is not None:
         # The arrangement in force stays (same Macs, same cuts) while every one of its Macs can
@@ -162,7 +193,9 @@ def make_plan(layout, nodes, margin=MARGIN, redundancy="auto", keep=None):
         # chain, or the first slice coming home to the coordinator's own Mac.
         by = {n.id: n for n in usable}
         if all(s.node in by and need_bytes(layout, s.a, s.b, margin) <= by[s.node].budget for s in keep.slices):
-            fresh_better = len(chosen) < len(keep.slices) or (chosen[0].local and not by[keep.slices[0].node].local)
+            kept = [by[s.node] for s in keep.slices]
+            fresh_better = (len(chosen) < len(keep.slices) or (chosen[0].local and not kept[0].local)
+                            or (len(chosen) == len(kept) and link_ms(chosen) < 0.7 * link_ms(kept) - 2.0))
             if not fresh_better:
                 chosen = [by[s.node] for s in keep.slices]
                 cuts = [0] + [s.b for s in keep.slices]
@@ -184,7 +217,8 @@ def make_plan(layout, nodes, margin=MARGIN, redundancy="auto", keep=None):
         return Plan(False, message="\n".join([head] + lines), need=total_need, offered=offered, missing=missing,
                     reasons=reasons, names=names)
     slices = [Assign(n.id, a, b, layout.slice_bytes(a, b)) for n, a, b in zip(chosen, cuts[:-1], cuts[1:])]
-    plan = Plan(True, slices, need=total_need, offered=sum(n.budget for n in usable), reasons=reasons, names=names)
+    plan = Plan(True, slices, need=total_need, offered=sum(n.budget for n in usable), reasons=reasons, names=names,
+                link_ms=link_ms(chosen))
     if redundancy != "none":
         _redundancy(plan, layout, usable, margin, only_spare=(redundancy == "spare"))
     return plan
@@ -229,4 +263,6 @@ def better(new, cur, local=None):
         return len(new.slices) < len(cur.slices)
     if local is not None and new.nodes()[0] == local and cur.nodes()[0] != local:
         return True
+    if new.link_ms is not None and cur.link_ms is not None and new.link_ms < 0.7 * cur.link_ms - 2.0:
+        return True                     # the same number of Macs over clearly faster links
     return len(new.extras) > len(cur.extras)

@@ -195,7 +195,14 @@ def render_status(d, age=None):
     if age is not None:
         out.append("(the coordinator cannot be reached from this Mac; this is what it sent %.0f s ago)" % age)
     if d.get("serving"):
-        out.append("Serving%s: %s" % (" (answering now)" if d.get("busy") else "", d.get("plan")))
+        cv = d.get("conversations") or {}
+        act = cv.get("active") or 0
+        out.append("Serving%s: %s" % ((" (answering %d at once, %.1f tokens/s together)" % (act, cv.get("aggregate_tok_s") or 0)
+                                       if act > 1 else " (answering now)") if d.get("busy") else "", d.get("plan")))
+        if cv:
+            out.append("Conversations: %d active, %d waiting, %d kept (state about %s of %s allowed); at most %d at once" % (
+                act, cv.get("waiting") or 0, cv.get("kept") or 0, fmt_gb(cv.get("state_bytes_est") or 0),
+                fmt_gb(cv.get("state_budget_bytes") or 0), cv.get("max_active") or 1))
     else:
         out.append("NOT SERVING: %s" % (d.get("problem") or "starting"))
     last = d.get("last")
@@ -208,13 +215,15 @@ def render_status(d, age=None):
     if d.get("api"):
         out.append("HTTP endpoint: http://%s/v1" % d["api"])
     out.append("")
-    hdr = ("Mac", "role", "layers", "memory used / offered", "round trip", "AWDL", "guard")
+    hdr = ("Mac", "role", "layers", "memory used / offered", "link", "AWDL", "guard")
     rows = [hdr]
     for n in d.get("nodes", []):
         held = ", ".join("%d–%d%s" % (h["layers"][0], h["layers"][1],
                                       "" if h["role"] == "primary" else " (%s)" % h["role"]) for h in n.get("held", []))
         mem = "%s / %s" % (fmt_gb(n.get("mem_used") or 0), fmt_gb(n["mem_offered"])) if n.get("mem_offered") is not None else "-"
         rtt = "%.1f ms" % n["rtt_ms"] if n.get("rtt_ms") is not None else "-"
+        if n.get("path") and n["path"].get("text"):            # the measured path the chain uses: "Thunderbolt 0.4 ms"
+            rtt = n["path"]["text"] + ("" if n["path"].get("measured") or n["path"].get("kind") == "loopback" else " (not measured)")
         rows.append((n["name"], n["role"], held or "-", mem, rtt if n.get("connected") else "-",
                      n.get("awdl", "n/a") + (" (helper)" if n.get("awdl_helper") else ""), n.get("stage_name") or "-"))
     w = [max(len(str(r[i])) for r in rows) for i in range(len(hdr))]

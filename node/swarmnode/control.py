@@ -49,6 +49,29 @@ REASON_WORDS = dict(settling="it just woke up", lid_closed="the lid is closed", 
                     thermal="it is hot", quit="you asked it to quit")
 
 
+def _link_row(path):
+    """The path the chain uses to a Mac, for the app: {"kind","text","rtt_ms","worst_ms","measured"}."""
+    if not path:
+        return None
+    return dict(kind=path.get("kind"), text=path.get("text"), rtt_ms=path.get("rtt_ms"), worst_ms=path.get("worst_ms"),
+                measured=bool(path.get("measured")), via=path.get("via"),
+                candidates=[dict(kind=x.get("kind"), rtt_ms=x.get("rtt_ms"), worst_ms=x.get("worst_ms"), ok=x.get("ok"),
+                                 in_use=x.get("in_use")) for x in path.get("candidates") or []])
+
+
+def _conv_row(cv):
+    """Conversations, for the app: counts and sizes only."""
+    if not cv:
+        return None
+    keep = ("active", "waiting", "kept", "max_active", "max_kept", "max_waiting", "state_bytes_est", "state_budget_bytes",
+            "per_conversation_bytes", "per_token_bytes", "aggregate_tok_s", "answers", "tokens", "evicted")
+    out = {k: cv.get(k) for k in keep}
+    out["list"] = [dict(id=x["id"], active=x["active"], tokens=x["tokens"], state_bytes_est=x["state_bytes_est"],
+                        state_bytes_measured=x.get("state_bytes_measured"), idle_s=x.get("idle_s"), tok_s=x.get("tok_s"))
+                   for x in cv.get("list") or []]
+    return out
+
+
 class ApiError(Exception):
     def __init__(self, status, code, text, **extra):
         super().__init__(text)
@@ -206,6 +229,7 @@ class Control:
                            role="coordinator" if n["role"].startswith("coordinator") else "worker",
                            layers=prim, spare_for=spare, offered_bytes=n.get("mem_offered"), used_bytes=n.get("mem_used"),
                            rtt_ms=n.get("rtt_ms"), awdl={"up": "up", "down": "down"}.get(n.get("awdl"), "unknown"),
+                           link=_link_row(n.get("path")),
                            guard_stage=n.get("stage"), chip=n.get("chip"),
                            last_seen_s=(0 if n["connected"] else
                                         (int(time.time() - n["last_seen"]) if n.get("last_seen") else None)))
@@ -220,7 +244,8 @@ class Control:
                     elif "model files" in x:
                         warnings.append(dict(code="model_missing", text="%s: %s" % (n["name"], x)))
             network.update(n_layers=cs.get("n_layers"), members=len(nodes), online=sum(1 for r in nodes if r["online"]))
-            plan = dict(text=cs.get("plan") or cs.get("problem"), missing_bytes=int(cs.get("missing") or 0))
+            plan = dict(text=cs.get("plan") or cs.get("problem"), missing_bytes=int(cs.get("missing") or 0),
+                        link_ms_per_token=cs.get("link_ms_per_token"))
             if plan["missing_bytes"]:
                 warnings.append(dict(code="not_enough_memory", text="Not enough memory for the model: %s is missing. "
                                      "Add a Mac, or free memory on one (close large apps, plug it in)." %
@@ -286,6 +311,7 @@ class Control:
         self._download_progress(dl, minfo)
         return dict(version=VERSION, state=state, state_detail=detail, me=me, network=network, nodes=nodes, plan=plan,
                     last_answer=last, api=api, warnings=warnings, busy=busy, model_download=dl,
+                    conversations=_conv_row((cs or {}).get("conversations")),
                     join_pending=self.join_pending, settings=dict(self.settings))
 
     # ================================================================== actions

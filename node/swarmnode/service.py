@@ -232,6 +232,17 @@ class Service:
         self.conv_base = int(_f("SWARM_CONV_BASE_MB", 64) * 1e6)
         self.conv_per_token = int(_f("SWARM_CONV_PER_TOKEN_KB", 20) * 1e3)
         self.state_budget = int(_f("SWARM_CONV_STATE_MB", 1024) * 1e6)
+        # paths
+        import weakref
+        from . import links
+        self.paths = {}                 # device -> {"cands": {key: record}, "best": key}
+        self.path_gen = 0               # goes up when any Mac's best path changes
+        self.path_kick = True           # probe now
+        self.probed_at = None
+        self.probe_s = _f("SWARM_PROBE_S", 30.0)
+        self.iface_s = _f("SWARM_IFACE_S", 3.0)
+        self.own_ifaces = links.interfaces(hm)
+        self._sock_path = weakref.WeakKeyDictionary()
         self.tok_stamps = collections.deque(maxlen=8192)   # when each token (of any conversation) was made
         self.served = dict(answers=0, tokens=0, evicted=0, peak_active=0)
         self.problem = "starting"
@@ -256,7 +267,7 @@ class Service:
 
     # ================================================================== lifecycle
     def start(self):
-        for fn in (self._house_loop, self._engine_loop):
+        for fn in (self._house_loop, self._engine_loop, self._path_loop):
             threading.Thread(target=fn, daemon=True, name=fn.__name__).start()
         threading.Thread(target=self._accept_loop, args=(self.local_sock,), daemon=True).start()
         if self.accepting:
@@ -395,6 +406,13 @@ class Service:
         if t == "node":
             first = not link.info
             old = (link.info.get("node_budget"), link.info.get("has_model"))
+            if link.slot == 0 and link.device != self.local_device:
+                a0 = {i.get("addr") for i in link.info.get("ifaces") or []}
+                a1 = {i.get("addr") for i in h.get("ifaces") or []}
+                if a0 != a1:
+                    link.info = h
+                    self._path_gone(link.device, ["out:" + a for a in a0 - a1], "that link went away")
+                    self.path_kick = True
             link.info = h
             self._name(link.device)
             if first and link.slot == 0:
@@ -436,6 +454,11 @@ class Service:
         if t == "lists":
             if self.net.sec is not None:
                 self.net.sec.install_lists(h.get("crl"), h.get("roles"))
+            return
+        if t == "dialback_fail":                            # it could not reach the address we named
+            box = self.data_waits.get(h.get("nonce"))
+            if box is not None:
+                box[0].set()
             return
         if t == "renew_req":
             self._renew_for(link, h)
@@ -621,6 +644,22 @@ class Service:
             link = self.links.get((device, slot))
         if link is None or not link.alive:
             raise OSError("no link to %s" % device)
+        best = self._best(device) if device != self.local_device else None
+        if best is not None:                                 # the fastest measured path to that Mac
+            try:
+                sock = self._open_path(device, slot, best["mode"], best["host"], min(timeout, 1.0))
+                with self.lock:
+                    self._sock_path[sock] = best["key"]
+                return sock
+            except Exception:                                # it died since it was measured: the old way, now
+                self._path_gone(device, [best["key"]], "it stopped answering")
+        sock = self._dial_data_link(link, device, timeout)
+        with self.lock:
+            self._sock_path[sock] = "link"
+        return sock
+
+    def _dial_data_link(self, link, device, timeout):
+        """The way of the standing link (whoever opened it)."""
         if link.direction == "out":
             sock, _ = self.net.connect(link.peer_addr, expect=device if self.net.sec else None, timeout=timeout)
             return sock
@@ -635,6 +674,242 @@ class Service:
         if box[1] is None:
             raise OSError("%s did not open a data connection in time" % device)
         return box[1]
+
+    # ================================================================== paths: the fastest link to each Mac
+    # Every Mac reports all its interface addresses (links.py).  For each other Mac the candidates are
+    #   out:<its address>      the coordinator dials that address of the Mac
+    #   in:<our address>       the Mac dials that address of the coordinator (asked over the link)
+    # Each is measured with a few pings over a real authenticated connection of the same kind the
+    # chain uses; the lowest median wins and is what _dial_data uses for the chain's connections.
+    def path_key_of(self, sock):
+        with self.lock:
+            return self._sock_path.get(sock)
+
+    def _open_path(self, device, slot, mode, host, timeout):
+        with self.lock:
+            link = self.links.get((device, slot))
+        if link is None or not link.alive:
+            raise OSError("no link to %s" % device)
+        if mode == "out":
+            port = (link.info.get("ports") or {}).get(str(slot)) or (link.info.get("port") if slot == link.slot else None)
+            if not port:
+                raise OSError("no port known for %s" % device)
+            sock, _ = self.net.connect((host, int(port)), expect=device if self.net.sec else None, timeout=timeout)
+            return sock
+        nonce = secrets.token_hex(8)
+        box = [threading.Event(), None]
+        self.data_waits[nonce] = box
+        try:
+            link.send({"t": "dialback", "nonce": nonce, "via": [host, self.port]})
+            box[0].wait(timeout + 1.0)
+        finally:
+            self.data_waits.pop(nonce, None)
+        if box[1] is None:
+            raise OSError("%s did not connect to %s in time" % (device, host))
+        return box[1]
+
+    def _ping_path(self, device, mode, host, n=6):
+        """-> (median ms, worst ms) of n-1 small request/reply exchanges on a fresh connection."""
+        sock = self._open_path(device, 0, mode, host, 1.5)
+        try:
+            sock.settimeout(2.0)
+            wire.send_msg(sock, {"t": "hello", "v": wire.VERSION})
+            while True:
+                h, _ = wire.recv_msg(sock)
+                if h.get("t") == "hello_ack":
+                    break
+                if h.get("t") == "hello_nak":
+                    raise OSError("refused")
+            ts = []
+            for _ in range(n):
+                t0 = time.perf_counter()
+                wire.send_msg(sock, {"t": "ping"})
+                while True:
+                    h, _ = wire.recv_msg(sock)
+                    if h.get("t") == "pong":
+                        break
+                ts.append((time.perf_counter() - t0) * 1e3)
+            ts = sorted(ts[1:])                              # the first one pays for warming the connection
+            return ts[len(ts) // 2], ts[-1]
+        finally:
+            netio.close(sock)
+
+    def _cands(self, link):
+        info = link.info
+        theirs = info.get("ifaces")
+        if theirs is None:
+            theirs = [dict(addr=a, kind="other") for a in info.get("addrs") or []]
+        out = {}
+        for i in theirs:
+            if i.get("kind") != "loopback" and i.get("addr"):
+                out["out:" + i["addr"]] = ("out", i["addr"], i.get("kind") or "other")
+        if self.accepting:
+            for i in self.own_ifaces:
+                if i.get("kind") != "loopback":
+                    out["in:" + i["addr"]] = ("in", i["addr"], i.get("kind") or "other")
+        return out
+
+    def _probe_device(self, link):
+        device = link.device
+        cands = self._cands(link)
+        res = {}
+
+        def one(key, mode, host):
+            try:
+                res[key] = self._ping_path(device, mode, host)
+            except Exception:
+                res[key] = None
+        ths = [threading.Thread(target=one, args=(k,) + v[:2], daemon=True) for k, v in cands.items()]
+        for t in ths:
+            t.start()
+        for t in ths:
+            t.join(8.0)
+        now = time.monotonic()
+        with self.lock:
+            p = self.paths.setdefault(device, dict(cands={}, best=None))
+            for k in [k for k in p["cands"] if k not in cands]:
+                del p["cands"][k]
+            for k, (mode, host, kind) in cands.items():
+                r = p["cands"].setdefault(k, dict(key=k, mode=mode, host=host, kind=kind, ok=False, rtt_ms=None,
+                                                  worst_ms=None, at=None, fails=0))
+                r["kind"] = kind
+                got = res.get(k)
+                if got is None:
+                    r["fails"] += 1
+                    r.update(ok=False, at=now)
+                else:
+                    r.update(ok=True, rtt_ms=round(got[0], 3), worst_ms=round(got[1], 3), at=now, fails=0)
+        self._choose(device)
+
+    def _choose(self, device, why=None):
+        """Pick the reachable path with the lowest median.  The one in use is kept unless another
+        is clearly better (20% and 0.1 ms), so two similar links do not take turns."""
+        with self.lock:
+            p = self.paths.get(device)
+            if p is None:
+                return
+            ok = [r for r in p["cands"].values() if r["ok"]]
+            cur = p["cands"].get(p["best"])
+            if not ok:
+                new = None
+            else:
+                b = min(ok, key=lambda r: (r["rtt_ms"], r["mode"] != "out", r["key"]))
+                if cur is not None and cur["ok"] and not b["rtt_ms"] < 0.8 * cur["rtt_ms"] - 0.1:
+                    b = cur
+                new = b["key"]
+            if new == p["best"]:
+                return
+            old, p["best"] = cur, new
+            self.path_gen += 1
+            nr = p["cands"].get(new)
+        from . import links
+        if nr is not None:
+            self.note("%s: using %s%s" % (self._name(device), links.describe(nr["kind"], nr["rtt_ms"]),
+                                          " (was %s%s)" % (links.describe(old["kind"], old["rtt_ms"]),
+                                                           ": " + why if why else "") if old is not None else ""))
+        elif old is not None:
+            self.note("%s: no measured path left (%s); using its standing connection" % (self._name(device), why or "none answers"))
+        self._changed_paths()
+
+    def _changed_paths(self):
+        pass
+
+    def _best(self, device):
+        with self.lock:
+            p = self.paths.get(device)
+            return dict(p["cands"][p["best"]]) if p and p["best"] in p["cands"] else None
+
+    def _best_map(self):
+        with self.lock:
+            return {d: p["best"] for d, p in self.paths.items() if p["best"]}
+
+    def _path_gone(self, device, keys, why):
+        """These paths cannot be used any more (the interface went away, or a dial over one
+        failed): choose again now and tell every Coordinator, so connections on them are dropped
+        and dialled over what is left without waiting for a time-out."""
+        with self.lock:
+            p = self.paths.get(device)
+            if p is None:
+                return
+            hit = [k for k in keys if k in p["cands"]]
+            for k in hit:
+                p["cands"][k]["ok"] = False
+            was_best = p["best"] in hit
+            convs = [v.co for v in self.convs.values() if v.co is not None]
+        if not hit:
+            return
+        self._choose(device, why)
+        if self.chain is not None:
+            convs.append(self.chain)
+        for co in convs:
+            for k in hit:
+                co.path_dead(device, k)
+        self.path_kick = True
+        return was_best
+
+    def _path_loop(self):
+        from . import links
+        last = last_own = 0.0
+        while not self.stop.wait(0.2):
+            now = time.monotonic()
+            try:
+                if now - last_own >= self.iface_s:
+                    last_own = now
+                    own = links.interfaces(self.home)
+                    if [i["addr"] for i in own] != [i["addr"] for i in self.own_ifaces]:
+                        gone = {i["addr"] for i in self.own_ifaces} - {i["addr"] for i in own}
+                        self.own_ifaces = own
+                        with self.lock:
+                            devs = list(self.paths)
+                        for d in devs:
+                            self._path_gone(d, ["in:" + a for a in gone], "a link of this Mac went away")
+                        self.path_kick = True
+                if not (self.path_kick or now - last >= self.probe_s):
+                    continue
+                self.path_kick, last = False, now
+                with self.lock:
+                    links_ = [l for (d, s), l in self.links.items() if s == 0 and l.ready() and d != self.local_device]
+                    for d in [d for d in self.paths if (d, 0) not in self.links]:
+                        del self.paths[d]
+                for l in links_:
+                    self._probe_device(l)
+                self.probed_at = time.monotonic()
+            except Exception as e:
+                self.events.append((time.time(), "internal (paths): %s" % e))
+
+    def _repath(self, co):
+        """Between answers, in the thread that owns `co`: move its connections to better paths."""
+        if getattr(co, "path_seen", None) == self.path_gen:
+            return
+        co.path_seen = self.path_gen
+        try:
+            n = co.repath(self._best_map())
+            if n:
+                self.events.append((time.time(), "moved %d connection%s to a faster path" % (n, "" if n == 1 else "s")))
+        except Exception as e:
+            self.events.append((time.time(), "path change: %s" % e))
+
+    def path_status(self, device, link):
+        from . import links
+        if device == self.local_device:
+            return dict(kind="loopback", label="this Mac", rtt_ms=round(link.rtt, 2) if link.rtt is not None else None,
+                        text="this Mac", via=None, mode=None, worst_ms=None, measured=False, candidates=[])
+        now = time.monotonic()
+        with self.lock:
+            p = self.paths.get(device) or dict(cands={}, best=None)
+            cands = [dict(r) for r in p["cands"].values()]
+            best = dict(p["cands"][p["best"]]) if p["best"] in p["cands"] else None
+        rows = [dict(kind=r["kind"], label=links.label(r["kind"]), via=r["host"], mode=r["mode"], ok=r["ok"],
+                     rtt_ms=r["rtt_ms"], worst_ms=r["worst_ms"],
+                     age_s=round(now - r["at"], 1) if r["at"] is not None else None, in_use=best is not None and r["key"] == best["key"])
+                for r in sorted(cands, key=lambda r: (not r["ok"], r["rtt_ms"] if r["rtt_ms"] is not None else 1e9, r["key"]))]
+        if best is None:
+            rtt = round(link.rtt, 2) if link.rtt is not None else None
+            return dict(kind="other", label="network", rtt_ms=rtt, worst_ms=None, via=link.peer_addr[0], mode=None,
+                        text=links.describe("other", rtt), measured=False, candidates=rows)
+        return dict(kind=best["kind"], label=links.label(best["kind"]), rtt_ms=best["rtt_ms"], worst_ms=best["worst_ms"],
+                    via=best["host"], mode=best["mode"], text=links.describe(best["kind"], best["rtt_ms"]),
+                    measured=True, candidates=rows)
 
     # ================================================================== the planner's view
     def views(self, now=None):
@@ -660,9 +935,11 @@ class Service:
             if l.leaving:
                 why = "is leaving"
             slots = sum(1 for (d, s), x in links.items() if d == device and x.ready())
+            best = self._best(device)
+            rtt = 0.0 if device == self.local_device else (best["rtt_ms"] if best is not None else l.rtt)
             out.append(P.NodeView(device, info.get("name") or device, info.get("node_budget") or 0, ok_model,
                                   stage, l.intake, device == self.local_device, g.get("risk"), slots, why,
-                                  l.rtt, connected))
+                                  rtt, connected))
         return out
 
     def _fits(self, rep, layers):
@@ -720,13 +997,17 @@ class Service:
         idx = {tuple(s.layers): i for i, s in enumerate(slices)}
         extras = [P.Extra(d, idx[tuple(ly)], slices[idx[tuple(ly)]].nbytes, "standby" if role == "standby" else "spare")
                   for d, ly, role, _ in arr if role != "primary" and tuple(ly) in idx]
-        names = {v.id: v.name for v in self.views()}
-        return P.Plan(True, slices, extras, names=names)
+        views = self.views()
+        names = {v.id: v.name for v in views}
+        by = {v.id: v for v in views}
+        return P.Plan(True, slices, extras, names=names,
+                      link_ms=P.link_ms([by[x.node] for x in slices]) if all(x.node in by for x in slices) else None)
 
     def _idle(self):
         co = self.chain
         if co is not None:
             try:
+                self._repath(co)
                 co.idle(0.02)
             except Exception as e:
                 self.note("the layout stopped working while idle: %s" % e)
@@ -892,7 +1173,7 @@ class Service:
         try:
             co = ChainCoordinator(chain, others if shadow else (), () if shadow else others, cfg,
                                   sec=self.net.sec, dialer=self._dial_data, fits=self._fits, top_k=self.top_k,
-                                  grace_s=self.grace_s, log=self._chain_note)
+                                  grace_s=self.grace_s, log=self._chain_note, path_key=self.path_key_of)
         except Exception as e:
             self.note("could not start the chain: %s" % e)
             self._mark_failed(e)
@@ -992,7 +1273,7 @@ class Service:
         cfg = Cfg(**dict(self.cfg_kw, shadow=shadow, hedge=shadow))
         return ChainCoordinator([pin(d, a) for d, a in prim], others if shadow else (), () if shadow else others,
                                 cfg, sec=self.net.sec, dialer=self._dial_data, fits=self._fits, top_k=self.top_k,
-                                grace_s=self.grace_s)
+                                grace_s=self.grace_s, path_key=self.path_key_of)
 
     # ---- conversations
     def _est(self, conv):
@@ -1138,6 +1419,7 @@ class Service:
         try:
             if conv.gen != self.plan_gen:
                 raise Superseded("the layout changed")
+            self._repath(co)
             co.idle(0.01)
         except Exception:
             self._close_chain(conv)
@@ -1237,6 +1519,8 @@ class Service:
                 if co is None:
                     co = self._conv_chain(conv, first=not attempts)
                 co.sample = sample
+                if not gen:
+                    self._repath(co)                         # between answers, never inside one
                 r = self._feed(co, ids + gen)
                 if reused is None:
                     reused = r
@@ -1467,6 +1751,7 @@ class Service:
                 role="coordinator + worker" if device == self.local_device else "worker",
                 connected=l.ready(), via=self._via(l), held=held, mem_used=used,
                 mem_offered=info.get("node_budget"), rtt_ms=round(l.rtt, 2) if l.rtt is not None else None,
+                path=self.path_status(device, l), ifaces=info.get("ifaces"),
                 awdl=("up" if info.get("awdl_up") else "down") if info.get("awdl_up") is not None else "n/a",
                 awdl_helper=bool(info.get("awdl_helper")), stage=stage, stage_name=STAGES[min(stage, 4)],
                 chip=info.get("chip"), os=info.get("os"), has_model=bool(info.get("has_model")), warnings=warn))
@@ -1474,6 +1759,7 @@ class Service:
             if device not in seen and device != self.local_device:
                 nodes.append(dict(device=device, name=p.get("name") or device, role="worker", connected=False,
                                   via=None, held=[], mem_used=0, mem_offered=None, rtt_ms=None, awdl="n/a",
+                                  path=None, ifaces=None,
                                   awdl_helper=False, stage=None, stage_name="not connected", chip=None, os=None,
                                   has_model=None, last_seen=p.get("last_seen"),
                                   warnings=["revoked" if p.get("revoked") else "not connected"]))
@@ -1485,6 +1771,8 @@ class Service:
                     coordinator=self.node.get("name"), serving=co is not None, busy=self.busy, waiting=self.waiting,
                     conversations=self.conversations(),
                     plan=plan.text() if plan is not None else None, problem=None if co is not None else self.problem,
+                    link_ms_per_token=getattr(plan, "link_ms", None) if plan is not None else None,
+                    paths_probed_s_ago=round(time.monotonic() - self.probed_at, 1) if self.probed_at else None,
                     layout_source=self.layout.source, model_bytes=self.layout.total,
                     last=self.last_stats, api=self.api_addr, secure=self.net.secure, nodes=nodes,
                     building=self.building, missing=0 if co is not None else self.missing,

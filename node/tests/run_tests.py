@@ -689,6 +689,157 @@ def concurrency_throughput_with_real_timings(c):
              one["aggregate_tok_s"], one["ideal_tok_s"]))
 
 
+# =========================================================================== the fastest link
+IFCONFIG_SAMPLE = """lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384
+\tinet 127.0.0.1 netmask 0xff000000
+en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\tether a0:b1:c2:d3:e4:f5
+\tinet 192.168.1.10 netmask 0xffffff00 broadcast 192.168.1.255
+\tstatus: active
+en1: flags=8963<UP,BROADCAST,SMART,RUNNING,PROMISC,SIMPLEX,MULTICAST> mtu 1500
+\tstatus: active
+en5: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\tinet 10.0.0.7 netmask 0xffffff00 broadcast 10.0.0.255
+\tstatus: active
+en6: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\tinet 10.9.9.9 netmask 0xffffff00 broadcast 10.9.9.255
+\tstatus: inactive
+awdl0: flags=8943<UP,BROADCAST,RUNNING,PROMISC,SIMPLEX,MULTICAST> mtu 1500
+\tinet 169.254.77.1 netmask 0xffff0000
+\tstatus: active
+bridge0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\tinet 169.254.12.7 netmask 0xffff0000 broadcast 169.254.255.255
+\tmember: en1 flags=3<LEARNING,DISCOVER>
+\tstatus: active
+"""
+PORTS_SAMPLE = """
+Hardware Port: Wi-Fi
+Device: en0
+Ethernet Address: a0:b1:c2:d3:e4:f5
+
+Hardware Port: Thunderbolt 1
+Device: en1
+Ethernet Address: 36:aa:bb:cc:dd:01
+
+Hardware Port: USB 10/100/1000 LAN
+Device: en5
+Ethernet Address: 00:e0:4c:68:00:01
+
+Hardware Port: Thunderbolt Bridge
+Device: bridge0
+Ethernet Address: 36:aa:bb:cc:dd:01
+"""
+
+
+def set_ifaces(mac, spec):
+    tmp = os.path.join(mac.home, "test-ifaces.tmp")
+    with open(tmp, "w") as f:
+        f.write(spec)
+    os.replace(tmp, os.path.join(mac.home, "test-ifaces"))
+
+
+def node_of(st, name):
+    return [n for n in st["nodes"] if n["name"] == name][0]
+
+
+@test(fast=True)
+def links_and_paths(c):
+    """Interface kinds from (sample) macOS command output; two virtual Macs with a slow and a
+    fast link: the fast one is found by measuring, used for the chain's connections without
+    losing the conversation, and when it disappears in the middle of an answer the answer goes
+    on over the slow one; a firewalled Mac's paths are measured the other way round; the
+    planner prefers the Mac behind the faster link."""
+    from swarmnode import links as LK, plan as P
+    from swarmnode.model import Layout
+    got = {i["addr"]: i["kind"] for i in LK.from_text(IFCONFIG_SAMPLE, PORTS_SAMPLE)}
+    c.ok(got == {"192.168.1.10": "wifi", "10.0.0.7": "ethernet", "169.254.12.7": "thunderbolt"},
+         "sample ifconfig + networksetup text: Wi-Fi, Ethernet and the Thunderbolt Bridge are told apart; "
+         "loopback, AWDL and inactive interfaces are left out", got)
+    got = {i["addr"]: i["kind"] for i in LK.from_text(IFCONFIG_SAMPLE, "")}
+    c.ok(got["169.254.12.7"] == "thunderbolt" and got["192.168.1.10"] == "other" and LK.from_text("garbage\n\x00", "??") == [],
+         "without networksetup the bridge with a self-assigned address is still called Thunderbolt; nonsense gives nothing", got)
+    c.ok(LK.describe("thunderbolt", 0.42) == "Thunderbolt 0.4 ms" and LK.describe("wifi", 9.31) == "Wi-Fi 9.3 ms", "labels")
+    # the planner: same number of Macs, the faster link wins when it is clearly faster
+    lay = Layout([1000] * 12)
+    V = lambda i, b, rtt, local=False: P.NodeView(i, i, b, local=local, rtt_ms=rtt)      # noqa: E731
+    pl = P.make_plan(lay, [V("a", 7000, 0, True), V("b", 9000, 9.3), V("c", 7000, 0.4)])
+    c.ok(pl.nodes() == ["a", "c"] and pl.link_ms == 0.4, "planner: of two Macs that fit, the one behind the faster link", (pl.text(), pl.link_ms))
+    pl2 = P.make_plan(lay, [V("a", 7000, 0, True), V("b", 9000, 9.3), V("c", 3000, 0.4)])
+    c.ok(pl2.nodes() == ["a", "b"] and pl2.link_ms == 9.3, "planner: memory still comes first (the fast Mac is too small)", pl2.text())
+    pl3 = P.make_plan(lay, [V("a", 7000, 0, True), V("b", 9000, 9.3), V("c", 7000, 8.9)])
+    c.ok(pl3.nodes() == ["a", "b"], "planner: links that measure about the same do not change the choice", pl3.text())
+    keep = P.make_plan(lay, [V("a", 7000, 0, True), V("b", 9000, 9.3)], redundancy="none")
+    pl4 = P.make_plan(lay, [V("a", 7000, 0, True), V("b", 9000, 9.3), V("c", 7000, 0.4)], keep=keep, redundancy="none")
+    pl5 = P.make_plan(lay, [V("a", 7000, 0, True), V("b", 9000, 9.3), V("c", 7000, 8.9)], keep=keep, redundancy="none")
+    c.ok(pl4.nodes() == ["a", "c"] and P.better(pl4, keep, "a") and pl5.nodes() == ["a", "b"] and not P.better(pl5, keep, "a"),
+         "planner: a plan in force gives way to one over a clearly faster link (at an idle moment)", pl4.text())
+    w = World()
+    try:
+        env = dict(SWARM_PROBE_S=1.0, SWARM_IFACE_S=0.3)
+        delays = "127.0.2.=0.2,127.0.1.=4.0,127.0.0.=4.0"
+        a = w.found("mac-a", 8000, **env)
+        set_ifaces(a, "127.0.1.1=wifi")
+        a.up()
+        b = w.join(a, "mac-b", 9000, SWARM_TEST_ADDR_MS=delays, SWARM_TEST_COMPUTE_MS=1, **env)
+        set_ifaces(b, "127.0.1.2=wifi")
+        b.up()
+        cc = w.join(a, "mac-c", 2000, firewall="refuse", SWARM_TEST_ADDR_MS=delays, **env)
+        set_ifaces(cc, "127.0.1.3=wifi,127.0.2.3=thunderbolt")
+        cc.up()
+        st = w.wait_status(a, lambda s: serving(3, 2)(s) and node_of(s, "mac-b")["path"]["measured"]
+                           and node_of(s, "mac-c")["path"]["measured"], what="serving, paths measured")
+        pb, pc = node_of(st, "mac-b")["path"], node_of(st, "mac-c")["path"]
+        c.ok(pb["kind"] == "wifi" and any(x["ok"] and x["mode"] == "out" for x in pb["candidates"]) and 7.0 < pb["rtt_ms"] < 14 and pb["worst_ms"] >= pb["rtt_ms"]
+             and pb["text"].startswith("Wi-Fi "), "with only Wi-Fi the measured path is Wi-Fi, about 8 ms (median and worst)", pb)
+        c.ok(pc["mode"] == "in" and pc["via"] == "127.0.1.1" and pc["kind"] == "wifi" and
+             any(not x["ok"] and x["mode"] == "out" for x in pc["candidates"]),
+             "a Mac that cannot accept connections is measured over connections it opens to the coordinator", pc)
+        c.ok(node_of(st, "mac-a")["path"]["kind"] == "loopback" and node_of(st, "mac-b")["ifaces"] == [
+            {"addr": "127.0.1.2", "ifname": "test", "kind": "wifi"}], "status carries each Mac's interfaces and the coordinator's own path")
+        m1 = [{"role": "user", "content": "Tell me about links."}]
+        r1 = api_chat(a, m1, max_tokens=30)
+        rt1 = r1["swarm"]["timing"][1]["round_trip_ms"]
+        c.ok(r1["swarm"]["token_ids"] == reference_generate(r1["swarm"]["prompt_token_ids"], 30, MODEL) and rt1 > 8.0,
+             "over Wi-Fi the second slice's round trip includes the link (%.1f ms)" % rt1)
+        # the cable is plugged in: both ends get a second interface
+        set_ifaces(a, "127.0.1.1=wifi,127.0.2.1=thunderbolt")
+        set_ifaces(b, "127.0.1.2=wifi,127.0.2.2=thunderbolt")
+        st = w.wait_status(a, lambda s: node_of(s, "mac-b")["path"]["kind"] == "thunderbolt" and
+                           any("faster path" in e[1] for e in s["events"]), timeout=15, what="the Thunderbolt path chosen and connections moved")
+        pb = node_of(st, "mac-b")["path"]
+        c.ok(pb["rtt_ms"] < 3.0 and pb["text"].startswith("Thunderbolt ") and len([x for x in pb["candidates"] if x["ok"]]) >= 2,
+             "a new interface is measured within seconds and the faster path is chosen (%s)" % pb["text"], pb)
+        st = w.wait_status(a, lambda s: node_of(s, "mac-c")["path"]["kind"] == "thunderbolt", timeout=10, what="mac-c on Thunderbolt too")
+        c.ok(node_of(st, "mac-c")["path"]["via"] == "127.0.2.1", "the firewalled Mac now dials the coordinator's Thunderbolt address")
+        m2 = m1 + [{"role": "assistant", "content": r1["choices"][0]["message"]["content"]}, {"role": "user", "content": "more"}]
+        r2 = api_chat(a, m2, max_tokens=30)
+        rt2 = r2["swarm"]["timing"][1]["round_trip_ms"]
+        c.ok(r2["swarm"]["conversation"] == r1["swarm"]["conversation"] and
+             r2["usage"]["prompt_tokens_details"]["cached_tokens"] == len(r1["swarm"]["prompt_token_ids"]) + 29 and
+             r2["swarm"]["token_ids"] == reference_generate(r2["swarm"]["prompt_token_ids"], 30, MODEL),
+             "the conversation moved to the new path between answers with all of its state", r2["usage"])
+        c.ok(rt2 < rt1 - 5.0, "the same slice's round trip dropped from %.1f to %.1f ms" % (rt1, rt2))
+        # the cable is pulled in the middle of an answer
+        mark = len(a.output())
+
+        def pull():
+            set_ifaces(a, "127.0.1.1=wifi")
+            set_ifaces(b, "127.0.1.2=wifi")
+        r = stream_and(a, 250, 40, pull, prompt="A long answer please.")
+        c.ok(r["err"] is None and r["ids"] == reference_generate(r["prompt"], 250, MODEL),
+             "the fast link disappears mid-answer: the answer continues and equals the reference", (r["err"], r["notes"]))
+        log = a.output()[mark:]
+        c.ok("re-plan" not in log and not r["rec"] and "using Wi-Fi" in log and "was Thunderbolt" in log,
+             "no re-plan and no reload: the chain fell back to the Wi-Fi path by itself", log[-600:])
+        st = w.wait_status(a, lambda s: node_of(s, "mac-b")["path"]["kind"] == "wifi" and s["serving"], timeout=10, what="back on Wi-Fi")
+        r3 = api_chat(a, m1, max_tokens=10, user="after")
+        c.ok(r3["swarm"]["timing"][1]["round_trip_ms"] > 8.0 and st["link_ms_per_token"] is not None,
+             "afterwards answers run over Wi-Fi again (%.1f ms per round trip)" % r3["swarm"]["timing"][1]["round_trip_ms"])
+    finally:
+        w.close()
+
+
+
 # =========================================================================== M3
 def stream_and(mac, n_tokens, after, action, prompt="Tell me a long story."):
     """Start a streamed greedy answer; after `after` chunks run action() in the background.

@@ -6,6 +6,11 @@
               (greedy keeps asking for the single token)
   NeedReplan  raised out of the event loop when a slice has nobody left who could hold it,
               so the service can lay the model out again instead of waiting for a time-out
+  paths       the dialler picks the fastest measured path to a Mac; repath() moves an idle
+              connection onto a better one between answers (the new connection is made and
+              greeted first, then swapped in: the worker keeps the conversation's state, which
+              belongs to the session id, not to the connection); a path that goes away is
+              dropped at once and the worker is dialled again over what is left
 """
 import time
 
@@ -15,7 +20,7 @@ from . import home
 
 home.add_paths()
 from swarmchain import wire                                # noqa: E402
-from swarmchain.coordinator import Coordinator, Cfg, Hang, Superseded   # noqa: E402,F401
+from swarmchain.coordinator import Coordinator, Cfg, Hang, Superseded, Conn   # noqa: E402,F401
 from swarmchain import text as T                           # noqa: E402
 
 
@@ -39,8 +44,11 @@ class NeedReplan(RuntimeError):
 
 class ChainCoordinator(Coordinator):
     def __init__(self, chain, standbys=(), spares=(), cfg=None, sec=None, log=None, dialer=None,
-                 fits=None, top_k=64, grace_s=3.0):
+                 fits=None, top_k=64, grace_s=3.0, path_key=None):
         self._dialer = dialer
+        self._path_key = path_key       # path_key(sock) -> which path the dialler used for it
+        self.path_of = {}               # worker addr -> path of its current connection
+        self.repaths = 0
         self._fits = fits               # fits(rep, layers) -> may this worker be told to load them?
         self.top_k = int(top_k)
         self.sample = None              # None = greedy, else (temperature, top_p, seed)
@@ -55,19 +63,88 @@ class ChainCoordinator(Coordinator):
     def _dial(self, addr, timeout=3.0):
         if self._dialer is None:
             return super()._dial(addr, timeout)
-        return self._dialer(tuple(addr), timeout)
+        sock = self._dialer(tuple(addr), timeout)
+        if self._path_key is not None:
+            self.path_of[tuple(addr)] = self._path_key(sock)
+        return sock
 
-    # ---- messages on the chain's own connections, per worker: [sent, received]
-    def _send(self, rep, hdr, payload=b"", expect=True):
-        self.frames.setdefault(rep.addr, [0, 0])[0] += 1
-        return super()._send(rep, hdr, payload, expect)
+    def _drop(self, rep, why):
+        super()._drop(rep, why)
+        if self._dialer is not None and rep.addr in self.lost and self.cfg.rejoin_s:
+            self.lost[rep.addr] = time.time() + 0.05         # dial again at once: another path may be fine
 
     def _handle(self, ev):
+        if ev[0] == "pathdead":                              # from the service: this path to this Mac is gone
+            for rep in list(self.by_conn.values()):
+                if dev_of(rep.addr) == ev[1] and self.path_of.get(rep.addr) == ev[2]:
+                    self._drop(rep, "its link went away")
+            return None
         if ev[0] == "msg":
             rep = self.by_conn.get(ev[1])
             if rep is not None:
                 self.frames.setdefault(rep.addr, [0, 0])[1] += 1
         return super()._handle(ev)
+
+    def path_dead(self, device, key):
+        """Thread-safe."""
+        self.q.put(("pathdead", device, key))
+
+    def repath(self, best):
+        """BETWEEN ANSWERS, in this Coordinator's own thread: move every connection that is not on
+        the best path of its Mac (best: device -> path key) onto it.  Make before break: the new
+        connection is dialled and greeted while the old one stays in place; if anything about
+        the new one fails the old one simply stays.  -> number of connections moved."""
+        moved = 0
+        for rep in list(self.by_conn.values()):
+            want = best.get(dev_of(rep.addr))
+            if want is None or self.path_of.get(rep.addr) == want or rep.outstanding or rep in self.greeting:
+                continue
+            if rep.slice is not None and rep.slice.pending is not None:
+                continue                                     # a step is in flight on it: not now
+            sock = None
+            try:
+                sock = self._dialer(tuple(rep.addr), 2.0)
+                key = self._path_key(sock)
+                if key != want:                              # the dialler fell back: nothing gained
+                    raise OSError("the better path could not be used")
+                sock.settimeout(3.0)
+                wire.send_msg(sock, {"t": "hello", "v": wire.VERSION})
+                while True:
+                    h, _ = wire.recv_msg(sock)
+                    if h.get("t") == "hello_ack":
+                        break
+                    if h.get("t") == "hello_nak":
+                        raise OSError("refused")
+                if h.get("layers") != rep.layers:
+                    raise OSError("it holds other layers now")
+                sock.settimeout(None)
+            except Exception:
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+                continue
+            old = rep.conn
+            new = Conn(rep.addr, sock, self.q)
+            del self.by_conn[old]
+            self.by_conn[new] = rep
+            rep.conn = new
+            if self.sec is not None:
+                from swarmchain.secure import not_after
+                rep.device, rep.serial = self.sec.peer(sock)
+                rep.not_after = not_after(sock)
+            rep.last_heard = time.time()
+            old.close()                                      # its "eof" finds no replica and is ignored
+            self.path_of[rep.addr] = key
+            self.repaths += 1
+            moved += 1
+        return moved
+
+    # ---- messages on the chain's own connections, per worker: [sent, received]
+    def _send(self, rep, hdr, payload=b"", expect=True):
+        self.frames.setdefault(rep.addr, [0, 0])[0] += 1
+        return super()._send(rep, hdr, payload, expect)
 
     # ---- who may be given a slice
     def _candidates(self, s):
@@ -110,6 +187,9 @@ class ChainCoordinator(Coordinator):
                         s.layers[0], s.layers[1]), device=dev_of(P.addr), leaving=True)
                 continue
             since = self._holes.setdefault(s.idx, now)
+            if now - since >= self.grace_s and self.connecting and now - since < self.grace_s + 3.0:
+                continue                                     # a worker is being dialled again (perhaps over another
+                                                             # path): give that a moment before laying everything out anew
             if now - since >= self.grace_s:
                 raise NeedReplan("the Mac holding layers %d–%d went away" % (s.layers[0], s.layers[1]),
                                  device=self.last_device.get(s.idx))

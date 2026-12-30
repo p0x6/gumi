@@ -101,6 +101,12 @@ class NodeWorker(Worker):
         # Service._evict).  This is only the backstop for sessions nobody dropped.
         self.session_ttl = float(os.environ.get("SWARM_SESSION_TTL_S") or 1800.0)
         self.test_compute = float(os.environ.get("SWARM_TEST_COMPUTE_MS") or 0) / 1e3    # TEST ONLY
+        self.addr_ms = []                       # TEST ONLY: [(address prefix, one-way ms)]
+        for part in (os.environ.get("SWARM_TEST_ADDR_MS") or "").split(","):
+            if "=" in part:
+                self.addr_ms.append((part.split("=")[0].strip(), float(part.split("=")[1])))
+        self.dead_prefixes = set()
+        self.seen_addrs = set()
 
     def _sess(self, sid):
         s = self.sessions.get(sid)
@@ -117,10 +123,53 @@ class NodeWorker(Worker):
         holds the engine lock, so an emulated link would keep the emulated GPU busy.  Here the
         delayed reply goes through the connection's own delay queue instead and the engine is free
         for the next conversation, as with a real link."""
-        if out and (self.hop_delay or self.hop_jitter or self.stall_prob) and not (h.get("dm") or h.get("direct")):
-            c.send_later(self._delay(), r, payload)
-            return
+        if out and not (h.get("dm") or h.get("direct")):
+            d = self._cdelay(c)
+            if d or self.hop_delay or self.hop_jitter or self.stall_prob:
+                c.send_later(d + self._delay(), r, payload)
+                return
         super()._tx(c, h, r, payload, out)
+
+    # ---- TEST ONLY: links with different delays, and links that go away ---------------------------
+    # SWARM_TEST_ADDR_MS="127.0.2.=0.2,127.0.1.=4.65": one-way delay in ms for connections whose
+    # address at this end or at the far end starts with the prefix (a "network").
+    def _cdelay(self, c):
+        d = getattr(c, "t_delay", None)
+        if d is None:
+            d = 0.0
+            if self.addr_ms:
+                ends = []
+                for fn in (c.sock.getsockname, c.sock.getpeername):
+                    try:
+                        ends.append(fn()[0])
+                    except Exception:
+                        pass
+                c.t_ends = ends
+                for prefix, ms in self.addr_ms:
+                    if any(e.startswith(prefix) for e in ends):
+                        d = ms / 1e3
+                        break
+            c.t_delay = d
+        return d
+
+    def _addr_dead(self, host):
+        return any(host.startswith(p) for p in self.dead_prefixes)
+
+    def _ifaces_changed(self, old, new):
+        """A test interface disappeared: what a pulled cable does.  Connections over it end, and
+        nothing new is accepted on it or dialled over it."""
+        net = lambda a: a.rsplit(".", 1)[0] + "."            # noqa: E731
+        self.dead_prefixes = {net(a) for a in self.seen_addrs - set(new)} if self.addr_ms else set()
+        self.seen_addrs |= set(new)
+        if not self.dead_prefixes:
+            return
+        for c in list(self.conns):
+            self._cdelay(c)
+            if any(self._addr_dead(e) for e in getattr(c, "t_ends", [])):
+                try:
+                    c.sock.shutdown(2)
+                except OSError:
+                    pass
 
     def _apply(self, c, s, pos, iids, x, tokens, conf):
         if self.test_compute:                   # TEST ONLY: the stand-in takes as long as a real slice would,
@@ -167,7 +216,11 @@ class NodeWorker(Worker):
     def ctl(self, m):
         op = m.get("op")
         if op == "node_info":
+            old = [i.get("addr") for i in self.node_info.get("ifaces") or []]
             self.node_info = {k: v for k, v in m.items() if k not in ("op", "seq")}
+            new = [i.get("addr") for i in self.node_info.get("ifaces") or []]
+            if old != new:
+                self._ifaces_changed(old, new)
             self._tell_node()
         elif op == "coords":
             self.coord_addrs = [tuple(x) for x in m.get("addrs") or []]
@@ -225,7 +278,22 @@ class NodeWorker(Worker):
             time.sleep(back)
             back = min(back * 1.7, 5.0)
 
-    def _dialback(self, nonce):
+    def _dialback(self, nonce, via=None):
+        """Open another connection to the coordinator.  via = [host, port]: over exactly that
+        address of the coordinator (it is measuring, or has chosen, that path), nothing else."""
+        if via:
+            try:
+                if self._addr_dead(str(via[0])):
+                    raise OSError("that interface is gone")
+                self._attach((str(via[0]), int(via[1])), nonce=nonce, timeout=1.5)
+            except Exception:
+                c = self.monitor                             # say so: the coordinator need not wait for a time-out
+                if c is not None and not c.closed:
+                    try:
+                        c.send({"t": "dialback_fail", "nonce": nonce})
+                    except OSError:
+                        pass
+            return
         c = self.monitor
         addrs = []
         try:
@@ -308,6 +376,9 @@ class NodeWorker(Worker):
             except InterruptedError:
                 continue
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            if self.dead_prefixes and self._addr_dead(sock.getsockname()[0]):
+                sock.close()                                 # TEST ONLY: that interface is gone
+                continue
             if self.sec is None:
                 c = _Conn(sock)
                 self.conns.add(c)
@@ -323,6 +394,13 @@ class NodeWorker(Worker):
 
     def _dispatch(self, c, h, payload):
         t = h["t"]
+        if self.addr_ms and t in ("fwd", "get", "pull", "ping"):     # TEST ONLY: this connection's link delay
+            d = self._cdelay(c)
+            if d:
+                if t == "ping":
+                    c.send_later(2 * d, {"t": "pong"})
+                    return
+                time.sleep(d)                                # in this connection's reader thread, engine not held
         if t == "hello":
             super()._dispatch(c, h, payload)
             c.send(self._node_msg())
@@ -340,7 +418,7 @@ class NodeWorker(Worker):
             self.stats["unauth"] += 1
             raise EOFError("not an allowed coordinator")
         if t == "dialback":
-            threading.Thread(target=self._dialback, args=(h.get("nonce"),), daemon=True).start()
+            threading.Thread(target=self._dialback, args=(h.get("nonce"), h.get("via")), daemon=True).start()
             return
         if t == "unload":
             self.unload()
