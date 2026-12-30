@@ -556,7 +556,58 @@ def test_refused_where_it_is_not_built():
     return not errs, "; ".join(errs) or "direct path and checkpoint holders refuse Cfg.spec in words"
 
 
+def test_draft_tools_run_on_a_model_folder_without_mlx():
+    """draft_diagnose.py (headers only) and draft_measure.py (against the numpy stand-in for
+    mlx): both find the multi-token head of a fake model folder, write a numbers-only file,
+    and say so when the head is not there."""
+    import glob
+    import json
+    import shutil
+    import tempfile
+    tmp = tempfile.mkdtemp(prefix="swarm-draft-tools-")
+    errs = []
+    try:
+        sys.path.insert(0, os.path.join(HERE, "engines", "fake_mlx"))
+        from fake_model import make_fake_model
+        sys.path.remove(os.path.join(HERE, "engines", "fake_mlx"))
+        with_head = make_fake_model(os.path.join(tmp, "with"), "hybrid", mtp=True)
+        without = make_fake_model(os.path.join(tmp, "without"), "hybrid")
+        env = dict(os.environ, SWARM_RESULTS_DIR=os.path.join(tmp, "res"), PYTHONDONTWRITEBYTECODE="1")
+        for folder, found in ((with_head, True), (without, False)):
+            p = subprocess.run([sys.executable, os.path.join(HERE, "draft_diagnose.py"), "--model", folder],
+                               env=env, capture_output=True, text=True, timeout=60)
+            f = sorted(glob.glob(os.path.join(tmp, "res", "draft-diagnose-*.json")))
+            rep = json.load(open(f[-1])) if f else {}
+            if p.returncode or rep.get("verdict", {}).get("mtp_tensors_on_disk") is not found:
+                errs.append("diagnose on %s: exit %d, verdict %s\n%s" % (os.path.basename(folder), p.returncode,
+                                                                           rep.get("verdict"), p.stderr[-400:]))
+            if found and (rep["verdict"]["mtp_tensors"] != 12 or rep["verdict"]["expected_names_missing"]
+                          or "ON DISK in optiq/mtp.safetensors" not in p.stdout):
+                errs.append("diagnose did not describe the head: %s" % rep.get("verdict"))
+            for x in f:
+                os.remove(x)
+            p = subprocess.run([sys.executable, os.path.join(HERE, "draft_measure.py"), "--fake-mlx", "--model", folder,
+                                "--tokens", "20", "--prompts", "1"], env=env, capture_output=True, text=True, timeout=120)
+            f = sorted(glob.glob(os.path.join(tmp, "res", "draft-measure-*.json")))
+            rep = json.load(open(f[-1])) if f else {}
+            steps = {s["step"].split(":")[0]: s for s in rep.get("steps", [])}
+            chat = (steps.get("chat") or {}).get("detail") or {}
+            if p.returncode or rep.get("summary", {}).get("failed") != [] or not chat.get("lens"):
+                errs.append("measure on %s: exit %d\n%s" % (os.path.basename(folder), p.returncode, (p.stdout + p.stderr)[-600:]))
+            elif bool(chat.get("mtp")) is not found:
+                errs.append("measure on %s: mtp scored=%s" % (os.path.basename(folder), bool(chat.get("mtp"))))
+            blob = open(f[-1]).read() if f else ""
+            if "sky" in blob or "Fibonacci" in blob or '"ids"' in blob:
+                errs.append("the measurement file holds text or token ids")
+            for x in f:
+                os.remove(x)
+        return not errs, "; ".join(errs) or "both tools: head found / reported missing, numbers-only files"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 TESTS = [test_drafts_and_timing_model, test_refused_where_it_is_not_built, test_worker_hints_follow_the_protocol,
+         test_draft_tools_run_on_a_model_folder_without_mlx,
          test_nothing_unconfirmed_is_released, test_stale_speculative_reply_is_never_accepted,
          test_no_step_past_a_stop_token_or_max_tokens, test_adaptive_switch_turns_speculation_off_and_on_again,
          test_guard_stage_one_stops_new_guesses, test_start_and_rewind_discard_speculation,
