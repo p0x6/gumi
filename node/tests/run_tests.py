@@ -802,9 +802,10 @@ def links_and_paths(c):
         rt1 = r1["swarm"]["timing"][1]["round_trip_ms"]
         c.ok(r1["swarm"]["token_ids"] == reference_generate(r1["swarm"]["prompt_token_ids"], 30, MODEL) and rt1 > 8.0,
              "over Wi-Fi the second slice's round trip includes the link (%.1f ms)" % rt1)
+        a.wait_log("Hint: mac-b is reached over Wi-Fi", 10)
         st = a.status()
         c.ok(len(st["hints"]) == 1 and "Thunderbolt cable" in st["hints"][0]["text"] and "mac-b" in st["hints"][0]["text"]
-             and "tokens/s" in st["hints"][0]["text"] and "Hint: mac-b is reached over Wi-Fi" in a.output(),
+             and "tokens/s" in st["hints"][0]["text"] and a.output().count("Hint: mac-b is reached over Wi-Fi") == 1,
              "both Macs have Thunderbolt ports and the link in use is Wi-Fi: `up` says once what a cable would gain", st["hints"])
         # the cable is plugged in: both ends get a second interface
         set_ifaces(a, "127.0.1.1=wifi,127.0.2.1=thunderbolt")
@@ -1345,7 +1346,8 @@ def revoke_and_awdl(c):
         c.ok(out.count("AWDL (AirDrop/AirPlay radio) is up on this Mac") == 1 and "./swarm awdl-helper install" in out
              and "--awdl leave-on" in out, "`up` explains the AWDL speed cost once, with the two fixes", out[-900:])
         p = a.run("status")
-        c.ok(p.returncode == 0 and "round trip" in p.stdout and "mac-b: AWDL is up" in p.stdout and "Serving" in p.stdout,
+        c.ok(p.returncode == 0 and "  link  " in p.stdout and "Conversations:" in p.stdout and "mac-b: AWDL is up" in p.stdout
+             and "Serving" in p.stdout,
              "`status` prints the table and the warnings", p.stdout)
         p = a.run("revoke", "mac-c")
         c.ok(p.returncode == 0 and "Revoked mac-c" in p.stdout, "`revoke mac-c`", p.stdout + p.stderr)
