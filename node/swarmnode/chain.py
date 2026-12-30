@@ -222,8 +222,8 @@ class ChainCoordinator(Coordinator):
         # the Mac as a whole, or this one connection: whichever looks worse
         st = max(H.state(key), H.grade(key, now - max(r.last_heard, 0 if broken else r.wait_since)) if waiting else 0,
                  HL.SUSPECT if broken else 0)
-        if st == HL.HEALTHY:
-            r.tries = 0
+        if st == HL.HEALTHY or (st < HL.GONE and not broken and H.grade(key, now - r.last_heard) == HL.HEALTHY):
+            r.tries = 0                                      # (this connection carries traffic, whatever the others do)
             return
         P = r is s.primary
         if P and s.pending is not None:
@@ -255,13 +255,13 @@ class ChainCoordinator(Coordinator):
                 key = self._path_key(sock) if self._path_key is not None else None
                 h, boot = self._hello(sock, t)
                 self.q.put(("redial", r, sock, key, h, boot))
-            except Exception as e:
+            except Exception:
                 if sock is not None:
                     try:
                         sock.close()
                     except OSError:
                         pass
-                self.q.put(("redial", r, None, None, e, None))
+                self.q.put(("redial", r, None, None, None, None))
         threading.Thread(target=run, daemon=True).start()
 
     def _redialled(self, r, sock, path, h, boot):
@@ -270,10 +270,7 @@ class ChainCoordinator(Coordinator):
         r.next_dial = time.time() + self.health.backoff(r.tries - 1)
         s = r.slice
         if sock is None:
-            if type(h).__name__ == "Rejected" and s is not None:
-                self.gone[s.idx] = "refused"                 # not a member any more
-                self._drop(r, "refused: %s" % h, hard=True)
-            return
+            return                                           # (a revoked Mac: Service._check_revoked)
         quiet = time.time() - max(r.last_heard, r.wait_since)
         if s is None or not (getattr(r, "broken", False) or r.outstanding and self.health.grade(self._key(r), quiet)):
             sock.close()                                     # given up on, or the old connection came back first

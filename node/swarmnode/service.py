@@ -135,6 +135,7 @@ class Job:
         self.late = False               # ids are worked out when its turn comes (the conversation was busy)
         self.origin, self.via = "local", "control"      # for the history: who asked, through what
         self.run = {}                   # numbers filled in while it runs (history)
+        self.told = None                # the incident its reader has been told about
         self.stop_hit = False           # a stop string ended it
 
     def events(self, keepalive=None):
@@ -309,7 +310,7 @@ class Service:
         self.held = {}                  # (device, slot) -> Link that broke off and whose place is kept
         self.accepts = {}               # (device, slot) -> addresses at which it has accepted us
         self.redial = {}                # (device, slot) -> [attempts, not before]
-        self.replans = 0                # layouts built after the first one
+        self.replans = None             # layouts built after the first one (None: not even that)
         self.api_addr = None
 
     # ================================================================== lifecycle
@@ -1017,7 +1018,7 @@ class Service:
         with self.lock:
             link = self.links.get(key)
             addrs = list(self.accepts.get(key, ()))
-        if self.health is not None and (link is None or self.health.state(key) != HL.HEALTHY) and addrs:
+        if self.health is not None and (link is None or self.health.quiet(key)) and addrs:
             sock = self._dial_accepted(key, addrs[0])        # it is quiet as a whole: that says nothing about paths
             with self.lock:
                 self._sock_path[sock] = "link"
@@ -1032,7 +1033,8 @@ class Service:
                     self._sock_path[sock] = best["key"]
                 return sock
             except Exception:                                # it died since it was measured: the old way, now
-                self._path_gone(device, [best["key"]], "it stopped answering")
+                if self.health is None or not self.health.unsettled(key):
+                    self._path_gone(device, [best["key"]], "it stopped answering")
         sock = self._dial_data_link(link, device, timeout)
         with self.lock:
             self._sock_path[sock] = "link"
@@ -1552,15 +1554,15 @@ class Service:
     def _build(self, plan, what):
         """Load the layers the plan gives each Mac and start a chain over them.  Returns True."""
         self.building = True
-        gone = []
-        if what == "re-plan":
-            self.replans += 1
-            if self.health is not None:                     # whose going away does this answer?
-                gone = [k for k, p in list(self.health.peers.items()) if p.blip is not None and p.state != HL.SUSPECT]
+        # whose going away does this answer?  (their records stay open until it is done)
+        gone = self.health.answered_by() if self.health is not None and self.replans is not None else []
         for k in gone:
             self.health.outcome(k, "replanned", going_on=True)
         try:
-            return self._build2(plan, what)
+            ok = self._build2(plan, what)
+            if ok:
+                self.replans = 0 if self.replans is None else self.replans + 1
+            return ok
         finally:
             self.building = False
             for k in gone:
@@ -1913,7 +1915,9 @@ class Service:
 
     def _on_stall(self, conv, device):
         """An answer waits for a Mac that went quiet: one short notice to whoever reads it."""
-        if conv.job is not None:
+        t0 = self.health.incident(device)
+        if conv.job is not None and (t0 is None or conv.job.told != t0):
+            conv.job.told = t0
             conv.job.out.put(("note", "reconnecting to %s ..." % self._name(device)))
 
     def _recover_shared(self, conv, gen_seen, err, job):
@@ -1922,6 +1926,10 @@ class Service:
         find a newer generation and only make themselves a Coordinator on it.  -> seconds it took."""
         t0 = time.monotonic()
         mine = False
+        if self.health is not None:
+            for k in self.health.answered_by():
+                if k[1] == 0:
+                    self.health.replayed(k, len(job.ids) + len(job.run.get("gen", ())))
         with self.build_lock:
             if self.plan_gen == gen_seen:
                 mine = True
@@ -2340,7 +2348,7 @@ class Service:
                     paths_probed_s_ago=round(time.monotonic() - self.probed_at, 1) if self.probed_at else None,
                     layout_source=self.layout.source, model_bytes=self.layout.total,
                     last=self.last_stats, api=self.api_addr, secure=self.net.secure, nodes=nodes,
-                    replans=self.replans, health=None if self.health is None else vars(self.health.cfg),
+                    replans=self.replans or 0, health=None if self.health is None else vars(self.health.cfg),
                     building=self.building, missing=0 if co is not None else self.missing,
                     n_layers=self.layout.n_layers,
                     events=[(round(t, 1), s) for t, s in list(self.events)[-12:]])

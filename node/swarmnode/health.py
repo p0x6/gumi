@@ -102,8 +102,6 @@ class Peer:
         self.unreachable = False        # another Mac could not reach it either
         self.risky = self.wired = False
         self.stalls = {}                # conversation -> state of its own connection to this worker
-        self.blip = None                # the incident being recorded
-        self.written = False            # its end (GONE) has been recorded
         self.probe_at = None            # engine check sent, not answered
         self.probe_last = now
         self.probe_soon = False         # it was in the middle of a call: look again soon
@@ -151,6 +149,8 @@ class Monitor:
         self.rng = rng or random.Random()
         self.lock = threading.RLock()
         self.peers = {}
+        self.blips = {}                 # device -> the incident being recorded (one per Mac, not per process)
+        self.written = set()            # devices that are gone and whose incident has been recorded
         self.ticked = None
 
     def _p(self, key):
@@ -169,10 +169,11 @@ class Monitor:
             if not new and (p.stuck or p.left) and p.boot is not None:
                 return False                    # the same process that hangs, or that is leaving
             if new:
-                if p.blip is None and not p.left:
+                if key[0] not in self.blips and not p.left:
                     self._open(p, now)
-                if p.blip is not None:
-                    p.blip.update(deepest=GONE, cause="restarted")
+                if key[0] in self.blips:
+                    b = self.blips[key[0]]
+                    b.update(deepest=GONE, cause=b["cause"] if b["cause"] in ("stuck", "refused") else "restarted")
                 p.det = Detector(self.cfg)
             p.boot = boot or p.boot
             p.left, p.refused, p.closed_at, p.stuck, p.unreachable = False, None, None, None, False
@@ -267,6 +268,23 @@ class Monitor:
             p = self.peers.get(key)
             return p.why if p is not None else None
 
+    def unsettled(self, key, seconds=5.0):
+        """Not healthy, or only just healthy again: a failure now says nothing about one path."""
+        with self.lock:
+            p = self.peers.get(key)
+            return p is not None and (p.state != HEALTHY or self.clock() - p.since < seconds)
+
+    def quiet(self, key):
+        """Not suspected yet, perhaps, but several heartbeats are missing."""
+        with self.lock:
+            p = self.peers.get(key)
+            return p is not None and (p.state != HEALTHY or self.clock() - p.last_heard > 3 * self.cfg.heartbeat_s)
+
+    def incident(self, device):
+        """When the incident of this Mac began (None: there is none)."""
+        with self.lock:
+            return self.blips.get(device, {}).get("t0")
+
     def undecided(self, keys=None):
         """Peers that may still come back by themselves."""
         with self.lock:
@@ -285,14 +303,14 @@ class Monitor:
     def unstall(self, key, who, replayed=0):
         with self.lock:
             p = self._p(key)
-            if p.stalls.pop(who, None) is not None and p.blip is not None:
-                p.blip["replayed"] += max(0, int(replayed))
+            if p.stalls.pop(who, None) is not None and key[0] in self.blips:
+                self.blips[key[0]]["replayed"] += max(0, int(replayed))
 
     def outcome(self, key, what, going_on=False):
         """What had to be done about it: "failed_over" or "replanned" (the stronger one stays).
         going_on: the record stays open until this is called again without it."""
         with self.lock:
-            b = self._p(key).blip
+            b = self.blips.get(key[0])
             if b is not None:
                 b["going_on"] = going_on
                 if b["outcome"] != "replanned":
@@ -300,22 +318,28 @@ class Monitor:
 
     def replayed(self, key, n):
         with self.lock:
-            b = self._p(key).blip
+            b = self.blips.get(key[0])
             if b is not None:
                 b["replayed"] += int(n)
 
+    def answered_by(self):
+        """Peers whose going away a new layout would be the answer to."""
+        with self.lock:
+            return [k for k in self.peers if self.blips.get(k[0], {}).get("deepest") == GONE]
+
     def _open(self, p, now):
         quiet = max(0.0, now - p.last_heard)
-        p.blip = dict(t0=now - quiet, start=round(self.wall() - quiet, 3), deepest=SUSPECT, outcome=None,
-                      replayed=0, cause=None, end=None, going_on=False)
+        self.blips[p.key[0]] = dict(t0=now - quiet, start=round(self.wall() - quiet, 3), deepest=SUSPECT, outcome=None,
+                                    replayed=0, cause=None, end=None, going_on=False)
 
-    def _close(self, p, now):
-        b, p.blip = p.blip, None
-        p.written = p.state == GONE
+    def _close(self, device, gone, now):
+        b = self.blips.pop(device)
+        if gone:
+            self.written.add(device)
         end = b["end"] if b["end"] is not None else now
-        self.on_blip(dict(device=p.key[0], start=b["start"], duration_s=round(end - b["t0"], 3),
+        self.on_blip(dict(device=device, start=b["start"], duration_s=round(end - b["t0"], 3),
                           deepest=NAMES[b["deepest"]].replace(" ", "_"), cause=b["cause"],
-                          outcome=b["outcome"] or ("gone" if p.state == GONE or b["cause"] == "restarted" else "resumed"),
+                          outcome=b["outcome"] or ("gone" if b["deepest"] == GONE else "resumed"),
                           tokens_replayed=b["replayed"]))
 
     def tick(self):
@@ -338,29 +362,32 @@ class Monitor:
                 if st != p.state:
                     out.append((p.key, p.state, st, why))
                     p.state, p.since, p.why = st, now, why
-                self._record(p, now)
+            for device in {k[0] for k in self.peers}:
+                self._record([p for k, p in self.peers.items() if k[0] == device], device, now)
         return out
 
-    def _record(self, p, now):
-        shown = self.shown(p)
+    def _record(self, ps, device, now):
+        """Keep the one record of a Mac's incident: opened when any of its workers is not healthy,
+        written when all are again, or when it is gone and what was done about it is finished."""
+        p = max(ps, key=lambda p: (self.shown(p), -p.key[1]))        # the worst one speaks for the Mac
+        shown, b = self.shown(p), self.blips.get(device)
         if p.state != GONE:
-            p.written = False
-        if p.blip is None and (p.left or p.written):
-            return
+            self.written.discard(device)
+        if b is None:
+            if shown == HEALTHY or device in self.written or any(x.left for x in ps):
+                return
+            self._open(p, now)
+            b = self.blips[device]
         if shown > HEALTHY:
-            if p.blip is None:
-                self._open(p, now)
-            b = p.blip
             b["deepest"], b["end"] = max(b["deepest"], shown), None
-            if b["cause"] is None or p.state == GONE and b["cause"] != "restarted":
+            if b["cause"] is None or p.state == GONE and p.why:
                 b["cause"] = p.why or "stalled"
             if p.state == GONE and not p.stalls and not b["going_on"] and (b["outcome"] == "replanned" or now - p.since > 10.0):
-                self._close(p, now)
-        elif p.blip is not None:
-            if p.blip["end"] is None:
-                p.blip["end"] = now
-            elif now - p.blip["end"] >= 1.0 and not p.blip["going_on"]:    # quiet for a second: another blip within it is the same one
-                self._close(p, now)
+                self._close(device, True, now)
+        elif b["end"] is None:
+            b["end"] = now
+        elif now - b["end"] >= 1.0 and not b["going_on"]:            # another one within a second is the same incident
+            self._close(device, False, now)
 
     @staticmethod
     def shown(p):

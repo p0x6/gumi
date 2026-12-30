@@ -1960,8 +1960,9 @@ def run_link(m, clk, key, seconds, rtt=lambda: 0.010, until=None):
 
 
 def silent(m, clk, seconds, step=0.05):
-    out, t0 = [], clk.t
-    while clk.t - t0 < seconds:
+    out, end = [], clk.t + seconds
+    t0 = max(p.last_heard for p in m.peers.values())        # times are counted from the last sign of life
+    while clk.t < end:
         clk.t += step
         out += [(round(clk.t - t0, 2), HL_NAMES[st], why) for _, _, st, why in m.tick()]
     return out
@@ -2011,6 +2012,7 @@ def health_detector_on_simulated_time(c):
         m, clk, recs = monitor(**kw)
         m.attached(K, "boot1")
         run_link(m, clk, K, 5)
+        m.heard(K)
         return m, clk, recs
     m, clk, recs = fresh()
     m.refused(K)
@@ -2042,7 +2044,7 @@ def health_detector_on_simulated_time(c):
     silent(m, clk, 2)
     m.unreachable(K)
     s = silent(m, clk, 8)
-    c.ok(s[-1][1] == "gone" and 5.9 < s[-1][0] < 6.3, "another Mac cannot reach it either: gone after 8 s of silence", s)
+    c.ok(s[-1][1] == "gone" and 7.9 < s[-1][0] < 8.3, "another Mac cannot reach it either: gone after 8 s of silence", s)
 
     m, clk, recs = fresh()
     clk.t += 60
