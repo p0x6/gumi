@@ -1018,6 +1018,77 @@ def only_the_files_a_mac_needs(c):
 
 
 
+# =========================================================================== loads: warm files, memory back
+@test()
+def warm_file_cache_and_memory_returns(c):
+    """A pretend disk of fixed speed: the Mac told in advance which layers it will hold has read
+    their weight files before the load comes (load in a fraction of the cold time); a Mac whose
+    guard is backing off reads nothing.  With a real (numpy) model of 96 MB: after an unload the
+    process's resident memory is back at what it was before the load, twice in a row."""
+    w = World(env={"SWARM_FAKE_MLX": "1"})
+    os.environ["SWARM_FAKE_MLX"] = "1"
+    try:
+        repo, sizes = sharded_model(w.root)
+        env = dict(SWARM_TEST_DISK_BPS=250000, SWARM_SETTLE_S=3.5)
+        a = w.mac("mac-a", 520000, SWARM_WARM=0, **env)                 # this one is not allowed to warm: the cold case
+        a.enrol_port = vmac.free_port()
+        a.run("init", "--name", "mac-a", "--model", repo, "--port", a.port, "--enrol-port", a.enrol_port, check=True)
+        a.up()
+        b = w.mac("mac-b", 520000, **env)
+        b.run("join", w.invite(a), "--name", "mac-b", "--port", b.port, "--model", repo, check=True)
+        b.up()
+        st = w.wait_status(a, serving(2, 2), timeout=40, what="serving")
+        la, lb = node_of(st, "mac-a")["last_load"], node_of(st, "mac-b")["last_load"]
+        wb = node_of(st, "mac-b")["warm"]
+        cold_expect = la["file_bytes"] / 250000.0
+        c.ok(la["warmed_bytes"] == 0 and la["seconds"] > 0.8 * cold_expect > 1.5,
+             "cold: loading %d bytes of weight files from a 250 kB/s disk took %.2f s" % (la["file_bytes"], la["seconds"]), la)
+        c.ok(wb and wb["done"] and wb["bytes"] == lb["file_bytes"] == lb["warmed_bytes"] and wb["layers"] == lb["layers"],
+             "the other Mac was told its layers when the plan was known and read their files in the background (%.2f s)" % (
+                 wb or {}).get("seconds", -1), (wb, lb))
+        c.ok(lb["seconds"] < 0.25 * (lb["file_bytes"] / 250000.0),
+             "warmed: its load of %d bytes took %.2f s instead of about %.2f s" % (
+                 lb["file_bytes"], lb["seconds"], lb["file_bytes"] / 250000.0), lb)
+    finally:
+        os.environ.pop("SWARM_FAKE_MLX", None)
+        w.close()
+    big = "standin:layers=12,d=256,mlp=1024"
+    w = World(model=big)
+    try:
+        a = w.found("mac-a", 60e6)
+        a.up()
+        b = w.join(a, "mac-b", 60e6)
+        b.up()
+        st = w.wait_status(a, serving(2, 2), timeout=40, what="serving the 96 MB stand-in")
+        r = a.chat("memory check", "--temperature", 0, "--max-tokens", 8)
+        c.ok(r.get("ids") == reference_generate(prompt_ids("memory check"), 8, big), "the larger stand-in answers like one process")
+        real = 6 * (7 * 256 * 256 + 2 * 256 * 1024 + 1024) * 8
+        seen = []
+        for k in range(2):
+            open(os.path.join(b.home, "guard-pause"), "w").close()            # the owner wants the memory back
+            st = w.wait_status(a, lambda s: (node_of(s, "mac-b")["memory"] or [{}])[0].get("last_unload") and
+                               not node_of(s, "mac-b")["held"] and
+                               (node_of(s, "mac-b")["memory"][0]["last_unload"]["at"] not in [x["at"] for x in seen] or k == 0),
+                               timeout=20, what="mac-b unloaded (%d)" % k)
+            m = node_of(st, "mac-b")["memory"][0]
+            seen.append(dict(m["last_unload"], base=m["before_load"]["rss"]))
+            os.unlink(os.path.join(b.home, "guard-pause"))
+            if k == 0:
+                time.sleep(1.1)
+                w.wait_status(a, serving(2, 2), timeout=40, what="serving again")
+        u0, u1 = seen
+        c.ok(u0["freed_rss"] > 0.8 * real and u0["before"]["rss"] - u0["base"] > 0.8 * real,
+             "unload gave back %.0f MB of resident memory (the slice's weights are %.0f MB)" % (u0["freed_rss"] / 1e6, real / 1e6), u0)
+        c.ok(abs(u0["after"]["rss"] - u0["base"]) < 0.15 * real,
+             "after the unload the process is back at its size before the load (%.0f MB against %.0f MB)" % (
+                 u0["after"]["rss"] / 1e6, u0["base"] / 1e6))
+        c.ok(u1["at"] != u0["at"] and abs(u1["after"]["rss"] - u0["after"]["rss"]) < 0.15 * real,
+             "load and unload again: the same size again (%.0f MB), nothing accumulates" % (u1["after"]["rss"] / 1e6), u1)
+    finally:
+        w.close()
+
+
+
 # =========================================================================== M3
 def stream_and(mac, n_tokens, after, action, prompt="Tell me a long story."):
     """Start a streamed greedy answer; after `after` chunks run action() in the background.

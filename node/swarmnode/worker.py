@@ -17,6 +17,13 @@ Added here (the chain protocol itself is untouched: see swarmchain/worker.py):
   unload           the coordinator may tell the worker to drop its weights (a re-plan)
   (top-k sampling, want="topk:K", is part of swarmchain's worker since wire version 2)
   status           the coordinator's status snapshot, handed to the node agent for `./swarm status`
+  warm             {"t": "warm", "layers"}: the coordinator says which layers this worker is about
+                   to be asked to load.  The worker reads the weight files of those layers once, in
+                   the background and at low I/O priority, so that they are in the OS file cache
+                   when the load comes (only while the owner guard lets this Mac serve)
+  memory           what the process holds before and after an unload (resident memory and, with
+                   MLX, its active and cached bytes); after dropping an engine the engine's own
+                   cleanup hook is called if it has one and MLX's buffer cache is cleared
   taking turns     several conversations (each with its own coordinator connection and its own
                    session here) are served in the order their requests arrive: the engine lock
                    is first-come-first-served (FairRLock), so no conversation is starved
@@ -101,6 +108,14 @@ class NodeWorker(Worker):
         # Service._evict).  This is only the backstop for sessions nobody dropped.
         self.session_ttl = float(os.environ.get("SWARM_SESSION_TTL_S") or 1800.0)
         self.test_compute = float(os.environ.get("SWARM_TEST_COMPUTE_MS") or 0) / 1e3    # TEST ONLY
+        self.warm = None                        # the file-cache warm-up in progress or last finished
+        self.warm_gen = 0
+        self._manifest = None
+        self.disk_bps = float(os.environ.get("SWARM_TEST_DISK_BPS") or 0)     # TEST ONLY: pretend disk speed
+        self._tcache = set()
+        self.last_unload = None
+        self.mem_loaded = self.mem_before_load = None
+        self.last_load_info = None
         self.addr_ms = []                       # TEST ONLY: [(address prefix, one-way ms)]
         for part in (os.environ.get("SWARM_TEST_ADDR_MS") or "").split(","):
             if "=" in part:
@@ -177,9 +192,161 @@ class NodeWorker(Worker):
             self.stats["engine_s"] += self.test_compute
         return super()._apply(c, s, pos, iids, x, tokens, conf)
 
+    # ---- memory ----------------------------------------------------------------------------
+    def _mx_call(self, eng_exec, name):
+        """An MLX function by name, run on the engine's own thread when it has one (every MLX
+        call of the engine goes through that thread).  -> its result, or None.  UNTESTED ON A MAC."""
+        mx = sys.modules.get("mlx.core")
+        if mx is None:
+            return None
+        fn = getattr(mx, name, None) or getattr(getattr(mx, "metal", None), name, None)
+        if fn is None:
+            return None
+        try:
+            if eng_exec is not None:
+                return eng_exec.submit(fn).result(timeout=10)
+            return fn()
+        except Exception:
+            return None
+
+    def mem_now(self, eng_exec=None):
+        """Resident memory of this process and, when MLX is loaded, MLX's active and cached bytes."""
+        out = dict(rss=home.rss_bytes(), mlx_active=None, mlx_cache=None)
+        if "mlx.core" in sys.modules:
+            if eng_exec is None and self.engine is not None:
+                eng_exec = getattr(self.engine, "_exec", None)
+            if eng_exec is None and os.environ.get("SWARM_FAKE_MLX") != "1":
+                return out                      # MLX is only ever called on the engine's own thread
+            a, c = self._mx_call(eng_exec, "get_active_memory"), self._mx_call(eng_exec, "get_cache_memory")
+            out.update(mlx_active=int(a) if a is not None else None, mlx_cache=int(c) if c is not None else None)
+        return out
+
+    def unload(self):
+        """Worker.unload(), then: the engine's own cleanup hook if it has one, a collection, and
+        MLX's buffer cache handed back (MLX keeps freed buffers for re-use; without this the
+        memory of an unloaded slice stays with the process).  What the process held before and
+        after is kept for the status."""
+        import gc
+        eng = self.engine
+        if eng is None:
+            return super().unload()
+        before = self.mem_now()
+        weights = self.slice_bytes()
+        self.warm_gen += 1                      # a warm-up for layers that are no longer wanted stops
+        super().unload()
+        ex = getattr(eng, "_exec", None)
+        hook = None
+        for name in ("close", "cleanup", "release", "unload"):
+            fn = getattr(eng, name, None)
+            if callable(fn):
+                hook = name
+                try:
+                    fn()
+                except Exception:
+                    pass
+                break
+        del eng, fn                             # the last references to the engine in this frame
+        gc.collect()
+        if ex is not None or os.environ.get("SWARM_FAKE_MLX") == "1":
+            self._mx_call(ex, "clear_cache")
+        gc.collect()
+        home.trim_malloc()                      # freed memory goes back to the system, not into the allocator's pool
+        after = self.mem_now(ex)
+        self.last_unload = dict(before=before, after=after, weights=weights, hook=hook, at=round(time.time(), 3),
+                                freed_rss=(before["rss"] - after["rss"]) if None not in (before["rss"], after["rss"]) else None)
+        self._ctl(ev="slice", layers=None, bytes=0)
+        self._tell_node()
+
+    # ---- warming the file cache --------------------------------------------------------------
+    def _slice_files(self, layers):
+        """[(path, size)] of the weight files layers [a, b) are in, as far as they are here."""
+        if not self.model_path or not os.path.isdir(str(self.model_path)):
+            return []
+        try:
+            from . import model as M
+            if self._manifest is None:
+                self._manifest = M.local_manifest(self.model_path) or False
+            if not self._manifest:
+                return []
+            here = M.present(self.model_path, self._manifest)
+            by = {e["file"]: e["size"] for e in self._manifest["shards"]}
+            return [(os.path.join(self.model_path, f), by[f]) for f in M.need_files(self._manifest, layers[0], layers[1])
+                    if f in here]
+        except Exception:
+            return []
+
+    def _read_file(self, path, size, should_stop=lambda: False, on=lambda n: None):
+        """Read a file once, discarding it: afterwards it is in the OS file cache.
+        TEST ONLY with SWARM_TEST_DISK_BPS: a pretend disk of that speed and a pretend cache."""
+        CH = 4 << 20
+        if self.disk_bps:
+            CH = 64 << 10
+            for k in range(0, max(1, (size + CH - 1) // CH)):
+                if should_stop():
+                    return False
+                n = min(CH, size - k * CH)
+                if (path, k) not in self._tcache:
+                    time.sleep(n / self.disk_bps)
+                    self._tcache.add((path, k))
+                on(n)
+            return True
+        buf = bytearray(CH)
+        try:
+            with open(path, "rb", buffering=0) as f:
+                try:
+                    os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)      # not on macOS: harmless there
+                except (AttributeError, OSError):
+                    pass
+                while not should_stop():
+                    n = f.readinto(buf)
+                    if not n:
+                        return True
+                    on(n)
+        except OSError:
+            pass
+        return False
+
+    def _warm(self, layers):
+        layers = [int(layers[0]), int(layers[1])]
+        if os.environ.get("SWARM_WARM") == "0" or self.layers == layers:
+            return
+        w = self.warm
+        if w is not None and w["layers"] == layers and (w["done"] or w["running"]):
+            return
+        files = self._slice_files(layers)
+        if not files:
+            return
+        self.warm_gen += 1
+        gen = self.warm_gen
+        w = self.warm = dict(layers=layers, bytes=0, total=sum(s for _, s in files), files=len(files), done=False,
+                             running=True, seconds=None, waited_s=0.0)
+
+        def run():
+            home.low_io_priority()
+            t0 = time.monotonic()
+            stop = lambda: gen != self.warm_gen or self.leaving.is_set()      # noqa: E731
+
+            def add(n):
+                w["bytes"] += n
+            ok = True
+            for path, size in files:
+                while not stop() and not (self.intake and (self.guard.get("stage") or 0) == 0):
+                    time.sleep(0.5)                          # the owner guard says not now: wait, read nothing
+                    w["waited_s"] += 0.5
+                if stop() or not self._read_file(path, size, stop, add):
+                    ok = False
+                    break
+            w.update(done=ok, running=False, seconds=round(time.monotonic() - t0, 3))
+            self._tell_node()
+        threading.Thread(target=run, daemon=True, name="warm").start()
+
     # ---- engine --------------------------------------------------------------------------
     def _load(self, layers, delay=True):
         t0 = time.monotonic()
+        self.mem_before_load = self.mem_now()
+        if self.disk_bps:                       # TEST ONLY: the load reads the slice's files from the pretend disk
+            for path, size in self._slice_files(layers):
+                self._read_file(path, size)
         super()._load(layers, delay)
         if not self.weight_bytes:               # the MLX engine reports weights_nbytes, not weight_nbytes()
             self.weight_bytes = int(getattr(self.engine, "weights_nbytes", 0) or 0)
@@ -188,11 +355,12 @@ class NodeWorker(Worker):
             # no measurement (or a test engine, whose real size means nothing): what the file headers say
             self.weight_bytes = int(self.layout.slice_bytes(self.layers[0], self.layers[1]))
         self.last_load = round(time.monotonic() - t0, 3)
+        self.mem_loaded = self.mem_now()
+        w = self.warm
+        self.last_load_info = dict(seconds=self.last_load, layers=list(self.layers),
+                                   warmed_bytes=w["bytes"] if w is not None and w["layers"] == list(self.layers) else 0,
+                                   file_bytes=sum(s for _, s in self._slice_files(self.layers)))
         self._ctl(ev="slice", layers=self.layers, bytes=self.slice_bytes(), load_s=self.last_load)
-
-    def unload(self):
-        super().unload()
-        self._ctl(ev="slice", layers=None, bytes=0)
 
     def _need(self, layers):
         if self.layout is None:
@@ -202,8 +370,12 @@ class NodeWorker(Worker):
 
     # ---- node facts ------------------------------------------------------------------------
     def _node_msg(self):
+        w = self.warm
         return dict(self.node_info, t="node", slot=self.slot, pid=os.getpid(), last_load_s=self.last_load,
-                    accepting=self.accepting, port=self.port)
+                    accepting=self.accepting, port=self.port,
+                    warm=dict(w) if w is not None else None, last_load=self.last_load_info,
+                    memory=dict(now=self.mem_now() if self.engine is None or not hasattr(self.engine, "_exec") else None,
+                                loaded=self.mem_loaded, before_load=self.mem_before_load, last_unload=self.last_unload))
 
     def _tell_node(self):
         m = self._node_msg()
@@ -414,11 +586,15 @@ class NodeWorker(Worker):
                 if self.link_state is None or not self.link_state[0]:
                     self._link(True, "in")
             return
-        if t in ("dialback", "unload", "status", "renew_ack") and not self._coord_ok(c):
+        if t in ("dialback", "unload", "status", "renew_ack", "warm") and not self._coord_ok(c):
             self.stats["unauth"] += 1
             raise EOFError("not an allowed coordinator")
         if t == "dialback":
             threading.Thread(target=self._dialback, args=(h.get("nonce"), h.get("via")), daemon=True).start()
+            return
+        if t == "warm":
+            if isinstance(h.get("layers"), list) and len(h["layers"]) == 2:
+                self._warm(h["layers"])
             return
         if t == "unload":
             self.unload()
@@ -452,6 +628,7 @@ class NodeWorker(Worker):
                 return
             if self.layers == want and was != want:
                 self.report()                                # every coordinator connection learns the new layers
+                self._tell_node()                            # ... and how long the load took, what was warm, the memory
             return
         return super()._dispatch(c, h, payload)
 

@@ -216,6 +216,7 @@ class Service:
         self.plan_gen = 0               # goes up whenever the layout is (re)built: older Coordinators are finished
         self.build_lock = threading.RLock()     # planning, loading, building: one thread at a time
         self.revoked_kick = False
+        self.warm_sent = {}             # (device, slot) -> layers last hinted for warming
         # which weight files hold which layers (None for the stand-in, or when it cannot be told)
         self.manifest = None
         if model_info.get("kind") == "mlx" and model_info.get("path"):
@@ -358,6 +359,7 @@ class Service:
 
     def _new_link(self, device, slot, sock, direction, peer_addr, serial=None):
         link = Link(self, device, slot, sock, direction, tuple(peer_addr), serial)
+        self.warm_sent.pop((device, slot), None)            # a new worker process has warmed nothing yet
         with self.lock:
             old = self.links.get((device, slot))
             self.links[(device, slot)] = link
@@ -1046,6 +1048,7 @@ class Service:
                 return
             self.missing = 0
             self.proposal = None
+            self._hint_warm(new)                             # the Macs read their weight files while things settle
             if settled:
                 self._build(new, "plan")
             return
@@ -1114,6 +1117,24 @@ class Service:
                     n["layers"][1], fmt_gb(n["missing_bytes"])))
         return ("\n" + "\n".join(lines)) if lines else ""
 
+    def _hint_warm(self, plan):
+        """Tell each Mac which layers it is about to be asked to load, so it can bring their weight
+        files into the OS file cache meanwhile (worker.py, "warm").  Once per Mac and layer range."""
+        want = {(s.node, 0): s.layers for s in plan.slices}
+        used = dict(want)
+        for e in plan.extras:
+            slot = self._slot_for(used, e.node)
+            if slot is not None:
+                used[(e.node, slot)] = plan.slices[e.slice].layers
+        with self.lock:
+            links = dict(self.links)
+        for key, layers in used.items():
+            l = links.get(key)
+            if l is None or not l.ready() or l.layers == list(layers) or self.warm_sent.get(key) == tuple(layers):
+                continue
+            self.warm_sent[key] = tuple(layers)
+            l.send({"t": "warm", "layers": list(layers)})
+
     def _set_problem(self, msg):
         """Remember why the swarm is not serving (status shows it at once) and say it once it
         has lasted a few seconds: while Macs are still starting, the reason changes every moment."""
@@ -1164,6 +1185,7 @@ class Service:
         t0 = time.monotonic()
         self._bump()
         self._drop_chain()
+        self._hint_warm(plan)
         used = {}
         for s in plan.slices:
             used[(s.node, 0)] = s.layers
@@ -1829,7 +1851,9 @@ class Service:
                 connected=l.ready(), via=self._via(l), held=held, mem_used=used,
                 mem_offered=info.get("node_budget"), rtt_ms=round(l.rtt, 2) if l.rtt is not None else None,
                 path=self.path_status(device, l), ifaces=info.get("ifaces"),
-                model_files=self._files_row(info), needs=need,
+                model_files=self._files_row(info), needs=need, warm=info.get("warm"), last_load=info.get("last_load"),
+                memory=[dict(slot=s2, **(l2.info.get("memory") or {})) for (d2, s2), l2 in sorted(links.items())
+                        if d2 == device and l2.info.get("memory")],
                 awdl=("up" if info.get("awdl_up") else "down") if info.get("awdl_up") is not None else "n/a",
                 awdl_helper=bool(info.get("awdl_helper")), stage=stage, stage_name=STAGES[min(stage, 4)],
                 chip=info.get("chip"), os=info.get("os"), has_model=bool(info.get("has_model")), warnings=warn))
@@ -1837,7 +1861,7 @@ class Service:
             if device not in seen and device != self.local_device:
                 nodes.append(dict(device=device, name=p.get("name") or device, role="worker", connected=False,
                                   via=None, held=[], mem_used=0, mem_offered=None, rtt_ms=None, awdl="n/a",
-                                  path=None, ifaces=None, model_files=None, needs=None,
+                                  path=None, ifaces=None, model_files=None, needs=None, warm=None, last_load=None, memory=[],
                                   awdl_helper=False, stage=None, stage_name="not connected", chip=None, os=None,
                                   has_model=None, last_seen=p.get("last_seen"),
                                   warnings=["revoked" if p.get("revoked") else "not connected"]))

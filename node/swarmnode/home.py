@@ -50,6 +50,12 @@ def child_env(extra=None):
     old = os.environ.get("PYTHONPATH", "")
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths + ([old] if old else [])),
                PYTHONDONTWRITEBYTECODE="1")
+    if sys.platform.startswith("linux"):
+        # glibc otherwise raises its mmap threshold as it goes and then keeps freed weight arrays in
+        # per-thread arenas for good: an unloaded slice would never leave the process.  (Linux only;
+        # macOS's allocator returns large blocks when they are freed.)
+        env["MALLOC_MMAP_THRESHOLD_"] = "131072"
+        env.pop("MALLOC_TRIM_THRESHOLD_", None)
     env.update(extra or {})
     return env
 
@@ -157,6 +163,65 @@ def sh(cmd, timeout=3.0):
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout
     except Exception:
         return ""
+
+
+def rss_bytes(pid=None):
+    """Resident memory of a process now, in bytes (None if it cannot be read).
+    Linux: /proc.  macOS: `ps -o rss=` (kilobytes) -- macOS path UNTESTED ON A MAC."""
+    pid = pid or os.getpid()
+    try:
+        with open("/proc/%d/statm" % pid) as f:
+            return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        out = sh(["ps", "-o", "rss=", "-p", str(pid)], timeout=2.0).strip()
+        return int(out) * 1024 if out else None
+    except ValueError:
+        return None
+
+
+def trim_malloc():
+    """Ask the C allocator to give freed memory back to the system now (it otherwise keeps it for
+    re-use, and the process looks as large as before).  Linux: malloc_trim(0).
+    macOS: malloc_zone_pressure_relief(NULL, 0) -- UNTESTED ON A MAC.  -> True if called."""
+    try:
+        import ctypes
+        import ctypes.util
+        if sys.platform.startswith("linux"):
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+            return True
+        if sys.platform == "darwin":
+            libc = ctypes.CDLL(ctypes.util.find_library("c"))
+            libc.malloc_zone_pressure_relief.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+            libc.malloc_zone_pressure_relief.restype = ctypes.c_size_t
+            libc.malloc_zone_pressure_relief(None, 0)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def low_io_priority():
+    """Make the CALLING THREAD's disk reads give way to everything else.
+    macOS: setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, IOPOL_THROTTLE) -- UNTESTED ON A MAC.
+    Linux: ioprio_set(idle class) for this thread.  -> True if something was set."""
+    try:
+        import ctypes
+        import ctypes.util
+        if sys.platform == "darwin":
+            libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+            return libc.setiopolicy_np(0, 1, 3) == 0        # IOPOL_TYPE_DISK=0, IOPOL_SCOPE_THREAD=1, IOPOL_THROTTLE=3
+        if sys.platform.startswith("linux"):
+            libc = ctypes.CDLL("libc.so.6", use_errno=True)
+            import threading
+            nr = {"x86_64": 251, "aarch64": 30}.get(os.uname().machine)
+            if nr is None:
+                return False
+            return libc.syscall(nr, 1, threading.get_native_id(), (3 << 13)) == 0      # IOPRIO_WHO_PROCESS, class idle
+    except Exception:
+        pass
+    return False
 
 
 def default_name():
