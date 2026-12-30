@@ -15,7 +15,7 @@ from . import home
 
 home.add_paths()
 from swarmchain import wire                                # noqa: E402
-from swarmchain.coordinator import Coordinator, Cfg, Hang   # noqa: E402,F401
+from swarmchain.coordinator import Coordinator, Cfg, Hang, Superseded   # noqa: E402,F401
 from swarmchain import text as T                           # noqa: E402
 
 
@@ -48,6 +48,7 @@ class ChainCoordinator(Coordinator):
         self._holes = {}
         self.last_device = {}           # slice index -> device id of its last primary
         self.frames = {}
+        self.state_bytes = None         # this conversation's state on the workers, as they last reported it
         super().__init__(chain, standbys, spares, cfg, log=log, sec=sec)
 
     # ---- connections
@@ -130,6 +131,10 @@ class ChainCoordinator(Coordinator):
         """Raw counters behind Coordinator.timing(), so that the split can be given for ONE answer
         (the difference of two snapshots) instead of since the workers started."""
         ws = {v.get("slice"): v for v in self.worker_stats(timeout).values() if v.get("role") == "primary"}
+        if ws and all("state_nbytes" in v for v in ws.values()):
+            # recurrent state + KV of THIS conversation on each slice, plus the rows each slice keeps
+            # for the next one (numbers the workers measure; nothing about the text)
+            self.state_bytes = sum(int(v.get("state_nbytes") or 0) + int(v.get("outbuf_nbytes") or 0) for v in ws.values())
         out = {}
         for s in self.slices:
             n, sec = self.rt.get(s.idx, (0, 0.0))

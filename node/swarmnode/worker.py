@@ -17,8 +17,12 @@ Added here (the chain protocol itself is untouched: see swarmchain/worker.py):
   unload           the coordinator may tell the worker to drop its weights (a re-plan)
   (top-k sampling, want="topk:K", is part of swarmchain's worker since wire version 2)
   status           the coordinator's status snapshot, handed to the node agent for `./swarm status`
+  taking turns     several conversations (each with its own coordinator connection and its own
+                   session here) are served in the order their requests arrive: the engine lock
+                   is first-come-first-served (FairRLock), so no conversation is starved
 """
 import argparse
+import collections
 import json
 import os
 import sys
@@ -30,7 +34,52 @@ from . import home, netio
 home.add_paths()
 import numpy as np                                         # noqa: E402
 from swarmchain import wire                                # noqa: E402
-from swarmchain.worker import Worker, _Conn                # noqa: E402
+from swarmchain.worker import Worker, _Conn, _Sess         # noqa: E402
+
+
+class FairRLock:
+    """A re-entrant lock that is granted strictly in arrival order.  (threading.RLock gives no
+    order: a thread that releases and asks again at once usually wins.  With several
+    conversations on one engine that would let one of them run ahead of the others.)"""
+
+    def __init__(self):
+        self._m = threading.Lock()
+        self._owner = None
+        self._count = 0
+        self._waiters = collections.deque()
+
+    def acquire(self, blocking=True, timeout=-1):
+        me = threading.get_ident()
+        with self._m:
+            if self._owner == me:
+                self._count += 1
+                return True
+            if self._owner is None and not self._waiters:
+                self._owner, self._count = me, 1
+                return True
+            if not blocking:
+                return False
+            ev = threading.Event()
+            self._waiters.append((me, ev))
+        ev.wait()                                # release() hands the lock to us before setting it
+        return True
+
+    def release(self):
+        with self._m:
+            self._count -= 1
+            if self._count:
+                return
+            if self._waiters:
+                self._owner, ev = self._waiters.popleft()
+                self._count = 1
+                ev.set()
+            else:
+                self._owner = None
+
+    __enter__ = acquire
+
+    def __exit__(self, *a):
+        self.release()
 
 
 class NodeWorker(Worker):
@@ -47,6 +96,27 @@ class NodeWorker(Worker):
         self.monitor = None                     # the standing link to the coordinator
         self.last_load = None
         self.link_state = None
+        self.lock = FairRLock()                 # conversations take turns at the engine (see FairRLock)
+        # A conversation's state is dropped when its coordinator says so (it keeps a budget, see
+        # Service._evict).  This is only the backstop for sessions nobody dropped.
+        self.session_ttl = float(os.environ.get("SWARM_SESSION_TTL_S") or 1800.0)
+        self.test_compute = float(os.environ.get("SWARM_TEST_COMPUTE_MS") or 0) / 1e3    # TEST ONLY
+
+    def _sess(self, sid):
+        s = self.sessions.get(sid)
+        if s is None:
+            now = time.time()
+            for k in [k for k, v in self.sessions.items() if now - v.used > self.session_ttl]:
+                del self.sessions[k]
+            s = self.sessions[sid] = _Sess(self.engine)
+        s.used = time.time()
+        return s
+
+    def _apply(self, c, s, pos, iids, x, tokens, conf):
+        if self.test_compute:                   # TEST ONLY: the stand-in takes as long as a real slice would,
+            time.sleep(self.test_compute)       # inside the engine lock (one GPU: one step at a time)
+            self.stats["engine_s"] += self.test_compute
+        return super()._apply(c, s, pos, iids, x, tokens, conf)
 
     # ---- engine --------------------------------------------------------------------------
     def _load(self, layers, delay=True):
@@ -307,6 +377,8 @@ def main(argv=None):
     ap.add_argument("--load-delay-ms", type=float, default=0)
     ap.add_argument("--hop-delay-ms", type=float, default=float(os.environ.get("SWARM_TEST_HOP_MS") or 0),
                     help="TEST ONLY: artificial delay on every reply")
+    ap.add_argument("--in-delay-ms", type=float, default=float(os.environ.get("SWARM_TEST_IN_MS") or 0),
+                    help="TEST ONLY: artificial delay on every request from the coordinator")
     ap.add_argument("--grace-ms", type=float, default=3000)
     ap.add_argument("--crl-sync-s", type=float, default=60)
     ap.add_argument("--ctl-stdin", action="store_true")
@@ -337,6 +409,7 @@ def main(argv=None):
     # so that the test firewall and the port chosen by the node agent are both honoured.
     NodeWorker.__init__(w, 0, load_engine_class(a.engine, a.engine_module), a.model, None, host="127.0.0.1",
                         load_delay_ms=a.load_delay_ms, grace_ms=a.grace_ms, sec=sec, hop_delay_ms=a.hop_delay_ms,
+                        in_delay_ms=a.in_delay_ms,
                         slot=a.slot, coord_addrs=[home.hostport(x) for x in a.coord],
                         coord_device=a.coord_device, layout=layout, name=a.name, accepting=accepting)
     w.lsock.close()

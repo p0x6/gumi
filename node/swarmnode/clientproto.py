@@ -2,8 +2,10 @@
 
 First frame from the client:  {"t": "client", "op": ...}
     op "status"                       -> {"t": "status", "data": {...}}
-    op "reset"                        -> {"t": "ok"}        (forget the remembered conversation)
-    op "chat", messages, opts         -> {"t": "note", "text"}*  {"t": "piece", "text"}*  then
+    op "reset" [, session]            -> {"t": "ok"}        (forget that conversation, or every idle one)
+    op "chat", messages, opts [, session]   (session: any string naming the conversation, so that
+                                         its state is kept apart from other people's)
+                                      -> {"t": "note", "text"}*  {"t": "piece", "text"}*  then
                                          {"t": "done", ...numbers...} or {"t": "error", "message"}
 
 In secure mode `status` is answered to any enrolled Mac; `chat` and `reset` only to a device
@@ -31,7 +33,7 @@ def serve(svc, sock, device, h):
                                  "On the first Mac run: ./swarm role %s worker,client" % (device, device)})
             return
         if op == "reset":
-            svc.reset()
+            svc.reset(h.get("session"))
             wire.send_msg(sock, {"t": "ok"})
             return
         if op != "chat":
@@ -39,7 +41,7 @@ def serve(svc, sock, device, h):
             return
         opts = {k: h[k] for k in OPT_KEYS if h.get(k) is not None}
         try:
-            job = svc.chat(h.get("messages"), opts, prompt_ids=h.get("prompt_ids"))
+            job = svc.chat(h.get("messages"), opts, prompt_ids=h.get("prompt_ids"), session=h.get("session"))
         except Exception as e:
             wire.send_msg(sock, {"t": "error", "message": str(e)})
             return

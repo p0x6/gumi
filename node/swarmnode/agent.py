@@ -304,7 +304,8 @@ class Agent:
             n = len({d for (d, s), l in list(st.links.items()) if s == 0 and l.ready()})
             parts.append("%d Mac%s connected" % (n, "" if n == 1 else "s"))
             if st.chain is not None:
-                parts.append("busy" if st.busy else "ready")
+                n_act = st.n_active
+                parts.append(("answering %d at once" % n_act if n_act > 1 else "busy") if n_act else "ready")
             else:
                 parts.append("NOT SERVING")
             if st.last_stats and st.last_stats.get("tok_s"):
@@ -514,7 +515,10 @@ class Agent:
                      "start the other Macs with `./swarm up --coordinator <this Mac's address>:N`." % port)
             return 4
         self.svc = Service(hm, node, net, m, layout, tok, say=self.say, port=port, redundancy=a.redundancy,
-                           top_k=a.top_k).start()
+                           top_k=a.top_k)
+        if getattr(a, "max_conversations", None):
+            self.svc.max_conv = max(1, int(a.max_conversations))
+        self.svc.start()
         up_info.update(node_port=self.svc.port, local_port=self.svc.local_port)
         if secure:
             ep = node.get("enrol_port") or home.DEFAULT_ENROL_PORT

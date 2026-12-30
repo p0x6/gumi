@@ -93,6 +93,8 @@ class Control:
         self.join_pending = None            # {"admit_address", "error"} while waiting to be admitted
         self.download = dict(done_bytes=0, total_bytes=None, running=False, error=None)
         self.chat_job = None
+        self.chat_jobs = {}             # session -> the Job being answered (for cancel)
+        self.chat_lock = threading.Lock()
         self.out = sys.stdout if mode == "up" else None
         self.settings = dict(SETTINGS)
         self.settings.update({k: v for k, v in (self.home.read(self.home.settings_json) or {}).items() if k in SETTINGS})
@@ -508,16 +510,21 @@ class Control:
         ag = self.agent if self.running() else None
         if ag is None:
             raise ApiError(503, "not_running", "This Mac's node is not running.")
+        # the conversation: `session` in the body (any string; the page makes one per chat pane),
+        # else one shared by everything that comes through this control server without naming one
+        session = "pane:" + str(b.get("session") if b.get("session") not in (None, "") else "default")[:160]
         keep = ("finish", "prompt_tokens", "completion_tokens", "reused_tokens", "first_token_s", "tok_s", "recoveries", "timing")
         if ag.svc is not None:
             from .service import Busy
             try:
-                job = ag.svc.chat(msgs, opts)
+                job = ag.svc.chat(msgs, opts, session=session)
             except Busy as e:
                 raise ApiError(429, "busy", str(e))
             except ValueError as e:
                 raise ApiError(400, "bad_request", str(e))
             self.chat_job = job
+            with self.chat_lock:
+                self.chat_jobs[session] = job
 
             def gen():
                 try:
@@ -532,12 +539,15 @@ class Control:
                             yield {"done": True, "stats": {k: data.get(k) for k in keep}}
                 finally:
                     job.cancel.set()
+                    with self.chat_lock:
+                        if self.chat_jobs.get(session) is job:
+                            del self.chat_jobs[session]
             return gen()
         from . import client
 
         def gen2():
             try:
-                for h in client.request(dict(opts, op="chat", messages=msgs), self.home, timeout=5.0):
+                for h in client.request(dict(opts, op="chat", messages=msgs, session=session), self.home, timeout=5.0):
                     t = h.get("t")
                     if t == "piece":
                         yield {"delta": h["text"]}
@@ -552,10 +562,18 @@ class Control:
         return gen2()
 
     def do_chat_cancel(self, b):
-        job = self.chat_job
-        if job is not None:
-            job.cancel.set()
-        return dict(cancelled=job is not None)
+        """With `session`: that conversation's answer.  Without: every answer started through
+        this control server (what the single chat pane of the first beta did)."""
+        b = b or {}
+        with self.chat_lock:
+            if b.get("session") is not None:
+                jobs = [self.chat_jobs.get("pane:" + str(b["session"])[:160])]
+            else:
+                jobs = list(self.chat_jobs.values())
+        jobs = [j for j in jobs if j is not None]
+        for j in jobs:
+            j.cancel.set()
+        return dict(cancelled=bool(jobs))
 
     # ================================================================== HTTP
     def serve(self):

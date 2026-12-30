@@ -9,9 +9,16 @@ seed, stream, stream_options.include_usage; and one extension, `enable_thinking`
 Not supported in the beta (answered with a 400 that says so): n > 1, tools / functions,
 response_format, logprobs.  Unknown fields are ignored.
 
-One generation at a time.  Requests that arrive meanwhile wait in line (up to 4); beyond that
-the answer is 429 with a message.  No capacity (not enough memory, a Mac missing) is a 503
-whose message says exactly what is missing.
+Several answers are generated at once (4 unless `./swarm up --max-conversations N` says
+otherwise), interleaved through the same Macs.  Requests beyond that wait in line (up to 4);
+beyond that the answer is 429 with a message.  No capacity (not enough memory, a Mac missing)
+is a 503 whose message says exactly what is missing.
+
+Which conversation a request belongs to (its computed state is kept for the follow-up):
+the `X-Swarm-Session` header, else the body's `user` field (the OpenAI field for "who is
+this"), else whichever kept conversation it continues or shares the longest prefix with
+(Service._pick has the exact rule).  Two requests with the same id are answered one after the
+other; two without an id never share state unless one continues the other.
 
 Listens on 127.0.0.1 unless told otherwise.  With an API key set, requests need
 `Authorization: Bearer <key>`.  Nothing about a request is logged.
@@ -78,6 +85,10 @@ def parse_request(body):
                 thinking=(bool(body.get("enable_thinking") or (body.get("chat_template_kwargs") or {}).get("enable_thinking"))
                           if ("enable_thinking" in body or "chat_template_kwargs" in body) else None),
                 return_ids=bool(body.get("swarm_return_ids")))
+    u = body.get("user")
+    if u is not None and not isinstance(u, (str, int)):
+        raise _Bad(400, "`user` must be a string")
+    opts["session"] = None if u in (None, "") else str(u)
     if opts["top_p"] <= 0:
         opts["top_p"] = 1.0
     so = body.get("stream_options") or {}
@@ -152,8 +163,10 @@ def make_server(svc, host="127.0.0.1", port=8080, api_key=None):
                 except ValueError:
                     raise _Bad(400, "the request body is not valid JSON")
                 msgs, opts, stream, usage = parse_request(body)
+                session = self.headers.get("X-Swarm-Session") or opts.pop("session", None)
+                opts.pop("session", None)
                 try:
-                    job = svc.chat(msgs, opts)
+                    job = svc.chat(msgs, opts, session=session)
                 except Busy as e:
                     raise _Bad(429, str(e), "rate_limit_error", "busy")
                 except ValueError as e:
@@ -175,7 +188,8 @@ def make_server(svc, host="127.0.0.1", port=8080, api_key=None):
 
         def _extra(self, res):
             x = {"tokens_per_second": res["tok_s"], "first_token_seconds": res["first_token_s"],
-                 "recoveries": res["recoveries"], "seed": res["seed"], "timing": res.get("timing")}
+                 "recoveries": res["recoveries"], "seed": res["seed"], "timing": res.get("timing"),
+                 "conversation": res.get("conversation"), "concurrent": res.get("concurrent")}
             if "frames_per_token" in res:
                 x["frames_per_token"] = res["frames_per_token"]
             if "ids" in res:

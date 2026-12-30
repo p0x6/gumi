@@ -268,7 +268,10 @@ def _ask(messages, opts, a, out):
     """One turn.  Streams the answer to `out`; returns (text, result) or raises ClientError."""
     from . import client
     text, res = [], None
-    for h in client.request(dict(opts, op="chat", messages=messages), insecure=a.insecure, timeout=5.0):
+    first = dict(opts, op="chat", messages=messages)
+    if getattr(a, "session", None):
+        first["session"] = a.session
+    for h in client.request(first, insecure=a.insecure, timeout=5.0):
         t = h.get("t")
         if t == "piece":
             text.append(h["text"])
@@ -369,6 +372,9 @@ def cmd_chat(a):
         print("Note: the swarm is not serving yet: %s" % (data.get("problem") or "starting"))
     msgs = list(base)
     answers = []
+    if not a.session:                                       # this chat's own conversation on the swarm: someone
+        import secrets                                      # else chatting at the same time never shares its state
+        a.session = "chat-" + secrets.token_hex(6)
 
     def leave():
         if answers:
@@ -390,7 +396,7 @@ def cmd_chat(a):
         if cmd == "/reset":
             msgs = list(base)
             try:
-                list(client.request({"op": "reset"}, insecure=a.insecure))
+                list(client.request({"op": "reset", "session": a.session}, insecure=a.insecure))
             except client.ClientError:
                 pass
             print("(conversation cleared)")
@@ -440,6 +446,8 @@ def up_options(s, name):
     s.add_argument("--redundancy", choices=["auto", "spare", "none"], default="auto",
                    help="what to do with memory left over: auto = one warm spare, then standbys (default)")
     s.add_argument("--top-k", type=int, default=64, help="sampling: the last slice sends this many candidates (0 = whole vocabulary)")
+    s.add_argument("--max-conversations", type=int, default=None,
+                   help="first Mac: answers generated at the same time (default 4; 1 = one at a time)")
     s.add_argument("--slots", type=int, default=2, help=argparse.SUPPRESS)
     s.add_argument("--grace-ms", type=float, default=3000, help=argparse.SUPPRESS)
     s.add_argument("--no-native", action="store_true", help="macOS guard: command-line readings only (if the guard crashes)")
@@ -504,6 +512,8 @@ def main(argv=None):
     s.add_argument("--top-p", type=float, default=0.95)
     s.add_argument("--seed", type=int, default=None)
     s.add_argument("--stop", action="append", help="stop when this text appears (repeatable)")
+    s.add_argument("--session", default=None, help="name of the conversation on the swarm (its state is kept apart "
+                                                   "from others'; interactive chat picks its own)")
     s.add_argument("--json", action="store_true", help="one-shot: print one JSON object (numbers, text, token ids)")
     s.add_argument("--insecure", metavar="HOST:PORT", default=None, help="DEBUGGING ONLY: talk to an --insecure coordinator")
     s.set_defaults(fn=cmd_chat)

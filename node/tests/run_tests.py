@@ -312,7 +312,7 @@ def three_macs_plan_and_spare(c):
 
 
 def api_chat(mac, messages, **kw):
-    body = dict(messages=messages, swarm_return_ids=True, temperature=0, max_tokens=24)
+    body = dict(messages=messages, swarm_return_ids=True, temperature=0, max_tokens=24, user="t1")
     body.update(kw)
     code, r = mac.http("POST", "/v1/chat/completions", body)
     if code != 200:
@@ -448,18 +448,22 @@ def openai_endpoint(c):
         st = w.wait_status(a, lambda s: not s["busy"], timeout=8, what="idle after the client hung up")
         c.ok(st["last"]["tokens"] < 1500 and time.time() - t0 < 12,
              "a client that disconnects mid-stream stops the generation (%d of 3000 tokens were made)" % st["last"]["tokens"])
-        # one at a time: more than 4 waiting -> 429
+        # four at a time, four more wait: beyond that -> 429
         res = []
 
-        def one():
-            res.append(a.http("POST", "/v1/chat/completions", dict(messages=msgs, temperature=0, max_tokens=60))[0])
-        ths = [threading.Thread(target=one) for _ in range(8)]
+        def one(i):
+            res.append(a.http("POST", "/v1/chat/completions", dict(messages=msgs, temperature=0, max_tokens=150,
+                                                                   user="u%d" % i))[0])
+        ths = [threading.Thread(target=one, args=(i,)) for i in range(14)]
         for t in ths:
             t.start()
         for t in ths:
-            t.join(60)
-        c.ok(res.count(200) >= 4 and res.count(429) >= 1 and res.count(200) + res.count(429) == 8,
-             "eight at once: they are answered one at a time, the overflow gets 429", sorted(res))
+            t.join(90)
+        c.ok(res.count(200) >= 8 and res.count(429) >= 1 and res.count(200) + res.count(429) == 14,
+             "fourteen at once: four are answered together, four wait, the overflow gets 429", sorted(res))
+        st = a.status()["conversations"]
+        c.ok(st["peak_active"] == 4 and st["active"] == 0 and st["kept"] <= st["max_kept"],
+             "never more than 4 at once; afterwards no more conversations are kept than allowed", st)
     finally:
         w.close()
 

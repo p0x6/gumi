@@ -3,12 +3,20 @@
     links      one standing connection per worker process of every Mac (whoever opened it)
     planner    lays the model out over the Macs that are there, and again when that changes
     chain      a swarmchain Coordinator over the current layout
-    jobs       one generation at a time; chat clients and the HTTP endpoint queue here
+    jobs       several conversations at once (default 4), interleaved through the same Macs:
+               every conversation has its own Coordinator, its own connections and its own
+               session on each worker, and a thread of its own, so while one conversation's
+               token is on another Mac this Mac's slice computes a token of another one
     recovery   a Mac leaves mid-answer: the spare takes over inside the chain, or the model is
                laid out again on what is left and the conversation is replayed
 
 Threads: an accept loop, one reader per link, a housekeeping loop (dial, ping, status push,
-revocation), and ONE engine thread that owns the chain (the Coordinator is single-threaded).
+revocation), ONE planner thread that owns the anchor chain (a Coordinator that never generates:
+it is what the plan, the spares and "is the layout healthy" are read from), and one thread per
+kept conversation that owns that conversation's Coordinator (a Coordinator is single-threaded
+and holds exactly one conversation; that is swarmchain's design and it is not changed here).
+A worker serialises its engine behind one lock, taken in arrival order (worker.FairRLock), and
+a conversation has at most one request in flight, so the conversations take turns at every Mac.
 
 Privacy: prompts, answers and token ids exist only in memory here.  Events and status carry
 names, numbers and layer ranges, never text.
@@ -21,7 +29,7 @@ import threading
 import time
 
 from . import home, netio, plan as P, chatfmt
-from .chain import ChainCoordinator, NeedReplan, Cfg, node_addr, dev_of
+from .chain import ChainCoordinator, NeedReplan, Cfg, Superseded, node_addr, dev_of
 from .home import fmt_gb
 
 home.add_paths()
@@ -108,6 +116,8 @@ class Job:
         self.cancel = threading.Event()
         self.t_submit = time.monotonic()
         self.result = None
+        self.conv = None                # the conversation this request runs in
+        self.late = False               # ids are worked out when its turn comes (the conversation was busy)
 
     def events(self):
         """Run in the requester's thread: yields ("text", piece), ("note", words) and finally
@@ -150,6 +160,27 @@ class Job:
                 return
 
 
+class Conv:
+    """One kept conversation: its own Coordinator (and so its own session on every worker),
+    what is needed for prefix re-use, and a thread that owns both."""
+
+    def __init__(self, cid, key=None):
+        self.id, self.key = cid, key
+        self.co = None                  # ChainCoordinator; touched only by this conversation's thread
+        self.gen = -1                   # Service.plan_gen the Coordinator was built for
+        self.last = None                # chatfmt.Last of the last finished request
+        self.ids = []                   # prompt + generated ids the chain holds (in memory only)
+        self.busy = False               # a request is running in it or reserved it
+        self.jobs = queue.Queue()
+        self.pending = collections.deque()      # requests with the same session id that arrived meanwhile
+        self.used = time.monotonic()
+        self.dead = False
+        self.measured = None            # state bytes on the workers as they reported after the last answer
+        self.tok_s = None
+        self.answers = 0
+        self.thread = None
+
+
 class Service:
     def __init__(self, hm, node, net, model_info, layout, tok, say=None, port=0, redundancy="auto",
                  top_k=64, founder=None):
@@ -180,11 +211,29 @@ class Service:
         self.started = time.time()
         self.stop = threading.Event()
         # engine thread state
-        self.jobs = queue.Queue()
-        self.waiting = 0
-        self.busy = False
-        self.chain = None
+        self.chain = None               # the anchor chain (never generates)
         self.plan = None                # the Plan the chain was built from
+        self.plan_gen = 0               # goes up whenever the layout is (re)built: older Coordinators are finished
+        self.build_lock = threading.RLock()     # planning, loading, building: one thread at a time
+        self.revoked_kick = False
+        self.cfg_kw = {}
+        self.recover_fail = None        # (plan_gen, message): the recovery for that layout failed
+        # conversations
+        self.clock = threading.RLock()  # the scheduler's lock: convs, waitq, n_active
+        self.convs = {}                 # id -> Conv
+        self.by_key = {}                # session id given by the client -> Conv
+        self.waitq = collections.deque()        # admitted requests waiting for a free place, first come first served
+        self.n_active = 0
+        self.conv_seq = 0
+        self.max_conv = max(1, int(_f("SWARM_MAX_CONVERSATIONS", 4)))       # answers generated at once
+        self.max_kept = max(1, int(_f("SWARM_MAX_KEPT_CONVERSATIONS", 8)))  # conversations whose state is kept
+        # what one conversation's state costs across the chain (measured on the real model, see
+        # BETA.md): about 64 MB of recurrent state + 20 kB per token of context
+        self.conv_base = int(_f("SWARM_CONV_BASE_MB", 64) * 1e6)
+        self.conv_per_token = int(_f("SWARM_CONV_PER_TOKEN_KB", 20) * 1e3)
+        self.state_budget = int(_f("SWARM_CONV_STATE_MB", 1024) * 1e6)
+        self.tok_stamps = collections.deque(maxlen=8192)   # when each token (of any conversation) was made
+        self.served = dict(answers=0, tokens=0, evicted=0, peak_active=0)
         self.problem = "starting"
         self.problem_since, self.problem_said, self.problem_said_at = time.monotonic(), None, 0.0
         self.last = None                # chatfmt.Last
@@ -216,7 +265,6 @@ class Service:
 
     def close(self):
         self.stop.set()
-        self.jobs.put(None)
         with self.lock:
             links = list(self.links.values())
         for l in links:
@@ -563,6 +611,7 @@ class Service:
                     self.banned.add(l.device)
                     self.note("%s was revoked: dropped" % self._name(l.device))
                 l.close("revoked")
+                self.revoked_kick = True                    # the planner thread retires every Coordinator
         self._changed()
 
     # ================================================================== data connections (the chain's own)
@@ -622,31 +671,32 @@ class Service:
         return P.need_bytes(self.layout, layers[0], layers[1]) <= rep.budget
 
     # ================================================================== engine thread
+    @property
+    def busy(self):
+        return self.n_active > 0
+
+    @property
+    def waiting(self):
+        with self.clock:
+            return len(self.waitq) + sum(len(v.pending) for v in self.convs.values())
+
     def _engine_loop(self):
-        while not self.stop.is_set():
+        """The planner thread: keeps the anchor chain alive and (only while no answer is being
+        generated) plans, re-plans and adds spares."""
+        while not self.stop.wait(0.1):
             try:
-                job = self.jobs.get(timeout=0.1)
-            except queue.Empty:
-                job = None
-            if self.stop.is_set():
-                break
-            try:
-                if job is None:
+                with self.build_lock:
                     self._idle()
-                else:
-                    self.busy = True
-                    try:
-                        self._run_job(job)
-                    finally:
-                        self.busy = False
-                        self.waiting -= 1
             except Exception as e:
                 import traceback
                 self.events.append((time.time(), "internal error: %s" % e))
                 self.say("internal error in the coordinator (it carries on): %s\n%s" % (e, traceback.format_exc()))
-                if job is not None:
-                    job.out.put(("error", "internal error: %s" % e))
-                self._drop_chain()
+                with self.build_lock:
+                    self._drop_chain()
+        with self.clock:
+            convs = list(self.convs.values())
+        for v in convs:
+            v.dead = True
         self._drop_chain()
 
     def _drop_chain(self):
@@ -683,6 +733,14 @@ class Service:
                 self._mark_failed(e)
                 self._drop_chain()
                 co = None
+        if self.revoked_kick:
+            self.revoked_kick = False                       # a Mac was revoked: no Coordinator keeps talking to it
+            self._bump()
+            self._drop_chain()
+            co = None
+        if self.n_active > 0:
+            return                      # answers in flight: nothing is re-arranged under them (if the
+                                        # layout broke, their own failure starts the recovery)
         views = self.views()
         settled = time.monotonic() - self.changed_at >= self.settle_s
         if co is None:
@@ -777,6 +835,7 @@ class Service:
 
     def _build2(self, plan, what):
         t0 = time.monotonic()
+        self._bump()
         self._drop_chain()
         used = {}
         for s in plan.slices:
@@ -823,9 +882,10 @@ class Service:
         if len(plan.extras) == 1:
             plan.extras[0].kind = "spare"
         shadow = len(extras) > 1
-        cfg = Cfg(shadow=shadow, hedge=shadow, goodbye=True, log="coord", detect_ms=self.detect_ms,
-                  hang_s=self.hang_s, rejoin_s=1.0, hello_s=5.0, risk_shadow=True,
-                  hedge_ms=30.0 if self.model["kind"] == "standin" else 250.0)
+        self.cfg_kw = dict(goodbye=True, log="coord", detect_ms=self.detect_ms,
+                           hang_s=self.hang_s, rejoin_s=1.0, hello_s=5.0, risk_shadow=True,
+                           hedge_ms=30.0 if self.model["kind"] == "standin" else 250.0)
+        cfg = Cfg(**dict(self.cfg_kw, shadow=shadow, hedge=shadow))
         pin = lambda d, slot: node_addr(d, slot) + (d,)      # noqa: E731
         chain = [pin(s.node, 0) for s in plan.slices]
         others = [pin(e.node, slot) for e, slot in extras]
@@ -865,6 +925,11 @@ class Service:
             n_extra = sum(1 for _, _, role, _ in co.arrangement() if role != "primary") + 1
             if n_extra > 1 and not co.cfg.shadow:
                 co.cfg.shadow = co.cfg.hedge = True
+            with self.clock:
+                others = [v.co for v in self.convs.values() if v.co is not None]
+            for oc in others:                            # every conversation's Coordinator learns of it too
+                oc.add_worker(node_addr(e.node, slot) + (e.node,))      # (thread-safe: goes through its queue)
+                oc.cfg.shadow, oc.cfg.hedge = co.cfg.shadow, co.cfg.hedge
             self.note("%s now also holds layers %d–%d as a %s for %s (loaded in %.1f s)" % (
                 self._name(e.node), layers[0], layers[1], "standby" if co.cfg.shadow else "warm spare",
                 self._name(plan.slices[e.slice].node), res[0][2]))
@@ -900,6 +965,238 @@ class Service:
             if l.alive and l.last_heard < t0:
                 l.suspect_until = time.monotonic() + 5.0
 
+    # ---- the layout generation
+    def _bump(self):
+        """The layout is being (re)built: every Coordinator made for the old one is finished.
+        Setting .superseded makes its event loop raise within 50 ms, in its own thread, so a
+        conversation in the middle of a token lets go at once instead of waiting for a time-out."""
+        self.plan_gen += 1
+        with self.clock:
+            convs = list(self.convs.values())
+        for v in convs:
+            co = v.co
+            if co is not None:
+                co.superseded = True
+
+    def _new_chain(self):
+        """A Coordinator of its own for one conversation, over the arrangement in force (read from
+        the anchor, so it follows take-overs that happened inside the chain).  build_lock held."""
+        co = self.chain
+        arr = co.arrangement()
+        prim = [(d, addr) for d, ly, role, addr in arr if role == "primary"]
+        if len(prim) != len(co.slices):
+            raise NeedReplan("a slice has no Mac right now")
+        pin = lambda d, addr: tuple(addr) + (d,)             # noqa: E731
+        others = [pin(d, addr) for d, ly, role, addr in arr if role != "primary"]
+        shadow = bool(co.cfg.shadow)
+        cfg = Cfg(**dict(self.cfg_kw, shadow=shadow, hedge=shadow))
+        return ChainCoordinator([pin(d, a) for d, a in prim], others if shadow else (), () if shadow else others,
+                                cfg, sec=self.net.sec, dialer=self._dial_data, fits=self._fits, top_k=self.top_k,
+                                grace_s=self.grace_s)
+
+    # ---- conversations
+    def _est(self, conv):
+        """What a conversation's state costs across the chain, by the measured rule of thumb."""
+        return self.conv_base + self.conv_per_token * len(conv.ids)
+
+    def _new_conv(self, key=None):
+        self.conv_seq += 1
+        v = Conv("c%d" % self.conv_seq, key)
+        self.convs[v.id] = v
+        if key is not None:
+            self.by_key[key] = v
+        return v
+
+    def _forget(self, conv):
+        """clock held.  The conversation's thread closes its Coordinator (the workers drop the
+        session and its memory) and ends."""
+        conv.dead = True
+        self.convs.pop(conv.id, None)
+        if conv.key is not None and self.by_key.get(conv.key) is conv:
+            del self.by_key[conv.key]
+
+    def _evict(self, room_for_new=False):
+        """clock held.  Idle conversations go, least recently used first, while more are kept than
+        allowed or their state is estimated above the budget.  Conversations with a request
+        running or waiting are never touched."""
+        while True:
+            n = len(self.convs) + (1 if room_for_new else 0)
+            est = sum(self._est(v) for v in self.convs.values()) + (self.conv_base if room_for_new else 0)
+            if n <= self.max_kept and est <= self.state_budget:
+                return True
+            idle = [v for v in self.convs.values() if not v.busy]
+            if not idle:
+                return False
+            self._forget(min(idle, key=lambda v: v.used))
+            self.served["evicted"] += 1
+
+    def _has_room(self):
+        return (len(self.convs) < self.max_kept and
+                sum(self._est(v) for v in self.convs.values()) + self.conv_base <= self.state_budget)
+
+    def _pick(self, messages, thinking, ids, text, session):
+        """clock held.  Which conversation does a request belong to?  -> (conv, ids, text, late)
+
+          with a session id   the conversation of that id (made if new).  If it is busy the
+                              request waits for it; nothing else may use it.
+          without             1. an idle conversation this request continues exactly (its messages
+                                 plus the answer it gave plus something new);
+                              2. else the idle conversation sharing the longest prefix of token
+                                 ids, when that prefix is at least half of what it holds (an
+                                 edit, a regeneration, the same question again);
+                              3. else a new conversation if there is room for one;
+                              4. else the idle one sharing the longest prefix (rolled back to
+                                 it), or, with nothing in common, the least recently used idle
+                                 conversation is forgotten to make room."""
+        if session is not None:
+            conv = self.by_key.get(session) or self._new_conv(session)
+            if conv.busy:
+                if ids is None:
+                    ids, text = self.prompter.build(messages, thinking)      # checks it; redone at its turn
+                return conv, ids, text, messages is not None
+            if ids is None:
+                ext = self.prompter.extend(conv.last, messages, thinking)
+                ids, text = ext if ext is not None else self.prompter.build(messages, thinking)
+            return conv, ids, text, False
+        idle = sorted((v for v in self.convs.values() if not v.busy and v.key is None), key=lambda v: -v.used)
+        if ids is None:
+            for v in idle:
+                ext = self.prompter.extend(v.last, messages, thinking)
+                if ext is not None:
+                    return v, ext[0], ext[1], False
+            ids, text = self.prompter.build(messages, thinking)
+        best, L = None, 0
+        for v in idle:
+            n = chatfmt.common_prefix(v.ids, ids)
+            if n > L:
+                best, L = v, n
+        if best is not None and 2 * L >= len(best.ids):
+            return best, ids, text, False
+        if self._has_room():
+            return self._new_conv(), ids, text, False
+        if best is not None:
+            return best, ids, text, False
+        self._evict(room_for_new=True)
+        return self._new_conv(), ids, text, False
+
+    def _start(self, job):
+        """clock held."""
+        conv = job.conv
+        conv.busy = True
+        self.n_active += 1
+        self.served["peak_active"] = max(self.served["peak_active"], self.n_active)
+        if conv.thread is None:
+            conv.thread = threading.Thread(target=self._conv_loop, args=(conv,), daemon=True, name="conv-" + conv.id)
+            conv.thread.start()
+        conv.jobs.put(job)
+
+    def _job_done(self, conv):
+        with self.clock:
+            self.n_active -= 1
+            conv.used = time.monotonic()
+            if conv.pending:                             # same session, next request: to the back of the line
+                self.waitq.append(conv.pending.popleft())
+            else:
+                conv.busy = False
+            while self.waitq and self.n_active < self.max_conv:
+                self._start(self.waitq.popleft())
+            self._evict()
+
+    def _conv_loop(self, conv):
+        try:
+            while not self.stop.is_set() and not conv.dead:
+                try:
+                    job = conv.jobs.get(timeout=0.25)
+                except queue.Empty:
+                    self._conv_idle(conv)
+                    continue
+                try:
+                    self._run_job(conv, job)
+                except Exception as e:
+                    import traceback
+                    self.events.append((time.time(), "internal error: %s" % e))
+                    self.say("internal error in the coordinator (it carries on): %s\n%s" % (e, traceback.format_exc()))
+                    job.out.put(("error", "internal error: %s" % e))
+                    self._close_chain(conv)
+                finally:
+                    self._job_done(conv)
+        finally:
+            self._close_chain(conv)
+            while True:                                  # never leave a requester waiting
+                try:
+                    conv.jobs.get_nowait().out.put(("error", "the swarm is stopping"))
+                except queue.Empty:
+                    break
+
+    def _conv_idle(self, conv):
+        """Between answers: keep the conversation's connections serviced (goodbyes are answered,
+        a take-over by a spare happens now and not at the next question).  If the layout was
+        rebuilt, or its chain broke, the state on the workers is gone: forget the conversation."""
+        co = conv.co
+        if co is None:
+            return
+        try:
+            if conv.gen != self.plan_gen:
+                raise Superseded("the layout changed")
+            co.idle(0.01)
+        except Exception:
+            self._close_chain(conv)
+            with self.clock:
+                if not conv.busy:
+                    self._forget(conv)
+
+    def _close_chain(self, conv):
+        co, conv.co = conv.co, None
+        if co is not None:
+            try:
+                co.close()
+            except Exception:
+                pass
+
+    def _conv_chain(self, conv, first):
+        """This conversation's Coordinator on the layout in force; made (and the layout itself
+        made, if there is none) when needed.  Raises Unavailable."""
+        co = conv.co
+        if co is not None and conv.gen == self.plan_gen and not co.superseded:
+            return co
+        self._close_chain(conv)
+        with self.build_lock:
+            if self.chain is None:
+                if self.recover_fail and self.recover_fail[0] == self.plan_gen and not first:
+                    raise Unavailable(self.recover_fail[1])
+                self._recover(first)
+            conv.co, conv.gen = self._new_chain(), self.plan_gen
+        return conv.co
+
+    def _recover_shared(self, conv, gen_seen, err, job):
+        """A conversation's chain failed mid-answer.  The first conversation to get here lays the
+        model out again, ONCE, for everybody: the others (kicked out of the old layout by _bump)
+        find a newer generation and only make themselves a Coordinator on it.  -> seconds it took."""
+        t0 = time.monotonic()
+        mine = False
+        with self.build_lock:
+            if self.plan_gen == gen_seen:
+                mine = True
+                self.note("mid-answer: %s" % err)
+                job.out.put(("note", "A Mac left in the middle of the answer (%s). Laying the model out again ..." % err))
+                self._mark_failed(err)
+                self._bump()
+                self._drop_chain()
+                try:
+                    self._recover(first=False)
+                except Unavailable as u:
+                    self.recover_fail = (self.plan_gen, str(u))
+                    raise
+            co = self._conv_chain(conv, first=False)
+        dt = time.monotonic() - t0
+        if mine:
+            job.out.put(("note", "Back after %.1f s (weights reloaded in %.1f s): %s. Replaying the "
+                         "conversation and continuing." % (dt, self.last_build["load_s"], self.plan.text())))
+        else:
+            job.out.put(("note", "The model was laid out again (%s). Replaying the conversation and "
+                         "continuing." % self.plan.text()))
+        return co, dt
+
     # ---- jobs
     def _feed(self, co, ids):
         cur = co.tokens
@@ -915,8 +1212,12 @@ class Service:
             co.start(ids[L + 1:])
         return min(L, done0)
 
-    def _run_job(self, job):
+    def _run_job(self, conv, job):
         o = job.opts
+        if job.late and job.messages is not None:        # it waited for its conversation: continue from what that holds now
+            thinking = bool(o.get("thinking"))
+            ext = self.prompter.extend(conv.last, job.messages, thinking)
+            job.ids, job.prompt_text = ext if ext is not None else self.prompter.build(job.messages, thinking)
         ids = [int(x) for x in job.ids]
         max_tokens = int(o.get("max_tokens") or 512)
         temp = float(o.get("temperature") or 0.0)
@@ -929,11 +1230,12 @@ class Service:
         snap0 = frames0 = None
         n0 = 0
         res_frames = {}
+        co = None
+        peak = self.n_active
         while True:
             try:
-                if self.chain is None:
-                    self._recover(job, first=not attempts)
-                co = self.chain
+                if co is None:
+                    co = self._conv_chain(conv, first=not attempts)
                 co.sample = sample
                 r = self._feed(co, ids + gen)
                 if reused is None:
@@ -944,12 +1246,17 @@ class Service:
                         finish = "cancelled"
                         break
                     tok = int(co.generate(1)[0])
-                    stamps.append(time.monotonic() - t0)
+                    now = time.monotonic()
+                    stamps.append(now - t0)
+                    self.tok_stamps.append(now)
+                    peak = max(peak, self.n_active)
                     if snap0 is None:                       # after the first token: the prompt is behind us
                         try:
                             snap0 = co.timing_snapshot()
                             frames0 = {k: list(v) for k, v in co.frames.items()}
                             n0 = len(stamps)
+                        except Superseded:
+                            raise
                         except Exception:
                             snap0 = {}
                     if tok in self.stop_ids:
@@ -959,34 +1266,32 @@ class Service:
                     job.out.put(("tok", tok))
                 break
             except Unavailable as e:
+                self._close_chain(conv)
                 job.out.put(("error", str(e)))
                 return
             except Exception as e:
                 attempts += 1
-                t_fail = time.monotonic()
-                self._mark_failed(e)
-                self._drop_chain()
+                gen_seen = conv.gen
+                self._close_chain(conv)
+                co = None
                 if attempts > 5:
                     job.out.put(("error", "gave up after %d failures in one answer; last: %s" % (attempts, e)))
                     return
-                self.note("mid-answer: %s" % e)
-                job.out.put(("note", "A Mac left in the middle of the answer (%s). Laying the model out again ..." % e))
                 try:
-                    self._recover(job, first=False)
+                    co, dt = self._recover_shared(conv, gen_seen, e, job)
                 except Unavailable as u:
                     job.out.put(("error", str(u)))
                     return
-                dt = time.monotonic() - t_fail
+                except Exception as e2:                     # the new layout broke at once: next round decides
+                    self.events.append((time.time(), "recovery: %s" % e2))
+                    continue
                 recoveries.append(round(dt, 2))
-                job.out.put(("note", "Back after %.1f s (weights reloaded in %.1f s): %s. Replaying the "
-                             "conversation and continuing." % (dt, self.last_build["load_s"], self.plan.text())))
         first = stamps[0] if stamps else None
         tps = (len(stamps) - 1) / (stamps[-1] - stamps[0]) if len(stamps) > 1 and stamps[-1] > stamps[0] else None
         res = dict(finish=finish, prompt_tokens=len(ids), completion_tokens=len(gen), reused_tokens=reused or 0,
                    fed_tokens=len(ids) - (reused or 0), first_token_s=first, tok_s=tps, seed=o.get("seed"),
-                   recoveries=recoveries, total_s=time.monotonic() - t0)
+                   recoveries=recoveries, total_s=time.monotonic() - t0, conversation=conv.id, concurrent=peak)
         timing = None
-        co = self.chain
         try:
             if co is not None and snap0 and len(stamps) > n0:
                 timing = co.timing_between(snap0, co.timing_snapshot())
@@ -1009,7 +1314,7 @@ class Service:
         if o.get("return_ids"):                             # asked for by the requester; never stored
             res.update(ids=list(gen), prompt_ids=list(ids))
             try:                                            # positions each slice's worker has computed, ever
-                res["worker_steps"] = {str(v["slice"]): v.get("steps") for v in self.chain.worker_stats(2.0).values()
+                res["worker_steps"] = {str(v["slice"]): v.get("steps") for v in co.worker_stats(2.0).values()
                                        if v.get("role") == "primary"}
             except Exception:
                 pass
@@ -1017,14 +1322,22 @@ class Service:
             answer = self.tok.decode(gen)
         except Exception:
             answer = ""
-        self.last = chatfmt.Last(job.messages, bool(o.get("thinking")), job.prompt_text, ids + gen, answer) \
+        conv.last = chatfmt.Last(job.messages, bool(o.get("thinking")), job.prompt_text, ids + gen, answer) \
             if job.messages is not None else None
+        conv.ids = ids + gen
+        conv.tok_s, conv.answers = tps, conv.answers + 1
+        if co is not None and co.state_bytes is not None:
+            conv.measured = co.state_bytes
+        res["state_bytes"] = conv.measured
+        self.served["answers"] += 1
+        self.served["tokens"] += len(gen)
         self.last_stats = dict(tok_s=tps, first_token_s=first, tokens=len(gen), at=time.time(),
-                               recoveries=len(recoveries), timing=timing)
+                               recoveries=len(recoveries), timing=timing, concurrent=peak)
         job.out.put(("done", res))
 
-    def _recover(self, job, first):
-        """Get a working chain or raise Unavailable with words a person can act on."""
+    def _recover(self, first):
+        """Get a working layout (the anchor chain) or raise Unavailable with words a person can
+        act on.  build_lock held."""
         if not first:
             self._probe()
         new = None
@@ -1043,33 +1356,72 @@ class Service:
                           "comes back." % msg)
 
     # ================================================================== public: requests
-    def chat(self, messages=None, opts=None, prompt_ids=None):
-        """Queue one generation.  Returns a Job (iterate job.events()).  Raises Busy."""
+    def chat(self, messages=None, opts=None, prompt_ids=None, session=None):
+        """Queue one generation.  Returns a Job (iterate job.events()).  Raises Busy.
+        session: the conversation's id, if the client gave one (see _pick)."""
         opts = dict(opts or {})
-        if self.waiting >= self.max_queue:
-            raise Busy("%d requests are already waiting; the beta answers one at a time" % self.waiting)
         if opts.get("seed") is None:
             opts["seed"] = secrets.randbelow(2 ** 31)
-        text = None
+        ids = text = None
         if prompt_ids is not None:
             ids, messages = [int(x) for x in prompt_ids], None
         else:
             if opts.get("thinking") is None:
                 opts["thinking"] = self.think_default
-            thinking = bool(opts.get("thinking"))
-            ext = self.prompter.extend(self.last, messages, thinking)
-            ids, text = ext if ext is not None else self.prompter.build(messages, thinking)
             messages = chatfmt._norm(messages)
-        if not ids:
-            raise ValueError("empty prompt")
-        job = Job(ids, text, messages, opts, self.tok)
-        with self.lock:
-            self.waiting += 1
-        self.jobs.put(job)
+        if session is not None:
+            session = str(session)[:200]
+        with self.clock:
+            queued = len(self.waitq) + sum(len(v.pending) for v in self.convs.values())
+            if self.n_active >= self.max_conv and queued >= self.max_queue:
+                raise Busy("%d answers are being generated and %d more requests are waiting; try again in a "
+                           "moment" % (self.n_active, queued))
+            conv, ids, text, late = self._pick(messages, bool(opts.get("thinking")), ids, text, session)
+            if not ids:
+                if not conv.busy and not conv.ids:
+                    self._forget(conv)
+                raise ValueError("empty prompt")
+            job = Job(ids, text, messages, opts, self.tok)
+            job.conv, job.late = conv, late
+            if conv.busy:
+                conv.pending.append(job)
+            elif self.n_active < self.max_conv:
+                self._start(job)
+            else:
+                conv.busy = True                         # reserved: nobody else may match it meanwhile
+                self.waitq.append(job)
         return job
 
-    def reset(self):
-        self.last = None
+    def reset(self, session=None):
+        """Forget a conversation (by its session id), or every idle one."""
+        with self.clock:
+            if session is not None:
+                v = self.by_key.get(str(session)[:200])
+                if v is not None and not v.busy:
+                    self._forget(v)
+                return
+            for v in [v for v in self.convs.values() if not v.busy]:
+                self._forget(v)
+
+    def conversations(self):
+        """Numbers only: no text, no ids, not even the session id a client chose."""
+        now = time.monotonic()
+        with self.clock:
+            convs = list(self.convs.values())
+            queued = len(self.waitq) + sum(len(v.pending) for v in convs)
+            active = self.n_active
+        rows = [dict(id=v.id, session=v.key is not None, active=bool(v.busy), tokens=len(v.ids),
+                     state_bytes_est=self._est(v), state_bytes_measured=v.measured,
+                     idle_s=None if v.busy else round(now - v.used, 1),
+                     tok_s=round(v.tok_s, 2) if v.tok_s else None, answers=v.answers) for v in convs]
+        w = 3.0
+        n = sum(1 for t in list(self.tok_stamps) if now - t <= w)
+        return dict(active=active, waiting=queued, kept=len(convs), max_active=self.max_conv, max_kept=self.max_kept,
+                    max_waiting=self.max_queue, state_bytes_est=sum(r["state_bytes_est"] for r in rows),
+                    state_budget_bytes=self.state_budget, per_conversation_bytes=self.conv_base,
+                    per_token_bytes=self.conv_per_token, aggregate_tok_s=round(n / w, 2) if active else 0.0,
+                    window_s=w, answers=self.served["answers"], tokens=self.served["tokens"],
+                    evicted=self.served["evicted"], peak_active=self.served["peak_active"], list=rows)
 
     def status(self):
         now = time.time()
@@ -1130,8 +1482,8 @@ class Service:
         except Exception:
             plan = self.plan
         return dict(time=now, network=self.node.get("network"), model=self.model["id"],
-                    coordinator=self.node.get("name"), serving=co is not None, busy=self.busy,
-                    waiting=max(0, self.waiting - (1 if self.busy else 0)),
+                    coordinator=self.node.get("name"), serving=co is not None, busy=self.busy, waiting=self.waiting,
+                    conversations=self.conversations(),
                     plan=plan.text() if plan is not None else None, problem=None if co is not None else self.problem,
                     layout_source=self.layout.source, model_bytes=self.layout.total,
                     last=self.last_stats, api=self.api_addr, secure=self.net.secure, nodes=nodes,
