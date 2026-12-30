@@ -98,7 +98,7 @@ class ChainCoordinator(Coordinator):
     # ---- holes
     def _maintain(self):
         super()._maintain()
-        now = time.time()
+        now = time.monotonic()
         for s in self.slices:
             P = s.primary
             if P is not None:

@@ -131,7 +131,7 @@ class Agent:
         self.api = None
         self.founder_svc = None
         self.status = None
-        self.status_at = 0.0
+        self.status_at = -1e9
         self.awdl_up = None
         self.awdl_helper = False
         self.awdl_hint_done = False
@@ -194,7 +194,7 @@ class Agent:
     def got_status(self, data):
         if not isinstance(data, dict):
             return
-        self.status, self.status_at = data, time.time()
+        self.status, self.status_at = data, time.monotonic()
         try:
             self.home.write(self.home.status_json, dict(data, received=time.time()))
         except OSError:
@@ -280,7 +280,7 @@ class Agent:
             up, direction, why = self.slots[0].link if self.slots else (False, None, None)
             parts.append("coordinator: " + (("connected, %s" % ("dialled out" if direction == "out" else "it dialled in"))
                                             if up else "NOT CONNECTED"))
-            st = self.status if time.time() - self.status_at < 10 else None
+            st = self.status if time.monotonic() - self.status_at < 10 else None
             if st and st.get("last") and st["last"].get("tok_s"):
                 parts.append("last answer %.1f tok/s" % st["last"]["tok_s"])
         if self.awdl_up is not None:
@@ -428,7 +428,7 @@ class Agent:
             if self.is_coord else ", worker in network %s" % node.get("network")))
         t_awdl = 0.0
         while not self.stop.is_set():
-            now = time.time()
+            now = time.monotonic()
             if now - t_awdl > 10.0:
                 t_awdl = now
                 try:

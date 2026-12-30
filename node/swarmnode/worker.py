@@ -50,7 +50,7 @@ class NodeWorker(Worker):
 
     # ---- engine --------------------------------------------------------------------------
     def _load(self, layers, delay=True):
-        t0 = time.time()
+        t0 = time.monotonic()
         super()._load(layers, delay)
         if not self.weight_bytes:               # the MLX engine reports weights_nbytes, not weight_nbytes()
             self.weight_bytes = int(getattr(self.engine, "weights_nbytes", 0) or 0)
@@ -58,7 +58,7 @@ class NodeWorker(Worker):
                                         or os.environ.get("SWARM_FAKE_MLX") == "1"):
             # no measurement (or a test engine, whose real size means nothing): what the file headers say
             self.weight_bytes = int(self.layout.slice_bytes(self.layers[0], self.layers[1]))
-        self.last_load = round(time.time() - t0, 3)
+        self.last_load = round(time.monotonic() - t0, 3)
         self._ctl(ev="slice", layers=self.layers, bytes=self.slice_bytes(), load_s=self.last_load)
 
     def unload(self):
@@ -132,10 +132,10 @@ class NodeWorker(Worker):
             for addr in list(self.coord_addrs):
                 if self._monitor_alive() or self.leaving.is_set():
                     break
-                t0 = time.time()
+                t0 = time.monotonic()
                 try:
                     self._attach(addr)
-                    if time.time() - t0 > 5.0:
+                    if time.monotonic() - t0 > 5.0:
                         back = 0.3
                     err = "the connection to the coordinator closed"
                 except Exception as e:           # OSError, swarmnet Rejected / SwarmnetError

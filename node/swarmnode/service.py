@@ -61,7 +61,7 @@ class Link:
         self.slice_bytes = 0
         self.rtt = None
         self.pings = collections.deque()
-        self.t0 = self.last_heard = time.time()
+        self.t0 = self.last_heard = time.monotonic()
         self.alive = True
         self.leaving = False
         self.suspect_until = 0.0
@@ -106,7 +106,7 @@ class Job:
         self.ids, self.prompt_text, self.messages, self.opts, self.tok = ids, prompt_text, messages, opts, tok
         self.out = queue.Queue()
         self.cancel = threading.Event()
-        self.t_submit = time.time()
+        self.t_submit = time.monotonic()
         self.result = None
 
     def events(self):
@@ -175,7 +175,7 @@ class Service:
         self.data_waits = {}            # nonce -> [Event, sock]
         self.dial_next = {}
         self.events = collections.deque(maxlen=50)
-        self.changed_at = time.time()
+        self.changed_at = time.monotonic()
         self.started = time.time()
         self.stop = threading.Event()
         # engine thread state
@@ -185,7 +185,7 @@ class Service:
         self.chain = None
         self.plan = None                # the Plan the chain was built from
         self.problem = "starting"
-        self.problem_since, self.problem_said, self.problem_said_at = time.time(), None, 0.0
+        self.problem_since, self.problem_said, self.problem_said_at = time.monotonic(), None, 0.0
         self.last = None                # chatfmt.Last
         self.last_stats = None
         self.last_build = dict(seconds=0.0, load_s=0.0, what="")
@@ -230,7 +230,7 @@ class Service:
         self.say(text)
 
     def _changed(self):
-        self.changed_at = time.time()
+        self.changed_at = time.monotonic()
 
     # ================================================================== connections in
     def _accept_loop(self, lsock):
@@ -294,7 +294,7 @@ class Service:
         try:
             while True:
                 h, payload = wire.recv_msg(link.ss.sock)
-                link.last_heard = time.time()
+                link.last_heard = time.monotonic()
                 self._link_msg(link, h)
         except (EOFError, OSError, ValueError):
             pass
@@ -318,7 +318,7 @@ class Service:
         t = h.get("t")
         if t == "pong":
             if link.pings:
-                dt = (time.time() - link.pings.popleft()) * 1e3
+                dt = (time.monotonic() - link.pings.popleft()) * 1e3
                 link.rtt = dt if link.rtt is None else 0.7 * link.rtt + 0.3 * dt
             return
         if t == "busy":
@@ -359,7 +359,7 @@ class Service:
                 self._changed()
             return
         if t == "leaving":
-            link.warn = (time.time(), h.get("lead_s"), h.get("confidence"), h.get("cause"))
+            link.warn = (time.monotonic(), h.get("lead_s"), h.get("confidence"), h.get("cause"))
             return
         if t == "goodbye":
             if not h.get("stay"):
@@ -420,7 +420,7 @@ class Service:
     def _house_loop(self):
         last_ping = last_push = last_crl = 0.0
         while not self.stop.wait(0.2):
-            now = time.time()
+            now = time.monotonic()
             try:
                 self._dial_known(now)
                 if now - last_ping >= self.ping_s:
@@ -553,7 +553,7 @@ class Service:
 
     # ================================================================== the planner's view
     def views(self, now=None):
-        now = now or time.time()
+        now = now or time.monotonic()
         with self.lock:
             links = dict(self.links)
         out = []
@@ -648,7 +648,7 @@ class Service:
                 self._drop_chain()
                 co = None
         views = self.views()
-        settled = time.time() - self.changed_at >= self.settle_s
+        settled = time.monotonic() - self.changed_at >= self.settle_s
         if co is None:
             new = P.make_plan(self.layout, views, redundancy=self.redundancy)
             if not new.ok:
@@ -694,7 +694,7 @@ class Service:
     def _set_problem(self, msg):
         """Remember why the swarm is not serving (status shows it at once) and say it once it
         has lasted a few seconds: while Macs are still starting, the reason changes every moment."""
-        now = time.time()
+        now = time.monotonic()
         if self.problem is None or self.problem == "starting":
             self.problem_since, self.problem_said = now, None
         self.problem = msg
@@ -710,7 +710,7 @@ class Service:
     def _load(self, device, slot, layers, results, key):
         with self.lock:
             link = self.links.get((device, slot))
-        t0 = time.time()
+        t0 = time.monotonic()
         if link is None or not link.ready():
             results[key] = (False, "not connected", 0.0)
             return
@@ -718,7 +718,7 @@ class Service:
             results[key] = (True, "", 0.0)
             return
         r = link.request({"t": "load", "layers": list(layers)}, self.load_timeout)
-        dt = time.time() - t0
+        dt = time.monotonic() - t0
         if r is None:
             results[key] = (False, "no answer", dt)
         elif not r.get("ok"):
@@ -731,7 +731,7 @@ class Service:
 
     def _build(self, plan, what):
         """Load the layers the plan gives each Mac and start a chain over them.  Returns True."""
-        t0 = time.time()
+        t0 = time.monotonic()
         self._drop_chain()
         used = {}
         for s in plan.slices:
@@ -768,7 +768,7 @@ class Service:
                 with self.lock:
                     l = self.links.get((s.node, 0))
                 if l is not None:
-                    l.suspect_until = time.time() + 5.0      # leave it out of the next plan for a moment
+                    l.suspect_until = time.monotonic() + 5.0      # leave it out of the next plan for a moment
                 self.note("%s could not load layers %d–%d: %s" % (self._name(s.node), s.a, s.b, r[1]))
             self._changed()
             return False
@@ -794,9 +794,9 @@ class Service:
             self._changed()
             return False
         self.chain, self.plan, self.problem = co, plan, None
-        self.last_build = dict(seconds=round(time.time() - t0, 2), load_s=round(load_s, 2), what=what)
+        self.last_build = dict(seconds=round(time.monotonic() - t0, 2), load_s=round(load_s, 2), what=what)
         self.note("%s: %s  (ready in %.1f s, weights loaded in %.1f s)" % (
-            what, plan.text(), time.time() - t0, load_s))
+            what, plan.text(), time.monotonic() - t0, load_s))
         return True
 
     def _add_extras(self, plan, add):
@@ -813,7 +813,7 @@ class Service:
                 with self.lock:
                     l = self.links.get((e.node, slot))
                 if l is not None:
-                    l.suspect_until = time.time() + 10.0
+                    l.suspect_until = time.monotonic() + 10.0
                 continue
             used[(e.node, slot)] = layers
             co.add_worker(node_addr(e.node, slot) + (e.node,))
@@ -838,22 +838,22 @@ class Service:
             with self.lock:
                 l = self.links.get((dev, 0))
             if l is not None:
-                l.suspect_until = time.time() + 2.0
+                l.suspect_until = time.monotonic() + 2.0
 
     def _probe(self, wait=1.5):
         """Before planning after a failure: which links still answer?"""
-        t0 = time.time()
+        t0 = time.monotonic()
         with self.lock:
             links = list(self.links.values())
         for l in links:
             l.pings.append(t0)
             l.send({"t": "ping"})
         end = t0 + wait
-        while time.time() < end and any(l.alive and l.last_heard < t0 for l in links):
+        while time.monotonic() < end and any(l.alive and l.last_heard < t0 for l in links):
             time.sleep(0.02)
         for l in links:
             if l.alive and l.last_heard < t0:
-                l.suspect_until = time.time() + 5.0
+                l.suspect_until = time.monotonic() + 5.0
 
     # ---- jobs
     def _feed(self, co, ids):
@@ -879,7 +879,7 @@ class Service:
         gen, stamps, recoveries = [], [], []
         finish = "length"
         reused = None
-        t0 = time.time()
+        t0 = time.monotonic()
         attempts = 0
         snap0 = frames0 = None
         n0 = 0
@@ -899,7 +899,7 @@ class Service:
                         finish = "cancelled"
                         break
                     tok = int(co.generate(1)[0])
-                    stamps.append(time.time() - t0)
+                    stamps.append(time.monotonic() - t0)
                     if snap0 is None:                       # after the first token: the prompt is behind us
                         try:
                             snap0 = co.timing_snapshot()
@@ -918,7 +918,7 @@ class Service:
                 return
             except Exception as e:
                 attempts += 1
-                t_fail = time.time()
+                t_fail = time.monotonic()
                 self._mark_failed(e)
                 self._drop_chain()
                 if attempts > 5:
@@ -931,7 +931,7 @@ class Service:
                 except Unavailable as u:
                     job.out.put(("error", str(u)))
                     return
-                dt = time.time() - t_fail
+                dt = time.monotonic() - t_fail
                 recoveries.append(round(dt, 2))
                 job.out.put(("note", "Back after %.1f s (weights reloaded in %.1f s): %s. Replaying the "
                              "conversation and continuing." % (dt, self.last_build["load_s"], self.plan.text())))
@@ -939,7 +939,7 @@ class Service:
         tps = (len(stamps) - 1) / (stamps[-1] - stamps[0]) if len(stamps) > 1 and stamps[-1] > stamps[0] else None
         res = dict(finish=finish, prompt_tokens=len(ids), completion_tokens=len(gen), reused_tokens=reused or 0,
                    fed_tokens=len(ids) - (reused or 0), first_token_s=first, tok_s=tps, seed=o.get("seed"),
-                   recoveries=recoveries, total_s=time.time() - t0)
+                   recoveries=recoveries, total_s=time.monotonic() - t0)
         timing = None
         co = self.chain
         try:
