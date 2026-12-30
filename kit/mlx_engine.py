@@ -61,7 +61,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-__all__ = ["Engine", "Session", "Tokenizer", "MlxInternalsError", "RollbackUnavailable"]
+__all__ = ["Engine", "Session", "Tokenizer", "MlxInternalsError", "RollbackUnavailable",
+           "mtp_probe", "safetensors_header"]
 
 # model_type values (after mlx-lm's lower-casing / remapping) this adapter was
 # written against.  qwen3_next has the same layer/cache contract.
@@ -891,6 +892,261 @@ class Engine:
         recurrent state, extra snapshots, and the input log."""
         return int(self.state_breakdown(session)["total"])
 
+    # ------------------------------------------- drafts for speculation
+    #
+    # OPTIONAL capability (swarmchain coordinator Cfg.spec_hint; prototype/SPECULATION.md).
+    # UNTESTED ON MLX: written from source like the rest of this file, exercised only
+    # against engines/fake_mlx (bookkeeping: which hidden state, which token, which
+    # position, trimming, lazy loading, name handling).  Nothing here is called unless a
+    # coordinator asks for hints, and nothing here can change forward() / unembed().
+    #
+    #   "lens" (draft_exit): the model's own final norm + output head applied to THIS
+    #     slice's output.  Needs no new weights.  For the last slice that is the real
+    #     next-token ranking; for an earlier slice it is an early exit ("logit lens") whose
+    #     accuracy on this model is unknown until measured (draft_measure.py).  A slice that
+    #     is not the last one loads the norm and the head on first use.
+    #   "mtp" (draft_feed / draft_next / draft_trim): the family's multi-token-prediction
+    #     head, if its tensors are on disk (mtp_probe).  What it computes, after mlx-vlm
+    #     0.8.6 speculative/drafters/qwen3_5_mtp/qwen3_5_mtp.py (read from the PyPI wheel):
+    #         x = fc( concat[ pre_fc_norm_embedding(embed(token_{j+1})),
+    #                         pre_fc_norm_hidden(final_norm(hidden_j)) ] )      # 2H -> H
+    #         x = decoder_layer(x, own KV cache, position j)    # attention + MoE, 1 layer
+    #         logits for token_{j+2} = lm_head( mtp.norm(x) )
+    #     - hidden_j is the trunk's LAST hidden state AFTER the final norm;
+    #     - the embedding comes first in the concat; embed and lm_head are the trunk's own;
+    #     - the layer is the trunk's decoder-layer class built with
+    #       full_attention_interval=1 (so it is an attention layer, never gated-delta), and
+    #       it keeps its OWN KV cache across positions: step j must have seen steps 0..j-1;
+    #     - norm weights stored under an "mtp." prefix are zero-centred: +1.0 on load.
+    #     The last slice loads the embedding table for it on first use (about 1 GB in
+    #     bf16 for a 248,320 x 2048 table, less if quantised).
+
+    def draft_caps(self) -> Dict[str, Any]:
+        """What this slice can propose.  Reads safetensors headers only: no weights."""
+        if getattr(self, "_draft_caps", None) is None:
+            probe = mtp_probe(self.model_path)
+            self._mtp_probe = probe
+            self._draft_caps = {"lens": True, "mtp": bool(self.is_last and probe["found"]
+                                                           and self.family == "hybrid"),
+                                "mtp_on_disk": bool(probe["found"])}
+        return dict(self._draft_caps)
+
+    def _load_parts(self, embed: bool, norm: bool, head: bool) -> None:
+        """Lazily load pieces this slice was pruned of (a second, pruned model object)."""
+        aux = getattr(self, "_aux", None)
+        if aux is None:
+            aux = self._aux = {"embed": None, "norm": None, "head": None, "models": []}
+            if self._lm.embed_tokens is not None:
+                aux["embed"] = self._lm.embed_tokens
+            if self.is_last:
+                aux["norm"] = self._lm.norm
+                aux["head"] = (self._lm.embed_tokens.as_linear if self.tied_embeddings
+                               else self._head_owner.lm_head)
+        need_e = embed and aux["embed"] is None
+        need_n = norm and aux["norm"] is None
+        need_h = head and aux["head"] is None
+        if not (need_e or need_n or need_h):
+            return
+        mx = self._mx
+        from mlx_lm import utils as lm_utils
+        model, _ = lm_utils.load_model(self.model_path, lazy=True, strict=False)
+        lm = self._find_text_model(model)
+        owner = self._find_head_owner(model)
+        for i in range(len(lm.layers)):
+            lm.layers[i] = None
+        tied = owner is None
+        if not (need_e or (need_h and tied)):
+            lm.embed_tokens = None
+        if not need_n:
+            lm.norm = None
+        if owner is not None and not need_h:
+            owner.lm_head = None
+        model.eval()
+        mx.eval(model.parameters())
+        if hasattr(mx, "clear_cache"):
+            mx.clear_cache()
+        aux["models"].append(model)
+        if need_e:
+            aux["embed"] = lm.embed_tokens
+        if need_n:
+            aux["norm"] = lm.norm
+        if need_h:
+            aux["head"] = lm.embed_tokens.as_linear if tied else owner.lm_head
+
+    @_on_engine_thread
+    def draft_exit(self, hidden, k: int = 4):
+        """(ids [k], logits [k]) of the k most likely NEXT tokens read off this slice's output
+        (the last row of `hidden`): final norm + output head.  UNTESTED ON MLX."""
+        mx = self._mx
+        self._load_parts(False, True, True)
+        h = self._from_np(np.asarray(hidden)[-1:])
+        logits = self._aux["head"](self._aux["norm"](h))
+        mx.eval(logits)
+        return _top_k(self._to_np(logits[0])[-1], k)
+
+    @_on_engine_thread
+    def _mtp_load(self) -> None:
+        if getattr(self, "_mtp", None) is not None:
+            return
+        if not self.is_last:
+            raise RuntimeError("the multi-token head belongs to the slice that ends at the last "
+                               f"layer (this one is [{self.layer_start}, {self.layer_end})).")
+        if self.family != "hybrid":
+            raise RuntimeError(f"no multi-token head is known for model_type '{self.model_type}'.")
+        probe = mtp_probe(self.model_path)
+        if not probe["found"]:
+            raise FileNotFoundError(
+                f"no multi-token-prediction tensors in {self.model_path}: looked for names "
+                "containing 'mtp.' in every .safetensors header (run draft_diagnose.py).")
+        mx = self._mx
+        import dataclasses
+        import mlx.nn as nn
+        t0 = time.time()
+        args = None
+        # 0.32.2: model.language_model.args (TextModelArgs); main: model.args.text
+        for obj in (self._lm, getattr(self._model, "language_model", None), self._model,
+                    getattr(getattr(self._model, "args", None), "text", None)):
+            a = obj if hasattr(obj, "full_attention_interval") else getattr(obj, "args", None)
+            if a is not None and hasattr(a, "full_attention_interval") and hasattr(a, "hidden_size"):
+                args = a
+                break
+        if args is None:
+            raise MlxInternalsError(
+                "cannot find the text model's args (with hidden_size and full_attention_interval) "
+                "on the text model, model.language_model or the model.")
+        text_cfg = self._config.get("text_config", self._config)
+        n_layers = int(text_cfg.get("mtp_num_hidden_layers", 1) or 1)
+        if text_cfg.get("mtp_use_dedicated_embeddings"):
+            raise NotImplementedError("config says mtp_use_dedicated_embeddings: not implemented.")
+        largs = dataclasses.replace(args, num_hidden_layers=n_layers, full_attention_interval=1)
+        Layer = type(self._layers[0])
+        H = self.hidden_size
+        eps = float(getattr(args, "rms_norm_eps", 1e-6))
+
+        class _MTP(nn.Module):
+            def __init__(m):
+                super().__init__()
+                m.fc = nn.Linear(2 * H, H, bias=False)
+                m.pre_fc_norm_embedding = nn.RMSNorm(H, eps=eps)
+                m.pre_fc_norm_hidden = nn.RMSNorm(H, eps=eps)
+                m.layers = [Layer(largs, 0) for _ in range(n_layers)]
+                m.norm = nn.RMSNorm(H, eps=eps)
+
+        mtp = _MTP()
+        if any(bool(getattr(l, "is_linear", False)) for l in mtp.layers):
+            raise MlxInternalsError("the head's layer came out as a gated-delta layer; expected "
+                                    "attention with full_attention_interval=1.")
+        raw = {}
+        for f in probe["files"]:
+            raw.update(mx.load(str(self.model_path / f)))
+        shift = os.environ.get("SWARM_MTP_NORM_SHIFT")
+        weights, info = _mtp_sanitize(raw, None if shift is None else shift == "1")
+        from mlx.utils import tree_flatten
+        want = dict(tree_flatten(mtp.parameters()))
+        if any(k.endswith(".scales") for k in weights):
+            quant = {}
+
+            def predicate(path, module):
+                if f"{path}.scales" not in weights or not hasattr(module, "to_quantized"):
+                    return False
+                w, sc = weights[f"{path}.weight"], weights[f"{path}.scales"]
+                din = int(want[f"{path}.weight"].shape[-1])
+                q = {"bits": int(round(32 * w.shape[-1] / din)), "group_size": int(din // sc.shape[-1])}
+                if f"{path}.biases" not in weights:
+                    q["mode"] = "mxfp4"         # ASSUMPTION: the only scale-only mode in use
+                quant[path] = q
+                return q
+            nn.quantize(mtp, class_predicate=predicate)
+            info["quantized"] = quant
+            want = dict(tree_flatten(mtp.parameters()))
+        missing = sorted(set(want) - set(weights))
+        extra = sorted(set(weights) - set(want))
+        bad = [k for k in want if k in weights and tuple(want[k].shape) != tuple(weights[k].shape)]
+        if missing or extra or bad:
+            raise MlxInternalsError(
+                "the multi-token head's tensors do not fit the module built for them: "
+                f"{len(missing)} missing (e.g. {missing[:6]}), {len(extra)} unexpected "
+                f"(e.g. {extra[:6]}), {len(bad)} with another shape (e.g. "
+                f"{[(k, tuple(weights[k].shape), tuple(want[k].shape)) for k in bad[:4]]}). "
+                "Send the draft_diagnose.py file.")
+        mtp.load_weights(list(weights.items()), strict=True)
+        mtp.eval()
+        mx.eval(mtp.parameters())
+        self._load_parts(True, True, True)
+        info.update(files=list(probe["files"]), n_layers=n_layers, load_seconds=round(time.time() - t0, 3),
+                    nbytes=int(sum(v.nbytes for _, v in tree_flatten(mtp.parameters()))))
+        self._mtp_info = info
+        self._mtp = mtp
+
+    def _mtp_state(self, session: Session):
+        st = getattr(session, "mtp", None)
+        if st is None:
+            st = session.mtp = {"caches": [self._KVCache() for _ in self._mtp.layers], "n": 0}
+        return st
+
+    def _mtp_forward(self, session: Session, hidden, tokens):
+        """Append head steps for (final hidden state of position j, token at j+1), j = n, n+1, ...
+        Returns the head's output [1, T, H] after its own norm."""
+        mx = self._mx
+        m = self._mtp
+        st = self._mtp_state(session)
+        aux = self._aux
+        h = aux["norm"](self._from_np(np.asarray(hidden)))           # AFTER the trunk's final norm
+        e = aux["embed"](mx.array([int(t) for t in tokens])[None])
+        if e.dtype != h.dtype:
+            e = e.astype(h.dtype)
+        x = m.fc(mx.concatenate([m.pre_fc_norm_embedding(e), m.pre_fc_norm_hidden(h)], axis=-1))
+        for layer, c in zip(m.layers, st["caches"]):
+            x = layer(x, mask=self._create_attention_mask(x, c), cache=c)
+        x = m.norm(x)
+        arrs = [a for c in st["caches"] if c.keys is not None for a in (c.keys, c.values)]
+        mx.eval(x, *arrs)
+        st["n"] += len(tokens)
+        return x
+
+    @_on_engine_thread
+    def draft_feed(self, session: Session, start: int, hidden, tokens) -> None:
+        """Head steps start, start+1, ...: step j pairs hidden[j - start] (this slice's output at
+        position j) with tokens[j - start] (the token AT position j+1).  UNTESTED ON MLX."""
+        self._mtp_load()
+        st = self._mtp_state(session)
+        if int(start) != st["n"]:
+            raise ValueError(f"head step {start} but the session holds {st['n']} steps")
+        if len(tokens):
+            self._mtp_forward(session, hidden, tokens)
+
+    @_on_engine_thread
+    def draft_next(self, session: Session, pos: int, hidden_row, token: int, k: int = 4):
+        """Append step `pos` (this slice's output at pos, `token` = the token at pos+1) and return
+        (ids [k], logits [k]) for the token at pos+2.  UNTESTED ON MLX."""
+        self._mtp_load()
+        st = self._mtp_state(session)
+        if int(pos) != st["n"]:
+            raise ValueError(f"head step {pos} but the session holds {st['n']} steps")
+        x = self._mtp_forward(session, np.asarray(hidden_row)[None], [token])
+        logits = self._aux["head"](x[:, -1:])
+        self._mx.eval(logits)
+        return _top_k(self._to_np(logits[0])[-1], k)
+
+    @_on_engine_thread
+    def draft_trim(self, session: Session, n: int) -> None:
+        """Keep head steps [0, n)."""
+        st = getattr(session, "mtp", None)
+        if st is None or n >= st["n"]:
+            return
+        for c in st["caches"]:
+            d = c.offset - int(n)
+            if d > 0 and c.trim(d) != d:
+                raise MlxInternalsError("KVCache.trim did not trim the head's cache as asked")
+        st["n"] = int(n)
+
+    def draft_info(self) -> Dict[str, Any]:
+        """Numbers and names only: what was found and loaded for drafts."""
+        return {"caps": self.draft_caps(), "probe": getattr(self, "_mtp_probe", None),
+                "mtp": getattr(self, "_mtp_info", None),
+                "aux_loaded": {k: v is not None for k, v in (getattr(self, "_aux", None) or {}).items()
+                               if k != "models"}}
+
     # ---------------------------------------------------------- diagnostics
 
     @_on_engine_thread
@@ -950,6 +1206,142 @@ class Engine:
             "weights_nbytes": getattr(self, "weights_nbytes", None),
             "mlx_thread": getattr(self, "_exec", None) is not None,
         }
+
+
+# ------------------------------------------------------------- draft helpers (no MLX needed)
+
+MTP_NORM_SUFFIXES = (".input_layernorm.weight", ".post_attention_layernorm.weight", ".q_norm.weight",
+                     ".k_norm.weight", "norm.weight", "pre_fc_norm_embedding.weight",
+                     "pre_fc_norm_hidden.weight")
+MTP_SIDECARS = ("optiq/mtp.safetensors", "mtp.safetensors", "mtp/model.safetensors")
+
+
+def _top_k(row, k):
+    """(ids int64 [k], logits float32 [k]) of one logits row, most likely first, ties by
+    lower token id (the rule of swarmchain.text.top_k_of)."""
+    x = np.asarray(row).reshape(-1).astype(np.float32)
+    k = int(min(max(1, k), x.size))
+    part = np.argpartition(-x, k - 1)[:k] if k < x.size else np.arange(x.size)
+    cand = np.flatnonzero(x >= x[part].min())
+    order = cand[np.lexsort((cand, -x[cand]))][:k]
+    return order.astype(np.int64), x[order]
+
+
+def safetensors_header(path) -> Dict[str, Any]:
+    """{tensor name: {"dtype", "shape", "nbytes"}} from a .safetensors file's header alone
+    (8-byte little-endian length, then JSON).  Reads no tensor data."""
+    import struct
+    with open(path, "rb") as f:
+        raw = f.read(8)
+        if len(raw) < 8:
+            raise ValueError(f"{path}: too short to be a safetensors file")
+        n = struct.unpack("<Q", raw)[0]
+        if n > 512 * 1024 * 1024:
+            raise ValueError(f"{path}: header length {n} is not plausible")
+        hdr = json.loads(f.read(n).decode("utf-8"))
+    out = {}
+    for name, e in hdr.items():
+        if name == "__metadata__" or not isinstance(e, dict):
+            continue
+        off = e.get("data_offsets") or [0, 0]
+        out[name] = {"dtype": e.get("dtype"), "shape": list(e.get("shape") or []),
+                     "nbytes": int(off[1]) - int(off[0])}
+    return out
+
+
+def mtp_probe(model_dir) -> Dict[str, Any]:
+    """Are the multi-token-prediction tensors on disk?  Headers only.  Looks at the known
+    sidecar names first, then at every .safetensors in the folder (two levels deep) for
+    tensor names with an 'mtp.' component."""
+    root = Path(str(model_dir))
+    files, names, nbytes, errors = [], {}, 0, []
+    cands = [root / s for s in MTP_SIDECARS]
+    cands += sorted(root.glob("*.safetensors")) + sorted(root.glob("*/*.safetensors"))
+    seen = set()
+    for f in cands:
+        if f in seen or not f.is_file():
+            continue
+        seen.add(f)
+        try:
+            hdr = safetensors_header(f)
+        except Exception as e:  # unreadable file: report, do not fail
+            errors.append(f"{f.name}: {e}")
+            continue
+        rel = str(f.relative_to(root))
+        sidecar = rel in MTP_SIDECARS
+        hit = {k: v for k, v in hdr.items()
+               if k.startswith("mtp.") or ".mtp." in k or (sidecar and "mtp" in f.name)}
+        if hit:
+            files.append(rel)
+            names.update(hit)
+            nbytes += sum(v["nbytes"] for v in hit.values())
+    short = {}
+    for k, v in names.items():
+        short[k.split("mtp.", 1)[1] if "mtp." in k else k] = v
+    fc = short.get("fc.weight")
+    return {"found": bool(names), "files": files, "tensors": len(names), "nbytes": nbytes,
+            "prefixed": any("mtp." in k for k in names),
+            "quantized": any(k.endswith(".scales") or k.endswith("_scales") for k in names),
+            "fc_shape": fc["shape"] if fc else None,
+            "layers": sorted({k.split(".")[1] for k in short if k.startswith("layers.")}),
+            "names": sorted(short)[:80], "errors": errors}
+
+
+def _mtp_sanitize(raw, norm_shift=None):
+    """Checkpoint names -> the names of the module built in Engine._mtp_load.  Mirrors what
+    mlx-vlm 0.8.6's Qwen3_5MTPDraftModel.sanitize does:
+      * keep only the head's tensors and cut everything up to and including 'mtp.';
+      * tensors that carried the prefix are in the publisher's layout, where norm weights
+        are stored zero-centred: add 1.0 (norm_shift=None follows the prefix; True/False forces);
+      * experts stored as one gate_up_proj (+ down_proj) per layer become the three stacked
+        switch_mlp projections; experts stored one module each are stacked.
+    Works on numpy or mlx arrays (indexing and addition only).  Returns (weights, info)."""
+    import re
+    prefixed = any(k.startswith("mtp.") or ".mtp." in k for k in raw)
+    out = {}
+    shifted = []
+    for key, value in raw.items():
+        if prefixed:
+            if not (key.startswith("mtp.") or ".mtp." in key):
+                continue
+            key = key.split("mtp.", 1)[1]
+        do_shift = prefixed if norm_shift is None else norm_shift
+        if do_shift and any(key.endswith(s) for s in MTP_NORM_SUFFIXES) and getattr(value, "ndim", 0) == 1:
+            value = value + 1.0
+            shifted.append(key)
+        out[key] = value
+    for gu in [k for k in out if k.endswith(".experts.gate_up_proj")]:
+        prefix = gu[: -len(".experts.gate_up_proj")]
+        w = out.pop(gu)
+        mid = w.shape[-2] // 2
+        out[f"{prefix}.switch_mlp.gate_proj.weight"] = w[..., :mid, :]
+        out[f"{prefix}.switch_mlp.up_proj.weight"] = w[..., mid:, :]
+        for suf in ("scales", "biases"):
+            if f"{gu}_{suf}" in out:
+                v = out.pop(f"{gu}_{suf}")
+                mid = v.shape[-2] // 2
+                out[f"{prefix}.switch_mlp.gate_proj.{suf}"] = v[..., :mid, :]
+                out[f"{prefix}.switch_mlp.up_proj.{suf}"] = v[..., mid:, :]
+        down = f"{prefix}.experts.down_proj"
+        if down in out:
+            out[f"{prefix}.switch_mlp.down_proj.weight"] = out.pop(down)
+        for suf in ("scales", "biases"):
+            if f"{down}_{suf}" in out:
+                out[f"{prefix}.switch_mlp.down_proj.{suf}"] = out.pop(f"{down}_{suf}")
+    pat = re.compile(r"(.*\.experts)\.(\d+)\.(gate_proj|up_proj|down_proj)\.(weight|scales|biases)$")
+    groups: Dict[Any, Dict[int, str]] = {}
+    for key in out:
+        m = pat.fullmatch(key)
+        if m:
+            groups.setdefault((m.group(1), m.group(3), m.group(4)), {})[int(m.group(2))] = key
+    for (ep, proj, suf), ks in groups.items():
+        idx = sorted(ks)
+        if idx != list(range(len(idx))):
+            raise MlxInternalsError(f"expert indexes of {ep} are not contiguous: {idx[:8]}...")
+        parts = [out.pop(ks[i]) for i in idx]
+        stack = np.stack if isinstance(parts[0], np.ndarray) else __import__("mlx.core").core.stack
+        out[f"{ep[: -len('.experts')]}.switch_mlp.{proj}.{suf}"] = stack(parts)
+    return out, {"prefixed": prefixed, "norms_shifted": sorted(shifted), "tensors": len(out)}
 
 
 def _resolve_model_path(model_path) -> str:

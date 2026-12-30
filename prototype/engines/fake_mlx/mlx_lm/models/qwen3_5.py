@@ -22,6 +22,28 @@ else:
 
 
 @dataclass
+class TextModelArgs:
+    hidden_size: int = 32
+    num_hidden_layers: int = 8
+    vocab_size: int = 512
+    full_attention_interval: int = 4
+    tie_word_embeddings: bool = False
+    rms_norm_eps: float = 1e-6
+
+    @classmethod
+    def from_cfg(cls, cfg):
+        return cls(**{k: cfg[k] for k in cls.__dataclass_fields__ if k in cfg})
+
+
+class DecoderLayer(Block):
+    """Built like the real one: DecoderLayer(args, layer_idx); attention when
+    (layer_idx + 1) % full_attention_interval == 0, gated-delta otherwise."""
+
+    def __init__(self, args, layer_idx):
+        super().__init__(args.hidden_size, linear=(layer_idx + 1) % args.full_attention_interval != 0)
+
+
+@dataclass
 class ModelArgs:
     model_type: str
     text_config: dict
@@ -38,8 +60,9 @@ class Qwen3_5TextModel(nn.Module):
         super().__init__()
         d, n = cfg["hidden_size"], cfg["num_hidden_layers"]
         self.interval = cfg.get("full_attention_interval", 4)
+        self.args = TextModelArgs.from_cfg(cfg)
         self.embed_tokens = nn.Embedding(cfg["vocab_size"], d)
-        self.layers = [Block(d, linear=(i + 1) % self.interval != 0) for i in range(n)]
+        self.layers = [DecoderLayer(self.args, i) for i in range(n)]
         self.norm = nn.RMSNorm(d)
         self.ssm_idx, self.fa_idx = 0, self.interval - 1
 

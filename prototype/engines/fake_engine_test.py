@@ -197,6 +197,7 @@ def run_one(family, tmp):
           and stats["weights_nbytes"] > 0 and set(stats) <= {
               "pid", "layers", "n_layers", "family", "model_type", "load_seconds", "weights_nbytes",
               "hidden_dtype", "tied", "mlx_thread", "memory", "time"}, "weights=%d B" % stats["weights_nbytes"])
+    ok[0] &= draft_checks(family, tmp, tag, check, path, model, prompt, ref)
     try:
         make_fake_model(os.path.join(tmp, "bad"), family)
         cfg = json.load(open(os.path.join(tmp, "bad", "config.json")))
@@ -207,6 +208,183 @@ def run_one(family, tmp):
     except NotImplementedError:
         check("%s unknown model_type refused" % tag, True)
     return ok[0]
+
+
+def draft_checks(family, tmp, tag, check, path, model, prompt, ref):
+    """Drafts for speculation (Engine.draft_*): bookkeeping only.  The fake head is one toy
+    block; what is checked is which hidden state, token and position each step uses, the
+    +1.0 on prefixed norm weights, lazy loading, trimming, and that the token path is untouched."""
+    import numpy as np
+    import mlx.core as mx
+    import mlx.nn as nn
+    from mlx.utils import tree_flatten
+    from mlx_lm.models.cache import KVCache
+    from mlx_lm.models._toy import Block
+    from fake_model import make_fake_model
+    import mlx_engine
+    from mlx_engine import Engine, mtp_probe, _mtp_sanitize, _top_k
+
+    n = len(model.layers)
+    text = model.language_model.model if hasattr(model, "language_model") and "model" in model.language_model \
+        else (model.model.language_model if "language_model" in model.model else model.model)
+    tied = not any("lm_head" in k for k, _ in tree_flatten(model.parameters()))
+    head_w = text.embed_tokens.weight if tied else (
+        model.lm_head.weight if "lm_head" in model else model.language_model.lm_head.weight)
+
+    def stock_logits(h):                         # final norm + head of the stock model
+        return np.asarray(nn.Linear.__call__(type("L", (), {"weight": head_w})(), text.norm(np.asarray(h)[None])))[0]
+
+    # ---- lens: early exit on a slice that was pruned of norm and head
+    e0, e1 = Engine(path, 0, n // 2), Engine(path, n // 2, None)
+    s0, s1 = e0.new_session(), e1.new_session()
+    mid = e0.forward(s0, e0.embed(prompt), 0)
+    last = e1.forward(s1, mid, 0)
+    before = [k for k, _ in tree_flatten(e0._model.parameters())]
+    caps0, caps1 = e0.draft_caps(), e1.draft_caps()
+    ids, lg = e0.draft_exit(mid, 5)
+    wi, wl = _top_k(stock_logits(mid[-1:])[-1], 5)
+    check("%s lens: first slice's early exit == stock norm+head on its output" % tag,
+          ids.tolist() == wi.tolist() and np.array_equal(lg, wl) and caps0["lens"] and not caps0["mtp"])
+    ids, lg = e1.draft_exit(last, 3)
+    check("%s lens on the last slice is the real next token" % tag, int(ids[0]) == ref[0])
+    after = [k for k, _ in tree_flatten(e0._model.parameters())]
+    check("%s lens loads norm+head beside the slice, the slice's own model is untouched" % tag,
+          before == after and e0._aux["norm"] is not None and e0._aux["head"] is not None
+          and not any("lm_head" in k or k.endswith("model.norm.weight") for k in after))
+    mid2 = Engine(path, 0, n // 2)
+    check("%s lens: forward output unchanged by the extra load" % tag,
+          np.array_equal(e0.forward(s0, e0.embed([ref[0]]), len(prompt)),
+                         mid2.forward((lambda s: (mid2.forward(s, mid2.embed(prompt), 0), s)[1])(mid2.new_session()),
+                                      mid2.embed([ref[0]]), len(prompt))))
+    if family == "plain":
+        try:
+            e1.draft_next(s1, 0, last[0], 1, 3)
+            check("%s plain family has no multi-token head" % tag, False)
+        except (RuntimeError, FileNotFoundError):
+            check("%s plain family has no multi-token head" % tag, not caps1["mtp"])
+        return True
+    # ---- multi-token head
+    try:
+        e1.draft_next(s1, 0, last[0], 1, 3)
+        check("%s mtp refused when the tensors are not on disk" % tag, False)
+    except FileNotFoundError:
+        check("%s mtp refused when the tensors are not on disk" % tag, not caps1["mtp"] and not caps1["mtp_on_disk"])
+    mpath = make_fake_model(os.path.join(tmp, family + "-mtp"), family, tokenizer_from=None, mtp=True)
+    pr = mtp_probe(mpath)
+    check("%s mtp_probe: found in the sidecar from headers alone" % tag,
+          pr["found"] and pr["files"] == ["optiq/mtp.safetensors"] and pr["tensors"] == 12
+          and pr["fc_shape"] == [32, 64] and pr["prefixed"] and not pr["quantized"] and pr["layers"] == ["0"],
+          "%d tensors, %d bytes" % (pr["tensors"], pr["nbytes"]))
+    a, b = Engine(mpath, 0, n // 2), Engine(mpath, n // 2, None)
+    check("%s draft_caps: only the last slice offers the head" % tag,
+          b.draft_caps()["mtp"] and not a.draft_caps()["mtp"] and a.draft_caps()["mtp_on_disk"])
+    try:
+        a.draft_feed(a.new_session(), 0, np.zeros((1, 32), np.float32), [1])
+        check("%s mtp refused on a slice that is not the last" % tag, False)
+    except RuntimeError:
+        check("%s mtp refused on a slice that is not the last" % tag, True)
+
+    # independent computation of the same head from the file
+    raw = mx.load(os.path.join(mpath, "optiq", "mtp.safetensors"))
+    d = 32
+
+    def lin(name):
+        m = nn.Linear(1, 1)
+        m.weight = raw["mtp." + name]
+        return m
+
+    def rms(name):
+        m = nn.RMSNorm(d)
+        m.weight = raw["mtp." + name] + np.float32(1.0)
+        return m
+    blk = Block(d, linear=False)
+    for p in "qkvo":
+        blk.self_attn[p + "_proj"].weight = raw["mtp.layers.0.self_attn.%s_proj.weight" % p]
+    blk.input_layernorm.weight = raw["mtp.layers.0.input_layernorm.weight"] + np.float32(1.0)
+    blk.post_attention_layernorm.weight = raw["mtp.layers.0.post_attention_layernorm.weight"] + np.float32(1.0)
+    blk.mlp.gate_proj.weight = raw["mtp.layers.0.mlp.gate_proj.weight"]
+    blk.mlp.down_proj.weight = raw["mtp.layers.0.mlp.down_proj.weight"]
+    fc, ne, nh, nf = lin("fc.weight"), rms("pre_fc_norm_embedding.weight"), rms("pre_fc_norm_hidden.weight"), rms("norm.weight")
+    E = text.embed_tokens.weight
+
+    class Ref:
+        def __init__(self):
+            self.cache = KVCache()
+
+        def step(self, hidden_row, token):
+            h = text.norm(np.asarray(hidden_row, np.float32)[None, None])      # AFTER the final norm
+            e = E[np.asarray([[token]])]
+            x = fc(np.concatenate([ne(e), nh(h)], axis=-1))                  # embedding first
+            x = nf(blk(x, mask=None, cache=self.cache))
+            return _top_k(np.asarray(nn.Linear.__call__(type("L", (), {"weight": head_w})(), x))[0, -1], 4)
+
+    sa, sb = a.new_session(), b.new_session()
+    hs = list(b.forward(sb, a.forward(sa, a.embed(prompt), 0), 0))
+    toks = list(prompt)
+    R = Ref()
+    for j in range(len(prompt) - 1):
+        R.step(hs[j], toks[j + 1])
+    b.draft_feed(sb, 0, np.stack(hs[:-1]), toks[1:])            # the prompt: steps 0 .. T-2, one call
+    good = True
+    guesses = []
+    for i in range(12):
+        pos = len(toks) - 1
+        t_next = int(np.argmax(b.unembed(hs[pos][None])[0]))
+        ids, lg = b.draft_next(sb, pos, hs[pos], t_next, 4)
+        wi, wl = R.step(hs[pos], t_next)
+        good &= ids.tolist() == wi.tolist() and np.allclose(lg, wl, rtol=0, atol=1e-5)
+        guesses.append(int(ids[0]))
+        toks.append(t_next)
+        hs += list(b.forward(sb, a.forward(sa, a.embed([t_next]), pos + 1), pos + 1))
+    check("%s mtp: 12 steps after a batched prompt == independent computation" % tag, good,
+          "post-norm hidden, embedding first, own cache position")
+    # the coordinator sampled another token at the last index: trim one step and redo
+    pos = len(toks) - 2
+    b.draft_trim(sb, pos)
+    R.cache.trim(1)
+    ids, lg = b.draft_next(sb, pos, hs[pos], 7, 4)
+    wi, wl = R.step(hs[pos], 7)
+    check("%s mtp: trim + redo with another token" % tag, ids.tolist() == wi.tolist() and sb.mtp["n"] == pos + 1)
+    try:
+        b.draft_next(sb, pos + 5, hs[pos], 7, 4)
+        check("%s mtp: a step out of order raises" % tag, False)
+    except ValueError:
+        check("%s mtp: a step out of order raises" % tag, True)
+    info = b.draft_info()
+    check("%s mtp: five prefixed norms shifted by +1, embedding loaded on the last slice" % tag,
+          len(info["mtp"]["norms_shifted"]) == 5 and info["aux_loaded"]["embed"] and info["mtp"]["nbytes"] > 0,
+          "norms %s" % info["mtp"]["norms_shifted"][:2])
+    stock = Engine(mpath, n // 2, None)
+    s2 = stock.new_session()
+    check("%s mtp: the token path is bit-identical with the head loaded" % tag,
+          np.array_equal(np.stack(hs[:len(prompt)]), stock.forward(s2, a.forward(a.new_session(), a.embed(prompt), 0), 0)))
+    # name handling for the real layouts (pure function, numpy)
+    z = np.zeros
+    rawx = {"language_model.mtp.fc.weight": z((4, 8)), "language_model.mtp.norm.weight": z(4),
+            "language_model.mtp.layers.0.self_attn.q_norm.weight": z(2),
+            "language_model.mtp.layers.0.mlp.experts.gate_up_proj": np.arange(72.0).reshape(3, 6, 4),
+            "language_model.mtp.layers.0.mlp.experts.gate_up_proj_scales": np.arange(18.0).reshape(3, 6, 1),
+            "language_model.mtp.layers.0.mlp.experts.down_proj": z((3, 4, 3)),
+            "language_model.model.norm.weight": z(4)}
+    w, inf = _mtp_sanitize(rawx)
+    g, u = w["layers.0.mlp.switch_mlp.gate_proj.weight"], w["layers.0.mlp.switch_mlp.up_proj.weight"]
+    check("%s mtp names: prefix cut, norms +1, gate_up split into gate and up, others dropped" % tag,
+          set(w) == {"fc.weight", "norm.weight", "layers.0.self_attn.q_norm.weight",
+                     "layers.0.mlp.switch_mlp.gate_proj.weight", "layers.0.mlp.switch_mlp.up_proj.weight",
+                     "layers.0.mlp.switch_mlp.gate_proj.scales", "layers.0.mlp.switch_mlp.up_proj.scales",
+                     "layers.0.mlp.switch_mlp.down_proj.weight"}
+          and g.shape == (3, 3, 4) and np.array_equal(g, rawx["language_model.mtp.layers.0.mlp.experts.gate_up_proj"][:, :3])
+          and np.array_equal(u, rawx["language_model.mtp.layers.0.mlp.experts.gate_up_proj"][:, 3:])
+          and float(w["norm.weight"][0]) == 1.0 and float(w["layers.0.self_attn.q_norm.weight"][0]) == 1.0)
+    per = {"mtp.layers.0.mlp.experts.%d.down_proj.weight" % i: np.full((2, 3), float(i)) for i in range(3)}
+    w, _ = _mtp_sanitize(per)
+    check("%s mtp names: one module per expert is stacked" % tag,
+          list(w) == ["layers.0.mlp.switch_mlp.down_proj.weight"] and w[list(w)[0]].shape == (3, 2, 3)
+          and float(w[list(w)[0]][2, 0, 0]) == 2.0)
+    w, inf = _mtp_sanitize({"fc.weight": z((4, 8)), "norm.weight": z(4)})
+    check("%s mtp names: an unprefixed (already converted) file is taken as is, no +1" % tag,
+          float(w["norm.weight"][0]) == 0.0 and not inf["prefixed"])
+    return True
 
 
 def main():

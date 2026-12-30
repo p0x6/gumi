@@ -45,6 +45,24 @@ def zeros(shape, dtype=float32):
     return np.zeros(shape, dtype=dtype)
 
 
+def load(path):
+    """mx.load for a .safetensors file: {name: array}.  (The real one is lazy.)"""
+    import json
+    import struct
+    names = {"F16": "float16", "F32": "float32", "F64": "float64", "I32": "int32", "I64": "int64", "U32": "uint32"}
+    with open(path, "rb") as f:
+        n = struct.unpack("<Q", f.read(8))[0]
+        hdr = json.loads(f.read(n).decode())
+        data = f.read()
+    out = {}
+    for k, e in hdr.items():
+        if k == "__metadata__":
+            continue
+        a, b = e["data_offsets"]
+        out[k] = np.frombuffer(data[a:b], dtype=names[e["dtype"]]).reshape(e["shape"]).copy()
+    return out
+
+
 def concatenate(xs, axis=0):
     return np.concatenate(xs, axis=axis)
 
