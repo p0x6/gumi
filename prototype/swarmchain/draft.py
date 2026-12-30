@@ -125,6 +125,7 @@ def spec_model(rt, depth, p=1.0, rollback_ms=0.0, tokens=400, seed=0, hint=None,
     depth   Cfg.spec (0 = no speculation)
     p       probability that a guess is right
     rollback_ms   extra wait, after a wrong guess, before a slice that consumed it may restart
+            (one number, or one per slice: a remote slice's rollback is a round trip on its link)
     hint    None: the guess for any index is there at once (an oracle, a table)
             "lens": the guess for index i exists `lag` ms after slice 0's output for position i-1
             "mtp":  ... `lag` ms after the last slice's output for position i-2
@@ -136,6 +137,7 @@ def spec_model(rt, depth, p=1.0, rollback_ms=0.0, tokens=400, seed=0, hint=None,
     import heapq
     k_n = len(rt)
     last = k_n - 1
+    rbs = list(rollback_ms) if isinstance(rollback_ms, (list, tuple)) else [rollback_ms] * k_n
     rng = random.Random(seed)
     n = 1                           # confirmed tokens (index 0 is "the prompt")
     guesses = []                    # right? for indices n, n+1, ...
@@ -198,13 +200,13 @@ def spec_model(rt, depth, p=1.0, rollback_ms=0.0, tokens=400, seed=0, hint=None,
                     gen[j] += 1
                     left = [e for e in ev if e[2] == j and e[3] == gen[j] - 1]
                     end = left[0][0] if left else t
-                    blocked[j] = end + rollback_ms
+                    blocked[j] = end + rbs[j]
                     busy[j] = None
                     seq += 1
                     heapq.heappush(ev, (blocked[j], seq, -1, 0, 0))
                 elif hit:
-                    blocked[j] = t + rollback_ms
-                    if rollback_ms:
+                    blocked[j] = t + rbs[j]
+                    if rbs[j]:
                         seq += 1
                         heapq.heappush(ev, (blocked[j], seq, -1, 0, 0))
                 done[j] = min(done[j], n)

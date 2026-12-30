@@ -78,7 +78,10 @@ def run(ws, ref, n_prompt, tokens, depth, acc, seed=1, adapt=False, warm=10):
         gaps = [(b - a) * 1e3 for a, b in zip(st, st[1:])]
         d = {key: co.stats[key] - base[key] for key in co.stats if key.startswith("spec")}
         rb_n = co.sp["rb_n"] - rb0["rb_n"]
-        res = dict(ok=got == ref[n_prompt:n_prompt + warm + tokens], mean=sum(gaps) / len(gaps),
+        dn = {key: co.sp[key] - rb0[key] for key in co.sp}
+        res = dict(miss_ms=dn["miss_s"] / dn["miss_n"] * 1e3 if dn["miss_n"] else None,
+                   hit_ms=dn["hit_s"] / dn["hit_n"] * 1e3 if dn["hit_n"] else None,
+                   ok=got == ref[n_prompt:n_prompt + warm + tokens], mean=sum(gaps) / len(gaps),
                    median=statistics.median(gaps), p90=sorted(gaps)[int(len(gaps) * 0.9)],
                    hits=d["spec_hits"], misses=d["spec_misses"], wasted=d["spec_wasted"], fed=d["spec_fed"],
                    off=d["spec_off"], rb_ms=(co.sp["rb_s"] - rb0["rb_s"]) / rb_n * 1e3 if rb_n else 0.0,
@@ -132,30 +135,35 @@ def main():
                       "(coordinator's counters): %s ms; their sum %.2f ms." % (
                           b["mean"], b["median"], b["p90"], ", ".join("%.2f" % x for x in rts), T0), "",
                       "| depth | accuracy asked | accuracy realised | ms per token (mean) | median | p90 | against no "
-                      "speculation | event model | closed form | wait after a wrong guess (ms) | wasted slice steps "
-                      "per token |", "|---|---|---|---|---|---|---|---|---|---|---|"]
+                      "speculation | event model | closed form | next token after a right guess (ms) | after a wrong "
+                      "guess (ms) | wasted slice steps per token |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
             print(lines[-5], "\n", lines[-3], flush=True)
-            rb_pure = {}
+            # the event model adds the wait for a discarded step in flight by itself: give it only
+            # the rollback proper (local: 0.3 ms as measured; remote: a round trip on the link)
+            rb_list = [0.3] + [2 * a.link_ms + 0.3] * (n - 1)
             for depth in depths:
                 for acc in accs:
                     r = run(ws, ref, len(prompt), a.tokens, depth, acc)
                     bad += not r["ok"]
                     g = r["hits"] + r["misses"]
                     p = r["hits"] / float(g) if g else 0.0
-                    # the event model adds the wait for a discarded step in flight by itself: give it
-                    # only the rollback proper, which is what depth 1 measures (nothing is in flight)
-                    rb_pure.setdefault(acc, r["rb_ms"])
-                    sim = spec_model(rts, depth, p, rb_pure[acc] if depths[0] == 1 else 0.3, tokens=4000)
-                    closed = expected_ms(rts, depth, p, r["rb_ms"])
-                    row = "| %d | %.1f | %.2f | **%.2f** | %.2f | %.2f | %.2fx | %.2f | %.2f | %.2f | %.2f |%s" % (
+                    sim = spec_model(rts, depth, p, rb_list, tokens=4000)
+                    R = max(0.0, (r["miss_ms"] or T0) - T0)
+                    closed = expected_ms(rts, depth, p, R)
+                    row = "| %d | %.1f | %.2f | **%.2f** | %.2f | %.2f | %.2fx | %.2f | %.2f | %s | %s | %.2f |%s" % (
                         depth, acc, p, r["mean"], r["median"], r["p90"], b["mean"] / r["mean"], sim, closed,
-                        r["rb_ms"], r["wasted"] / float(a.tokens), "" if r["ok"] else " TOKENS WRONG")
+                        "%.2f" % r["hit_ms"] if r["hit_ms"] else "-", "%.2f" % r["miss_ms"] if r["miss_ms"] else "-",
+                        r["wasted"] / float(a.tokens), "" if r["ok"] else " TOKENS WRONG")
                     lines.append(row)
                     print(row, flush=True)
             lines.append("")
             # where it breaks even, and what the switch does below it
-            lines += ["Break-even accuracy from the model with these round trips (rollback wait as measured at "
-                      "accuracy 0.5 in the table is not used here; R = 0.3 ms / 2 ms / 8 ms):", ""]
+            lines += ["Columns: *event model* = draft.spec_model with the round trips above, the realised accuracy "
+                      "and a rollback of 0.3 ms on the first slice, a link round trip + 0.3 ms on the others; "
+                      "*closed form* = p x H + (1 - p) x (T0 + R) with H from the model at this depth and R = the "
+                      "measured time after a wrong guess minus T0.", "",
+                      "Break-even accuracy R / (T0 - H + R) for three values of R (what a wrong guess costs beyond a "
+                      "plain step):", ""]
             for depth in depths:
                 lines.append("- depth %d: every guess right costs %.2f ms per token; break-even %s" % (
                     depth, spec_period(rts, depth),

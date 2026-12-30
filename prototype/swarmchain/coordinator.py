@@ -339,7 +339,10 @@ class Coordinator:
         self._sp_hist = collections.deque(maxlen=max(1, self.cfg.spec_win))
         self._sp_thr = (0.0, None)
         self._flush_t = None
-        self.sp = dict(rb_n=0, rb_s=0.0)
+        self._last_conf = None      # (time, "hit" | "miss" | "none") of the newest confirmed token
+        self._gen_exit = 0.0
+        # seconds from one confirmed token to the next, by what the earlier one was
+        self.sp = dict(rb_n=0, rb_s=0.0, hit_n=0, hit_s=0.0, miss_n=0, miss_s=0.0, none_n=0, none_s=0.0)
         self.stats.update(spec_guesses=0, spec_hits=0, spec_misses=0, spec_wasted=0, spec_off=0, spec_on=0,
                           spec_scored_off=0, spec_hints=0, spec_fed=0)
         if self.cfg.spec and (self.cfg.direct or self.cfg.checkpoint):
@@ -714,10 +717,13 @@ class Coordinator:
 
     def _advance_spec(self):
         self._gen_live = True
+        if time.time() - self._gen_exit > 0.05:
+            self._last_conf = None          # the caller paused: that gap is not the chain's time
         try:
             self._pump(lambda: self.wconf > 0, what="token %d (speculation depth %d)" % (len(self.tokens), self.cfg.spec))
         finally:
             self._gen_live = False
+            self._gen_exit = time.time()
         return self.wtok[0]
 
     def _spec_release(self):
@@ -775,6 +781,12 @@ class Coordinator:
         idx = p.pos + p.T
         if idx != len(self.tokens) or self.wconf:
             return                          # a position repeated after a recovery: its token is already known
+        now = time.time()
+        kind = "none" if not self.wtok else ("hit" if self.wtok[0] == tok else "miss")
+        if self._last_conf is not None:
+            self.sp[self._last_conf[1] + "_n"] += 1
+            self.sp[self._last_conf[1] + "_s"] += now - self._last_conf[0]
+        self._last_conf = (now, kind)
         if self.wtok:
             hit = self.wtok[0] == tok
             self._sp_score(hit)
@@ -929,7 +941,9 @@ class Coordinator:
         """The inputs and outputs of the break-even formula (ms; see ../SPECULATION.md):
             T0 = sum of the slices' round trips      time per token without speculation
             H  = time per token when every guess is right, at this depth (draft.spec_period)
-            R  = wait for the rollback after a wrong guess
+            M  = measured time from a wrongly guessed token to the next token
+            R  = M - T0: what a wrong guess costs beyond a plain step (rollbacks, and waiting
+                 for steps on the wrong branch that were already running)
             a token costs  p * H + (1 - p) * (T0 + R),  so speculation gains when  p > R / (T0 - H + R)."""
         n_steps = [self.rt.get(s.idx, (0, 0.0)) for s in self.slices]
         out = dict(on=self._sp_on, recent=len(self._sp_hist),
@@ -939,15 +953,19 @@ class Coordinator:
                    misses=self.stats["spec_misses"], wasted_steps=self.stats["spec_wasted"])
         if any(k < 8 for k, _ in n_steps):
             return out
-        key = tuple(k for k, _ in n_steps) + (self.sp["rb_n"],)
+        key = tuple(k for k, _ in n_steps) + (self.sp["miss_n"],)
         if self._sp_thr[1] == key:
             return dict(out, **self._sp_thr[0])
         from .draft import spec_period
         rts = [sec / k * 1e3 for k, sec in n_steps]
         T0 = sum(rts)
         H = spec_period(rts, max(1, min(self.cfg.spec, len(rts) - 1)))
-        R = self.sp["rb_s"] / self.sp["rb_n"] * 1e3 if self.sp["rb_n"] else 0.0
-        m = dict(round_trips_ms=rts, T0_ms=T0, H_ms=H, rollback_ms=R,
+        sp = self.sp
+        M = sp["miss_s"] / sp["miss_n"] * 1e3 if sp["miss_n"] >= 4 else None
+        R = max(0.0, M - T0) if M is not None else 0.0
+        m = dict(round_trips_ms=rts, T0_ms=T0, H_ms=H, rollback_ms=R, after_miss_ms=M,
+                 after_hit_ms=sp["hit_s"] / sp["hit_n"] * 1e3 if sp["hit_n"] else None,
+                 first_slice_rollback_ms=sp["rb_s"] / sp["rb_n"] * 1e3 if sp["rb_n"] else None,
                  break_even=(R / (T0 - H + R)) if T0 - H + R > 0 else 1.0)
         self._sp_thr = (m, key)
         return dict(out, **m)
