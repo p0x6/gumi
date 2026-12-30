@@ -22,6 +22,7 @@ from swarmchain import wire                             # noqa: E402
 from swarmchain.harness import Fleet                    # noqa: E402
 from swarmchain.coordinator import Coordinator, Cfg, Conn   # noqa: E402
 from swarmchain.engine import reference_generate        # noqa: E402
+from swarmchain.draft import OracleDraft                # noqa: E402
 import measure_overhead as mo                           # noqa: E402
 
 
@@ -32,6 +33,7 @@ class Link:
     def __init__(self, target):
         self.target = tuple(target)
         self.frames = []
+        self.hdrs = []                  # the same frames as (direction, header), for tests that need positions
         self.ls = socket.socket()
         self.ls.bind(("127.0.0.1", 0))
         self.ls.listen(8)
@@ -54,6 +56,7 @@ class Link:
             while True:
                 h, payload = wire.recv_msg(src)
                 self.frames.append((d, h.get("t"), len(payload), time.time()))
+                self.hdrs.append((d, h))
                 wire.send_msg(dst, h, payload)
         except (EOFError, OSError):
             for s in (src, dst):
@@ -126,6 +129,121 @@ def test_one_exchange_per_token_with_a_shadowing_standby():
         co.close()
         return ok, "primary link %d/%d, standby link %d/%d frames for %d tokens" % (
             len(to), len(back), len(sto), len(sback), n)
+    finally:
+        fl.close()
+
+
+def test_speculation_keeps_one_exchange_per_token_on_the_last_slices_link():
+    """Two-Mac layout with pipelined speculation three guesses deep and a draft that is wrong
+    half the time: the link to the LAST slice still carries exactly one request and one reply
+    per token, strictly alternating, and no rollback.  The last slice is only ever given
+    released positions, so nothing speculative crosses that link."""
+    fl = Fleet(worker_args=["--grace-ms", "250"])
+    try:
+        ws = fl.spawn_many([(0, 6), (6, 12)])
+        link = Link(ws[1].addr)
+        co = Coordinator([ws[0].addr, link.addr], [], [], Cfg(detect_ms=5000, hang_s=30, spec=3, spec_adapt=False))
+        prompt, n = [3, 1, 4, 1, 5], 80
+        ref = prompt + reference_generate(prompt, 8 + n + 4)
+        co.draft = OracleDraft(ref, 0.5, seed=1)
+        co.start(prompt)
+        out = co.generate(8)
+        time.sleep(0.1)
+        k = len(link.frames)
+        out += co.generate(n)
+        time.sleep(0.1)
+        fr = link.frames[k:]
+        to, back = _per_token(fr, n)
+        seq = [f[0] for f in fr if f[1] != "busy"]
+        st = co.stats
+        ok = (out == ref[5:5 + 8 + n] and to == ["fwd"] * n and back == ["out"] * n and seq == [">", "<"] * n
+              and st["spec_hits"] > 20 and st["spec_misses"] > 20)
+        co.close()
+        return ok, "%d tokens, %d right and %d wrong guesses: %d requests (%s), %d replies (%s) on the link" % (
+            n, st["spec_hits"], st["spec_misses"], len(to), ",".join(sorted(set(to))), len(back), ",".join(sorted(set(back))))
+    finally:
+        fl.close()
+
+
+def test_speculation_costs_a_middle_link_at_most_one_speculative_and_one_confirming_exchange():
+    """Three slices, the MIDDLE one behind the link: with speculation a position may cross that
+    link on a guess.  At depth 1, per position there is then at most one speculative exchange
+    and, only if the guess was wrong, one rollback and one confirming exchange: never a third.
+    (At depth d a position can be guessed up to d times, once for each earlier position whose
+    guess it was chained to: at most d speculative exchanges and one confirming.)  With every
+    guess right it is exactly one exchange per token again, and no rollback at all."""
+    fl = Fleet(worker_args=["--grace-ms", "250"])
+    try:
+        ws = fl.spawn_many([(0, 4), (4, 8), (8, 12)])
+        res = []
+        for depth, acc in ((1, 1.0), (1, 0.5), (2, 1.0), (2, 0.5)):
+            link = Link(ws[1].addr)
+            co = Coordinator([ws[0].addr, link.addr, ws[2].addr], [], [],
+                             Cfg(detect_ms=5000, hang_s=30, spec=depth, spec_adapt=False))
+            prompt, n = [2, 7, 1, 8], 80
+            ref = prompt + reference_generate(prompt, 8 + n + 4)
+            co.draft = OracleDraft(ref, acc, seed=3)
+            co.start(prompt)
+            out = co.generate(8)
+            time.sleep(0.1)
+            k = len(link.hdrs)
+            out += co.generate(n)
+            time.sleep(0.2)
+            hd = [(d, h) for d, h in link.hdrs[k:] if h.get("t") != "busy"]
+            per_pos = {}
+            for d, h in hd:
+                if d == ">" and h["t"] == "fwd":
+                    per_pos.setdefault(h["pos"], []).append(h["iids"][0])
+            fwd = sum(len(v) for v in per_pos.values())
+            outs = sum(1 for d, h in hd if d == "<" and h["t"] == "out")
+            rbs = sum(1 for d, h in hd if d == ">" and h["t"] == "rollback")
+            others = sorted({h["t"] for d, h in hd} - {"fwd", "out", "rollback", "rb_ack"})
+            st = co.stats
+            ok = out == ref[4:4 + 8 + n] and not others and outs == fwd
+            ok = ok and max(len(v) for v in per_pos.values()) <= depth + 1
+            # a position sent twice was sent under two different input ids (guess, then the real token)
+            ok = ok and all(len(set(v)) == len(v) for v in per_pos.values())
+            if acc == 1.0:
+                ok = ok and rbs == 0 and n - depth <= fwd <= n + depth and max(len(v) for v in per_pos.values()) == 1
+            else:
+                ok = ok and rbs <= st["spec_misses"] and fwd <= n + depth + depth * rbs and st["spec_misses"] > 20
+            res.append((ok, "depth %d accuracy %.1f: %d requests for %d tokens (most for one position: %d), "
+                        "%d rollbacks, %d wrong guesses" % (depth, acc, fwd, n, max(len(v) for v in per_pos.values()),
+                                                           rbs, st["spec_misses"])))
+            co.close()
+        return all(r[0] for r in res), "; ".join(r[1] for r in res)
+    finally:
+        fl.close()
+
+
+def test_a_hint_from_the_last_slice_is_one_extra_small_frame_after_the_reply():
+    """Cfg.spec_hint="mtp": the last slice's proposal travels as one separate frame per token,
+    without payload, AFTER the token's reply (the token is never held back by the draft)."""
+    fl = Fleet(worker_args=["--grace-ms", "250"])
+    try:
+        ws = fl.spawn_many([(0, 6), (6, 12)])
+        link = Link(ws[1].addr)
+        co = Coordinator([ws[0].addr, link.addr], [], [],
+                         Cfg(detect_ms=5000, hang_s=30, spec=1, spec_hint="mtp", spec_adapt=False))
+        prompt, n = [3, 1, 4, 1, 5], 60
+        co.start(prompt)
+        out = co.generate(8)
+        time.sleep(0.1)
+        k = len(link.frames)
+        out += co.generate(n)
+        time.sleep(0.2)
+        fr = [f for f in link.frames[k:] if f[1] != "busy"]
+        to = [f[1] for f in fr if f[0] == ">"]
+        back = [f[1] for f in fr if f[0] == "<"]
+        ok = out == reference_generate(prompt, 8 + n) and to == ["fwd"] * n
+        ok = ok and back.count("out") == n and back.count("hint") in (n, n - 1) and set(back) == {"out", "hint"}
+        ok = ok and all(f[2] == 0 for f in fr if f[1] == "hint")
+        # every hint follows the reply of its own step and precedes the next reply
+        order = [f[1] for f in fr if f[0] == "<"]
+        ok = ok and all(a != b for a, b in zip(order, order[1:]))
+        co.close()
+        return ok, "%d tokens: %d requests, %d replies, %d hints (no payload), replies and hints alternate" % (
+            n, len(to), back.count("out"), back.count("hint"))
     finally:
         fl.close()
 
@@ -296,6 +414,9 @@ def test_timing_split_adds_up():
 
 
 TESTS = [test_one_exchange_per_token_on_the_remote_link, test_one_exchange_per_token_with_a_shadowing_standby,
+         test_speculation_keeps_one_exchange_per_token_on_the_last_slices_link,
+         test_speculation_costs_a_middle_link_at_most_one_speculative_and_one_confirming_exchange,
+         test_a_hint_from_the_last_slice_is_one_extra_small_frame_after_the_reply,
          test_nodelay_on_every_connection_plain_relayed, test_nodelay_on_every_connection_plain_direct,
          test_nodelay_on_every_connection_mutual_tls_direct,
          test_a_frame_is_one_write_and_the_reader_copes_with_any_split,
