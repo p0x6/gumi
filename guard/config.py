@@ -35,6 +35,14 @@ class GuardConfig:
     max_slice_frac: float = 0.40          # hard ceiling on the slice as a share of total RAM
     wired_ceiling_frac: float = 0.60      # slice + everyone else's wired memory stays under this share
     reclaim_weight: float = 0.8           # how much of file cache + purgeable counts as available
+    # macOS keeps almost no memory "free": it fills RAM with cache and compresses idle apps, and gives
+    # that back on demand. The kernel's own figure (kern.memorystatus_level, the "System-wide memory
+    # free percentage" that `memory_pressure` prints) counts what it can really hand out. Measured on
+    # two Macs in ordinary use (48 GB and 36 GB, each already holding an 11-13 GB slice and feeling
+    # normal): free pages 0.1-0.3 GB, kernel level 31-33%. With the free-pages formula alone the
+    # guard offered 0-3 GB there. So when the level is readable it sets what counts as available;
+    # the pressure level, swap rate and compressor growth remain the brakes.
+    kernel_level_weight: float = 1.0      # share of the kernel's free percentage trusted as available (0 = ignore it)
     min_slice_bytes: int = 2 * GiB        # a smaller budget than this is "no room"
     fallback_budget_frac: float = 0.20    # budget when memory counters cannot be read (pressure normal)
     budget_quantum_bytes: int = 256 * MiB

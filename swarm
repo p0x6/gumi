@@ -141,6 +141,14 @@ EOF
       MODEL_DIR="$("$PY" -c 'import sys; from huggingface_hub import snapshot_download; print(snapshot_download(sys.argv[1]))' "$TARGET_MODEL")"
     fi
     exec "$PY" "$KIT/slice_bench.py" --model "$MODEL_DIR" "$@" ;;
+  burst-bench)
+    need_mlx; need_model "${TARGET_MODEL:-}" TARGET_MODEL
+    if [[ -d "$TARGET_MODEL" ]]; then
+      MODEL_DIR="$TARGET_MODEL"
+    else
+      MODEL_DIR="$("$PY" -c 'import sys; from huggingface_hub import snapshot_download; print(snapshot_download(sys.argv[1]))' "$TARGET_MODEL")"
+    fi
+    exec "$PY" "$KIT/burst_bench.py" --model "$MODEL_DIR" "$@" ;;
   draft)
     need_mlx; need_model "${TARGET_MODEL:-}" TARGET_MODEL; need_model "${DRAFT_MODEL:-}" DRAFT_MODEL
     exec "$PY" "$KIT/draft_accuracy.py" --target "$TARGET_MODEL" --draft "$DRAFT_MODEL" "$@" ;;
@@ -295,6 +303,7 @@ Real model (Apple Silicon; models are stored in this folder under models/):
   draft-measure            on a Mac: how often the drafts guess the next token right, their cost and memory
   spec-test / spec-measure send-ahead: tests; ms per token on emulated links (prototype/SPECULATION.md)
   attest-test / attest-selftest / attest-status   attested-worker admission checks (attest/README.md)
+  burst-bench              does a slice slow down when it works in bursts, and does keeping the GPU warm fix it
   slice-bench              time the model unsliced and sliced several ways, to find where slicing costs time
   replay                   weight load time, replay cost and state size per token
   hash                     fingerprint this Mac's output; run on both Macs

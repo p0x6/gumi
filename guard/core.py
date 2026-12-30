@@ -37,6 +37,7 @@ SAMPLE_KEYS = (
     "net_up", "net_gen", "wifi_rssi",
     "mem",              # macOS pressure level: 1 normal, 2 warning, 4 critical
     "mem_total", "mem_free", "mem_reclaimable", "mem_wired", "mem_compressed",   # bytes
+    "mem_level_pct",    # the kernel's own "memory free" percentage (kern.memorystatus_level), 0-100
     "swapout_bytes",    # cumulative bytes swapped out since boot
     "swap_used",        # bytes of swap in use
     "low_power", "thermal",
@@ -274,6 +275,10 @@ class Guard:
         self.avail = None
         if total and free is not None:
             self.avail = free + cfg.reclaim_weight * (recl or 0)
+        pct = s.get("mem_level_pct")
+        if total and pct is not None and cfg.kernel_level_weight > 0 and 0 <= pct <= 100:
+            by_kernel = cfg.kernel_level_weight * pct / 100.0 * total
+            self.avail = by_kernel if self.avail is None else max(self.avail, by_kernel)
 
         # --- raw budget for the next load
         if not total:

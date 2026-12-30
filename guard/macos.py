@@ -114,6 +114,10 @@ class NativeExtras:
     def mem_total(self):
         return self._sysctl_int(b"hw.memsize", ctypes.c_uint64)
 
+    def mem_level(self):
+        v = self._sysctl_int(b"kern.memorystatus_level", ctypes.c_uint32)
+        return v if v is not None and 0 <= v <= 100 else None
+
     def memory(self):
         st = VMStatistics64()
         count = ctypes.c_uint32(ctypes.sizeof(st) // 4)
@@ -160,7 +164,7 @@ class NativeExtras:
         return bool(self._send_bool(pi, self._sel["isLowPowerModeEnabled"]))   # macOS 12 and later
 
 
-NATIVE_NAMES = ("mem_total", "memory", "swap_used", "thermal", "low_power")
+NATIVE_NAMES = ("mem_total", "mem_level", "memory", "swap_used", "thermal", "low_power")
 
 
 def native_probe():
@@ -240,6 +244,14 @@ class Extras:
         if v is None:
             v = parsers.parse_vm_stat(self._cmd(["vm_stat"])) or {}
         return {k: v.get(k) for k in ("mem_free", "mem_reclaimable", "mem_wired", "mem_compressed", "swapout_bytes")}
+
+    def mem_level(self):
+        """The kernel's "memory free" percentage, as `memory_pressure` prints it. UNTESTED ON A MAC."""
+        v = self._native("mem_level")
+        if v is None:
+            txt = self._cmd(["sysctl", "-n", "kern.memorystatus_level"]).strip()
+            v = int(txt) if txt.isdigit() and 0 <= int(txt) <= 100 else None
+        return v
 
     def swap_used(self):
         v = self._native("swap_used")
@@ -436,6 +448,7 @@ class LiveSampler:
         self.extras = extras or Extras(native_ok=ext_ok, run=run)
         self.kit_ok, self.ext_ok = kit_ok, ext_ok
         self.every = {"memory": 1.0 if "memory" in ext_ok else 2.0, "swap": 5.0, "settings": 30.0,
+                      "level": 1.0 if "mem_level" in ext_ok else 15.0,   # a command when the library call is unavailable
                       "thermal": 10.0, "low_power": 10.0}
         self.last = {}
         self.x = {}
@@ -465,6 +478,8 @@ class LiveSampler:
         if self._due("memory", mono):
             x.update(e.memory())
             x["mem_total"] = e.mem_total()
+        if self._due("level", mono):
+            x["mem_level_pct"] = e.mem_level()
         if self._due("swap", mono):
             x["swap_used"] = e.swap_used()
         if self._due("settings", mono):
