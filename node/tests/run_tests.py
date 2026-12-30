@@ -513,7 +513,7 @@ def goodbye_with_spare(c):
         w.close()
 
 
-@test(fast=True)
+@test()
 def goodbye_without_spare_replans(c):
     """Ctrl-C on a worker Mac mid-answer, no spare, but another Mac has room: the model is laid
     out again (weights reloaded), the conversation replayed, the answer completed."""
@@ -615,7 +615,7 @@ def kill_without_spare_replans_and_node_returns(c):
 
 
 # =========================================================================== guard, members, AWDL, model files
-@test(fast=True)
+@test()
 def guard_backoff_hands_over(c):
     """The owner guard of a worker Mac backs off mid-answer (the owner's pause switch: weights
     are unloaded at once): the spare takes over; when the guard lets go the Mac is used again."""
@@ -640,7 +640,7 @@ def guard_backoff_hands_over(c):
         w.close()
 
 
-@test(fast=True)
+@test()
 def revoke_and_awdl(c):
     """`revoke` drops a Mac for good; AWDL shows on the status line, in `status`, and is
     explained once."""

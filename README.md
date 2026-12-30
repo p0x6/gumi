@@ -1,26 +1,38 @@
-# Swarm: one folder, one installer, one command
+# Swarm: pool Macs to run one large model
 
-On a Mac, the simplest way: double-click `Run-quick-check.command` in Finder.
-It installs what is needed, runs every check that needs no large download and
-saves the output in `results/`. `Run-model-tests.command` does the same for
-the real-model tests (about 23 GB the first time).
+**Start here: [BETA.md](BETA.md)**, the quick start for two Macs. In short:
 
-From Terminal:
+    ./setup.sh && ./swarm get-model      # once on every Mac (the model is about 23 GB)
+    ./swarm init && ./swarm up           # first Mac; init prints an invite line
+    ./swarm join swarm1:... && ./swarm up   # every other Mac (paste the invite)
+    ./swarm chat                         # on the first Mac; or point an OpenAI client at http://127.0.0.1:8080/v1
+
+Status, honestly: the layer-split model has run on two real Macs (M5 Pro + M4 Max, 28.9 tokens/s
+over Wi-Fi) with the older hand-driven commands (`chat-demo`, `serve-slice`). The beta commands above are tested end to end on Linux with
+stand-in models and virtual Macs (`./swarm beta-test`; `node/README.md`), and **have not yet been
+run on a Mac**.
+
+The rest of this folder is the research prototype the beta is built from, and its measurement
+kit. `./swarm` with no arguments lists every command.
+
+From Terminal (double-clicking downloaded scripts is blocked by macOS; if even Terminal refuses,
+run `xattr -dr com.apple.quarantine .` in this folder once):
 
     ./setup.sh        # once: makes a private Python environment in .venv
     ./swarm           # lists every command
     ./swarm demo      # a chain of processes keeps answering correctly while one is killed
 
 `./setup.sh` installs nothing outside this folder. Most `./swarm` commands run
-it for you the first time. To remove everything, delete the folder.
+it for you the first time. To remove everything, delete the folder (and `~/.swarm`).
 
 ## What is here
 
 | Folder | What it is | Status |
 |---|---|---|
+| `node/` | **The beta**: `init`, `join`, `up`, `chat`, `status`, the OpenAI-compatible endpoint, automatic layout and recovery | Passes its end-to-end tests on Linux with virtual Macs; never run on a Mac |
 | `kit/` | Measurements for real Macs: hop delay, departure signals, real-model slicing, replay cost, output fingerprint | Never run on a Mac |
 | `prototype/` | The chain as separate processes over real sockets, with standbys, hedging, a floating spare and goodbyes | Passes on Linux with a stand-in model; one machine only |
-| `prototype/engines/` | The adapter that runs a slice of a real model with MLX | Never run against MLX |
+| `prototype/engines/` | The adapter that runs a slice of a real model with MLX | Ran a 35B model as slices on two Macs (hand-driven commands) |
 | `join/` | Invite-code enrolment and mutually authenticated, encrypted connections | Passes on Linux; discovery untested on macOS |
 
 ## Suggested order on a Mac
@@ -33,9 +45,9 @@ it for you the first time. To remove everything, delete the folder.
 
 Each part has its own README with details and a list of what is unverified.
 
-## New: real text, secure chain, owner guard
+## Real text, secure chain, owner guard (prototype checks)
 
-Double-click `Run-chat-check.command`. It uses the tiny test model, so it can
+`Run-chat-check.command` (from Terminal: `./Run-chat-check.command`). It uses the tiny test model, so it can
 run while the large model is still downloading. It sends a real prompt through
 three worker processes, kills one mid-answer, runs the same chain with every
 process enrolled in a private network, and tries the owner guard's readings.
