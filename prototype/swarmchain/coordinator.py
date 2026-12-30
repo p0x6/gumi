@@ -858,6 +858,8 @@ class Coordinator:
         a machine that is being asked to back off)."""
         if not self._sp_on or self.spec_hold or (self.draft is None and not self.cfg.spec_hint):
             return False
+        if len(self.slices) < 2:
+            return False                    # the last slice never runs a guess: nothing to gain
         for s in self.slices:
             P = s.primary
             if P is None or P.stage >= 1 or P.leaving or P.bye or s.suspect or self._warned(P, now):
@@ -1967,7 +1969,9 @@ class Coordinator:
         if not self.cfg.spec or len(self.slices) < 2:
             return {}
         if (how == "lens" and s.idx == 0) or (how == "mtp" and s.idx == len(self.slices) - 1):
-            return {"dn": int(self.cfg.spec_k), "dnk": how}
+            caps = (s.primary.info.get("draft") or {}) if s.primary is not None else {}
+            if caps.get(how):               # only a worker whose engine says it can
+                return {"dn": int(self.cfg.spec_k), "dnk": how}
         return {}
 
     def _hint_tok(self, hint, lo, hi):
