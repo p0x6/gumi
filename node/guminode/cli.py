@@ -870,6 +870,9 @@ def up_options(s, name):
 def main(argv=None):
     from . import VERSION, selfcare
     home.prepare_env()
+    for stream in (sys.stdout, sys.stderr):      # show each line at once, also when piped into a file or another program
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(line_buffering=True)
     ap = argparse.ArgumentParser(prog="gumi", description="Run a model that is too big for one Mac on several together.",
                                  epilog="First Mac: gumi get-model, gumi init, gumi up.  Other Macs: gumi join, gumi up.  "
                                         "Then: gumi chat.  Options of a command: gumi COMMAND --help")

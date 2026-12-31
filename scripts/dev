@@ -190,19 +190,25 @@ case "$cmd" in
   test)
     ensure_env
     failed=0
-    echo "== signal tools";     "$PY" "$KIT/test_signals.py" | tail -1 || failed=1
-    echo "== secure join";      (cd "$JOIN" && "$PY" tests/run_tests.py | tail -1) || failed=1
+    last() {                               # the last line if all is well, what went wrong otherwise
+      local out; out="$(mktemp)"
+      if "$@" >"$out" 2>&1; then tail -1 "$out"
+      else failed=1; grep -vE '^( +ok |ok |== )' "$out" | tail -150 || true; fi
+      rm -f "$out"
+    }
+    echo "== signal tools";     last "$PY" "$KIT/test_signals.py"
+    echo "== secure join";      pushd "$JOIN" >/dev/null; last "$PY" tests/run_tests.py; popd >/dev/null
     echo "== prototype (quick: one seed per combination)"
-    (cd "$PROTO" && "$PY" tests/test_invariant.py --seeds 1 | tail -1) || failed=1
+    pushd "$PROTO" >/dev/null; last "$PY" tests/test_invariant.py --seeds 1; popd >/dev/null
     echo "== prototype over mutual TLS (enrolment, revocation, identity)"
-    (cd "$PROTO" && "$PY" tests/test_secure.py | tail -1) || failed=1
-    echo "== owner guard";      "$PY" "$ROOT/guard/tests/run_tests.py" | tail -1 || failed=1
+    pushd "$PROTO" >/dev/null; last "$PY" tests/test_secure.py; popd >/dev/null
+    echo "== owner guard";      last "$PY" "$ROOT/guard/tests/run_tests.py"
     echo "== prototype coordinator fail-over"
-    (cd "$PROTO" && "$PY" tests/test_ha.py | tail -1) || failed=1
+    pushd "$PROTO" >/dev/null; last "$PY" tests/test_ha.py; popd >/dev/null
     echo "== prototype low-redundancy mode (one shared spare + checkpoint holders)"
-    (cd "$PROTO" && "$PY" tests/test_lowred.py | tail -1) || failed=1
+    pushd "$PROTO" >/dev/null; last "$PY" tests/test_lowred.py; popd >/dev/null
     echo "== beta, end to end with virtual Macs (fast subset; all of it: scripts/dev beta-test)"
-    "$PY" "$ROOT/node/tests/run_tests.py" --fast | tail -1 || failed=1
+    last "$PY" "$ROOT/node/tests/run_tests.py" --fast
     [[ $failed -eq 0 ]] && echo "ALL PASSED" || { echo "SOMETHING FAILED"; exit 1; } ;;
   proto-test)
     ensure_env

@@ -39,6 +39,7 @@ jobs:
       - run: ./setup.sh
       - run: scripts/dev test
       - run: pip install uv && ./scripts/test-install.sh
+        if: ${{ !cancelled() }}            # also when a test failed: one run then shows every problem
       - name: The two engine files are identical
         run: cmp kit/mlx_engine.py prototype/engines/mlx_engine.py
   docs:

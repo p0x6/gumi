@@ -296,6 +296,7 @@ def three_macs_plan_and_spare(c):
         b = w.join(a, "mac-b", 7000)
         cc = w.join(a, "mac-c", 7000)
         b.up()
+        w.wait_connected(a, 2)                 # in this order, or mac-c may get mac-b's layers
         cc.up()
         st = w.wait_status(a, lambda s: serving(3, 2)(s) and layers_of(s, "mac-c", "spare"), what="two slices and a spare")
         c.ok(layers_of(st, "mac-a") == [0, 6] and layers_of(st, "mac-b") == [6, 12] and layers_of(st, "mac-c", "spare") == [6, 12],
@@ -1175,6 +1176,7 @@ def three(w, redundancy=None):
     b = w.join(a, "mac-b", 7000)
     cc = w.join(a, "mac-c", 7000)
     b.up()
+    w.wait_connected(a, 2)                 # in this order, or mac-c may get mac-b's layers
     cc.up()
     return a, b, cc
 
@@ -1337,6 +1339,7 @@ def revoke_and_awdl(c):
         b = w.join(a, "mac-b", 7000, GUMI_TEST_AWDL="up")
         cc = w.join(a, "mac-c", 7000)
         b.up()
+        w.wait_connected(a, 2)                 # in this order, or mac-c may get mac-b's layers
         cc.up()
         st = w.wait_status(a, lambda s: serving(3, 2)(s) and layers_of(s, "mac-c", "spare")
                            and [n for n in s["nodes"] if n["name"] == "mac-b"][0]["awdl"] == "up", what="two slices and a spare")
@@ -1501,6 +1504,7 @@ def fake_mlx_hybrid_multi_turn(c):
         cc = w.mac("mac-c", 30000)
         cc.run("join", w.invite(a), "--name", "mac-c", "--port", cc.port, "--model", good, check=True)
         b.up()
+        w.wait_connected(a, 2)                 # in this order, or mac-c may get mac-b's layers
         cc.up()
         w.wait_status(a, lambda s: serving(3, 2)(s) and any(h["role"] == "spare" for n in s["nodes"] for h in n["held"]),
                       what="two slices and a spare")
@@ -1611,6 +1615,24 @@ def answers_cannot_control_the_terminal(c):
     ag.say("mac " + evil)
     ag.show("status " + evil)
     c.ok(not terminal._BAD.search(said.getvalue()) and "fake" in said.getvalue(), "names and messages from other Macs are clean too")
+
+
+@test(fast=True)
+def starting_does_not_wait_for_a_name_server(c):
+    """Offline, looking up this Mac's own name can take half a minute.  Starting must not do it."""
+    import socket
+    from http.server import BaseHTTPRequestHandler
+    from guminode import api, control, webserver
+    real = socket.getfqdn
+    asked = []
+    socket.getfqdn = lambda *a: asked.append(a) or "name"
+    try:
+        webserver.Server(("127.0.0.1", 0), BaseHTTPRequestHandler).server_close()
+    finally:
+        socket.getfqdn = real
+    c.ok(not asked, "no name is looked up")
+    c.ok(all(m.Server is webserver.Server and not hasattr(m, "ThreadingHTTPServer") for m in (api, control)),
+         "the API and the dashboard both use that server")
 
 
 @test(fast=True)

@@ -28,9 +28,10 @@ import json
 import threading
 import time
 import uuid
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 from .service import Busy
+from .webserver import Server
 
 DEFAULT_TEMPERATURE = 0.7
 DEFAULT_TOP_P = 0.95
@@ -267,10 +268,6 @@ def make_server(svc, host="127.0.0.1", port=8080, api_key=None):
                 job.cancel.set()                        # the client went away: stop generating for it
                 self.close_connection = True
 
-    class Srv(ThreadingHTTPServer):
-        daemon_threads = True
-        allow_reuse_address = True
-
-    srv = Srv((host, port), H)
+    srv = Server((host, port), H)
     threading.Thread(target=srv.serve_forever, daemon=True, name="api").start()
     return srv

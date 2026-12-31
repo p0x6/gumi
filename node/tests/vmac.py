@@ -101,6 +101,7 @@ class VMac:
         if self.faults:
             e.update(GUMI_TEST_NET=os.path.join(self.home, "test-net"), GUMI_TEST_HANG_FILE=os.path.join(self.home, "test-hang"))
         e.pop("GUMI_FAKE_MLX", None)
+        e.pop("PYTHONUNBUFFERED", None)          # users do not have it: it hides output that is held back
         e.update(self.world.env)
         e.update({k: str(v) for k, v in self.extra_env.items()})
         e.update({k: str(v) for k, v in kw.items()})
@@ -401,6 +402,9 @@ class World:
         b = self.mac(name, budget, firewall, **env)
         b.run("join", self.invite(a), "--name", name, "--port", b.port, check=True)
         return b
+
+    def wait_connected(self, mac, n):
+        return self.wait_status(mac, lambda s: sum(bool(x.get("connected")) for x in s["nodes"]) >= n, what="%d Macs connected" % n)
 
     def wait_status(self, mac, cond, timeout=20, what="condition"):
         end = time.time() + timeout
