@@ -1,4 +1,4 @@
-# Started by hand: macOS minutes are expensive on private repositories.
+# Started by hand until it has passed once; then run it on every pull request too.
 name: macOS
 on:
   workflow_dispatch:

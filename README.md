@@ -18,8 +18,8 @@ the internet, and it is built for laptops: people close them, unplug them and ne
 You need two Apple Silicon Macs on the same network and about 23 GB of disk on the first.
 
 ```bash
-# on both Macs: installs the `gumi` command (needs access to this repository while it is private)
-git clone git@github.com:p0x6/gumi.git && cd gumi
+# on both Macs: installs the `gumi` command
+git clone https://github.com/p0x6/gumi.git && cd gumi
 ./install.sh
 
 # on the first Mac
