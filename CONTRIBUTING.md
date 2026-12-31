@@ -43,6 +43,23 @@ back with a pull request and then deleted. Name it by kind:
 | `test/` | Tests only | `test/three-macs` |
 | `chore/` | Tooling, CI, dependencies | `chore/pin-actions` |
 
+## Commit messages
+
+Commits use the same kinds as branches, with an optional part of the project in brackets:
+
+```text
+feat(node): show each Mac's version in status
+fix(guard): do not count cached memory as used
+docs: explain how to add a third Mac
+```
+
+- One line of at most 72 characters that says what the commit does. Add a blank line and details below it if needed.
+- Usual parts: `node`, `guard`, `join`, `attest`, `app`, `engine`, `protocol`, `kit`, `optimizer`.
+- Add `!` when people have to do something after updating: `feat(node)!: new invite format`.
+- Commit under your own name and an email address you are happy to make public.
+
+`scripts/check-commits.sh` checks this, and so does every pull request.
+
 ## Pull requests
 
 1. One change per pull request. Smaller is reviewed sooner.
