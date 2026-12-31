@@ -1,0 +1,13 @@
+# GitHub opens a pull request when something Gumi depends on has a newer version.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+    commit-message: { prefix: chore, include: scope }
+    groups: { actions: { patterns: ["*"] } }
+  - package-ecosystem: pip
+    directory: /
+    schedule: { interval: monthly }
+    commit-message: { prefix: chore, include: scope }
+    groups: { python: { patterns: ["*"] } }

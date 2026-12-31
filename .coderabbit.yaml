@@ -1,0 +1,49 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit's settings. They apply to every pull request; the web page is not used.
+language: en-US
+tone_instructions: >-
+  Plain, short sentences. Report real problems first, with a concrete way to trigger them.
+  Skip praise and matters of taste.
+reviews:
+  profile: chill
+  high_level_summary: true
+  review_status: false
+  poem: false
+  sequence_diagrams: false
+  suggested_labels: false
+  suggested_reviewers: false
+  auto_review:
+    enabled: true
+    drafts: false
+  finishing_touches:                # it reviews; people and their own tools write the code
+    unit_tests: { enabled: false }
+    autofix: { enabled: false }
+    fix_ci: { enabled: false }
+    resolve_merge_conflict: { enabled: false }
+  path_filters:
+    - "!optimizer/sim/data/**"      # recorded measurements
+    - "!prototype/engines/mlx_engine.py"   # a copy of kit/mlx_engine.py; CI checks that they match
+  path_instructions:
+    - path: "**"
+      instructions: |
+        AGENTS.md has the fixed rules of this project. Treat a break of one as a serious problem, above all:
+        prompts, answers or tokens written to disk or a log; anything that acts on what a model wrote;
+        text from a model or another Mac shown in a Terminal without terminal.clean().
+    - path: "{join,node,prototype}/**/*.py"
+      instructions: |
+        Everything received from another Mac is untrusted, also from members of the network: check sizes, types and
+        who sent it. Look for races, blocking calls while a lock is held, and connections or threads that are never
+        closed. A Mac can disappear at any moment.
+    - path: "guard/**/*.py"
+      instructions: |
+        The owner of the Mac comes first. When a reading fails or is missing, the safe choice is to help less.
+    - path: "**/*.{md,mdx}"
+      instructions: |
+        Never claim more than was tested. No claims that prompts are hidden from the Macs that take part, that
+        anything is end-to-end encrypted against them, or that the project was audited. Plain words, short sentences.
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns: ["AGENTS.md", "CONTRIBUTING.md"]
+chat:
+  auto_reply: true
