@@ -37,6 +37,19 @@ Two things to keep in mind:
   confirmations on, especially with models that have had their safety training removed.
 - **The text itself can still be wrong or harmful.** Read a command before you run it.
 
+### A second fence: the sandbox
+
+```bash
+gumi up --sandbox
+```
+
+macOS then refuses to let the process that runs the model start other programs, read your files, or write outside Gumi's own
+folders, even if that process had a flaw someone could abuse. Before starting, Gumi tries to break out of it. If that works, it
+tells you and does not start.
+
+It does not limit which addresses that process can connect to, and it does not cover the rest of Gumi. It is optional until it has
+been proven on real Macs.
+
 ## Pause it
 
 ```bash

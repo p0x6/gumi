@@ -79,8 +79,11 @@ class Slot(SV.Supervisor):
             cmd[i + 1] = str(self.port)
         self.ready.clear()
         errlog = open(os.path.join(self.agent.home.run, "worker-%d.log" % self.slot), "ab", buffering=0)
+        box = self.agent.sandbox
+        if box:
+            cmd = box.wrap(cmd)             # sandbox-exec becomes the worker: same process id
         self.child = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errlog,
-                                      env=home.child_env(),
+                                      env=home.child_env(box.env() if box else None),
                                       cwd=self.agent.home.run)
         # (no preexec_fn: this process has many threads, and code run between fork and exec can
         # deadlock on a lock another thread held.  The worker arranges its own death-with-parent.)
@@ -147,6 +150,7 @@ class Agent:
         self.last_line = ""
         self.model = None
         self.runner = None
+        self.sandbox = None
         self.info_lock = threading.Lock()
         self.ifaces = []
         self.look_ifaces()
@@ -498,6 +502,17 @@ class Agent:
             cfg.dwell_s = {k: 1.0 for k in cfg.dwell_s}
         self.runner.subscribe(self.on_guard)
         self.apply_settings(self.settings)
+
+        if getattr(a, "sandbox", False):
+            from .sandbox import Sandbox
+            box = Sandbox(hm, model=m["path"] if usable else None, network=node.get("network") if not a.insecure else None)
+            bad = box.check(gpu=usable and m["kind"] != "standin")
+            if bad:
+                self.say("The sandbox does not work on this Mac, so nothing was started:\n%s\n"
+                         "Leave out --sandbox to run without it." % "\n".join(bad))
+                return 6
+            self.sandbox = box
+            self.say("The model runs in a sandbox: no other programs, none of your files.")
 
         # ---- the coordinator service (first Mac)
         secure = not a.insecure

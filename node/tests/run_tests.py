@@ -1525,6 +1525,62 @@ def fake_mlx_hybrid_multi_turn(c):
 
 
 @test(fast=True)
+def sandbox_is_checked_and_used(c):
+    """`gumi up --sandbox`: refuses to start when the sandbox does not hold; otherwise every model process runs
+    in it and answers stay the same.  On a Mac this is the real sandbox.  Elsewhere stand-ins for sandbox-exec
+    test our side only: that a sandbox that lets things through is noticed, and what it is asked to do."""
+    from guminode import home, sandbox
+    mac = sys.platform == "darwin"
+    w = World()
+    try:
+        a = w.found("mac-a", 20000)
+        hm = home.Home(a.home)
+        net = json.load(open(hm.node_json))["network"]
+        box = sandbox.Sandbox(hm, model=MODEL, network=net)
+        text = box.profile()
+        bare = re.sub(r'"(\\.|[^"\\])*"', '""', text)
+        c.ok(bare.count("(") == bare.count(")") and "%(" not in text, "the rules are well formed", text)
+        order = [text.index(x) for x in ("(allow default)", "(deny process-exec*)", "(allow process-exec*", "(deny file-read-data",
+                                         "(allow file-read-data", "(deny file-write*)", "(allow file-write*", "(deny file-read* file-write*")]
+        c.ok(order == sorted(order), "every ban comes before its exceptions, the master key's ban after all of them")
+        c.ok('(deny file-read* file-write* (subpath "%s' % os.path.join(hm.net_home, net, "ca") in text, "the master key is out of reach")
+        try:
+            sandbox._quote("a\nb")
+            c.ok(False, "a folder name with a line break is refused")
+        except ValueError:
+            c.ok(sandbox._quote('a"b\\c') == '"a\\"b\\\\c"', "folder names cannot add rules")
+        env = {}
+        if not mac:
+            log = os.path.join(w.root, "wrapped")
+            leaky, tight = os.path.join(w.root, "leaky"), os.path.join(w.root, "tight")
+            with open(leaky, "w") as f:
+                f.write('#!/bin/sh\nshift 2\nexec "$@"\n')
+            with open(tight, "w") as f:
+                f.write('#!/bin/sh\nshift 2\necho "$3 tmp=$TMPDIR" >> "%s"\n'
+                        '[ "$3" = guminode.sandbox ] && { echo "SANDBOX-CHECK []"; exit 0; }\nexec "$@"\n' % log)
+            os.chmod(leaky, 0o755)
+            os.chmod(tight, 0o755)
+            p = a.run("up", "--sandbox", GUMI_TEST_SANDBOX=leaky)
+            out = p.stdout + p.stderr
+            c.ok(p.returncode == 6 and "nothing was started" in out and "starting /bin/sh" in out and "writing in" in out
+                 and "master key" in out, "a sandbox that lets things through is noticed, and nothing starts", out)
+            p = a.run("up", "--sandbox")
+            c.ok(p.returncode == 6 and "needs macOS" in p.stdout + p.stderr, "elsewhere it says it needs macOS", p.stdout + p.stderr)
+            env = dict(GUMI_TEST_SANDBOX=tight)
+        a.up("--sandbox", **env)
+        w.wait_status(a, serving(1, 1), what="serving in the sandbox")
+        r = a.chat("in the box", "--temperature", 0, "--max-tokens", 20)
+        c.ok(r.get("ids") == ref_greedy("in the box", 20), "the answer is the same in the sandbox", r.get("error"))
+        c.ok("runs in a sandbox" in a.output(), "`up` says so")
+        if not mac:
+            lines = open(log).read().splitlines()
+            c.ok(sum(x.startswith("guminode.worker") for x in lines) >= 1 and all(x.endswith("tmp=" + box.tmp) for x in lines),
+                 "every model process went through it, with its private temporary folder", lines)
+    finally:
+        w.close()
+
+
+@test(fast=True)
 def answers_cannot_control_the_terminal(c):
     """Text from a model or another Mac is shown, never obeyed: no control codes reach the Terminal, on any
     path, and a request to let the model use tools is refused."""

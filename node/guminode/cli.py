@@ -833,6 +833,8 @@ def cmd_history(a):
 def up_options(s, name):
     s.add_argument("--no-guard", action="store_true", help="do not run the owner guard; offer a fixed memory budget")
     s.add_argument("--budget-gb", type=float, default=None, help="most memory this Mac may give to model weights")
+    s.add_argument("--sandbox", action="store_true",
+                   help="let macOS confine the process that runs the model (new; see the docs)")
     s.add_argument("--awdl", choices=["auto", "leave-on"], default="auto",
                    help="leave-on: never touch AWDL (AirDrop, AirPlay, Handoff) and do not mention it")
     s.add_argument("--model", help="override the model recorded at init / join")

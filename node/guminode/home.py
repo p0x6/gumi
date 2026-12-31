@@ -200,6 +200,14 @@ def rss_bytes(pid=None):
             return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
     except (OSError, ValueError, IndexError):
         pass
+    if sys.platform == "darwin":            # asks the kernel; `ps` is not allowed in the worker's sandbox
+        try:
+            import ctypes
+            buf = ctypes.create_string_buffer(512)               # struct rusage_info_v0
+            if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage(pid, 0, buf) == 0:
+                return int.from_bytes(buf.raw[64:72], sys.byteorder)      # ri_resident_size
+        except (OSError, AttributeError):
+            pass
     try:
         out = sh(["ps", "-o", "rss=", "-p", str(pid)], timeout=2.0).strip()
         return int(out) * 1024 if out else None

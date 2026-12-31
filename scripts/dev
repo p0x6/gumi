@@ -181,6 +181,11 @@ case "$cmd" in
     ensure_env
     cd "$JOIN" && exec "$PY" -m guminet demo "$@" ;;
 
+  sandbox-check)
+    # A Mac: does `gumi up --sandbox` really stop what it should, and does the GPU still work in it?
+    ensure_env
+    PYTHONPATH="$ROOT/node:$PROTO:$JOIN:$ROOT" PYTHONDONTWRITEBYTECODE=1 exec "$PY" -m guminode.sandbox --self-test ;;
+
   # ---------------------------------------------------------------------- tests
   test)
     ensure_env
@@ -285,6 +290,7 @@ Building blocks:
   guarded-worker -- <worker args>          a worker under the owner guard (turns AWDL off while serving over
                            Wi-Fi if the helper is installed: guard/README.md; --awdl leave_on keeps it on)
   beta-test                end-to-end tests of gumi with virtual Macs (no model needed)
+  sandbox-check            on a Mac: try to break out of the model process's sandbox, and use the GPU inside it
   setup                    create or update the Python environment
   check [quick|chat|model|speed]   a set of checks for this machine, saved in results/ (scripts/check.sh)
 
