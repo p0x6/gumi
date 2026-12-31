@@ -1,0 +1,346 @@
+#!/bin/bash
+# One command for everything. Run ./gumi with no arguments for help.
+# Anything that needs the Python environment sets it up on first use.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+KIT="$ROOT/kit"; PROTO="$ROOT/prototype"; JOIN="$ROOT/join"
+# The Python environment made by ./setup.sh.  GUMI_PYTHON=/path/to/python uses that interpreter
+# instead and never runs setup (for machines where the packages are already installed).
+PY="${GUMI_PYTHON:-$ROOT/.venv/bin/python}"
+# shellcheck disable=SC1091
+[[ -f "$ROOT/models.env" ]] && source "$ROOT/models.env"
+
+# Models live inside this folder (models/), so copying the folder to another
+# Mac carries them along. A name in models.env that matches a folder here
+# (for example models/Qwen3.6-35B-A3B-OptiQ-4bit) is used as that local copy;
+# anything else is fetched from Hugging Face into models/hf on first use.
+export HF_HOME="${HF_HOME:-$ROOT/models/hf}"
+TARGET_REPO="${TARGET_MODEL:-}"          # the name as written in models.env, before it is resolved
+for var in SMOKE_MODEL TARGET_MODEL DRAFT_MODEL; do
+  val="${!var:-}"
+  if [[ -n "$val" && -d "$ROOT/$val" ]]; then
+    printf -v "$var" '%s' "$ROOT/$val"
+  elif [[ -n "$val" && -f "$ROOT/models/${val##*/}/.download-complete" ]]; then
+    printf -v "$var" '%s' "$ROOT/models/${val##*/}"      # fetched earlier by ./gumi get-model
+  fi
+done
+
+# GUMI_OFFLINE=1 ./gumi ...  uses only models already downloaded.
+if [[ "${GUMI_OFFLINE:-0}" == "1" ]]; then export HF_HUB_OFFLINE=1; fi
+
+ensure_env() { [[ -n "${GUMI_PYTHON:-}" ]] || [[ -x "$PY" ]] || "$ROOT/setup.sh"; }
+# The beta commands (node/guminode): one import path for the chain, the secure join and the guard.
+beta() {
+  ensure_env
+  PYTHONPATH="$ROOT/node:$PROTO:$JOIN:$ROOT${PYTHONPATH:+:$PYTHONPATH}" PYTHONDONTWRITEBYTECODE=1 \
+    GUMI_DEFAULT_MODEL="${GUMI_DEFAULT_MODEL:-$TARGET_REPO}" exec "$PY" -m guminode "$@"
+}
+# The hop and signal tools need nothing installed: use the environment if it
+# exists, otherwise whatever python3 the machine has.
+light_py() { if [[ -x "$PY" ]]; then echo "$PY"; else command -v python3; fi; }
+need_mlx() {
+  ensure_env
+  "$PY" -c 'import mlx_lm' 2>/dev/null || {
+    echo "This test needs an Apple Silicon Mac (mlx-lm is not installed here)."; exit 1; }
+}
+need_model() { [[ -n "${1:-}" ]] || { echo "Set $2 in models.env, or pass --model."; exit 1; }; }
+
+cmd="${1:-help}"
+[[ $# -gt 0 ]] && shift
+
+case "$cmd" in
+  setup)        exec "$ROOT/setup.sh" "$@" ;;
+  check)        exec "$ROOT/scripts/check.sh" "$@" ;;
+
+  # ------------------------------------------------------- the beta (see BETA.md)
+  up)
+    # Not exec'd: if a macOS library call inside the owner guard crashes the node, say what to try.
+    rc=0
+    (beta up "$@") || rc=$?
+    if [[ $rc -gt 128 && $rc -ne 129 && $rc -ne 130 && $rc -ne 143 ]]; then
+      echo "The node crashed (exit $rc). If it happens again, try: ./gumi up --no-native   (the owner guard then"
+      echo "uses command-line readings only), or ./gumi up --no-guard --budget-gb N. Worker logs: ~/.gumi/run/"
+    fi
+    exit $rc ;;
+  init|invite|join|admit|chat|status|health|devices|revoke|role|awdl-helper|app-serve|open|model-layout|bench|history)
+    beta "$cmd" "$@" ;;
+  get-model)
+    # The whole model, or only the weight files this Mac's layers are in (--for-layers A:B,
+    # --for-plan). Always says what it will fetch and asks first; resumes; checks sizes and hashes.
+    beta get-model "$@" ;;
+  beta-test)
+    # End-to-end tests of the beta with virtual Macs on this machine (stand-in model; about 15 min).
+    ensure_env
+    exec "$PY" "$ROOT/node/tests/run_tests.py" "$@" ;;
+
+  # ---------------------------------------------------------------- no install
+  info)
+    system_profiler SPHardwareDataType 2>/dev/null | grep -E "Model Name|Chip|Memory" || true
+    sw_vers 2>/dev/null || uname -a
+    echo "Addresses on this machine:"
+    "$(light_py)" - "$KIT" <<'EOF'
+import sys
+sys.path.insert(0, sys.argv[1])
+import hop_test
+for dev, name, ip in hop_test.local_addresses():
+    print(f"  {ip:<16} {name} ({dev})")
+print("  AWDL interface (awdl0: AirDrop, AirPlay, Handoff, Universal Control) up:", hop_test.awdl_active())
+EOF
+    ;;
+  hop-listen)      exec "$(light_py)" "$KIT/hop_test.py" listen "$@" ;;
+  hop)             exec "$(light_py)" "$KIT/hop_test.py" run "$@" ;;
+  signals-history) exec "$(light_py)" "$KIT/signals_history.py" "$@" ;;
+  signals-report)  exec "$(light_py)" "$KIT/signals_analyze.py" "$@" ;;
+  signals-log)
+    rc=0
+    "$(light_py)" "$KIT/signals_live.py" "$@" || rc=$?
+    # 129, 130 and 143 are ordinary stops. Any other death by signal means a
+    # system library call crashed: carry on with command-line tools only.
+    if [[ $rc -gt 128 && $rc -ne 129 && $rc -ne 130 && $rc -ne 143 ]]; then
+      echo "The logger crashed (exit $rc). Restarting with command-line tools only."
+      exec "$(light_py)" "$KIT/signals_live.py" --no-native "$@"
+    fi
+    exit $rc ;;
+
+  # ------------------------------------------------- real model (Apple Silicon)
+  smoke)
+    need_mlx; need_model "${SMOKE_MODEL:-}" SMOKE_MODEL
+    exec "$PY" "$KIT/replay_cost.py" --model "$SMOKE_MODEL" --contexts 200 --steps 10 "$@" ;;
+  replay)
+    need_mlx; need_model "${TARGET_MODEL:-}" TARGET_MODEL
+    exec "$PY" "$KIT/replay_cost.py" --model "$TARGET_MODEL" "$@" ;;
+  hash)
+    need_mlx; need_model "${TARGET_MODEL:-}" TARGET_MODEL
+    exec "$PY" "$KIT/determinism_hash.py" --model "$TARGET_MODEL" "$@" ;;
+  hash-compare)
+    ensure_env
+    exec "$PY" "$KIT/determinism_hash.py" --compare "$@" ;;
+  slice-test)
+    need_mlx; need_model "${TARGET_MODEL:-}" TARGET_MODEL
+    if [[ -d "$TARGET_MODEL" ]]; then
+      MODEL_DIR="$TARGET_MODEL"
+    else
+      MODEL_DIR="$("$PY" -c 'import sys; from huggingface_hub import snapshot_download; print(snapshot_download(sys.argv[1]))' "$TARGET_MODEL")"
+    fi
+    exec "$PY" "$KIT/slice_selftest.py" --model "$MODEL_DIR" "$@" ;;
+  draft-diagnose)
+    ensure_env; need_model "${TARGET_MODEL:-}" TARGET_MODEL
+    cd "$PROTO" && TARGET_MODEL="${TARGET_MODEL:-}" exec "$PY" draft_diagnose.py "$@" ;;
+  draft-measure)
+    need_mlx; need_model "${TARGET_MODEL:-}" TARGET_MODEL
+    cd "$PROTO" && TARGET_MODEL="${TARGET_MODEL:-}" exec "$PY" draft_measure.py "$@" ;;
+  spec-test)    ensure_env; cd "$PROTO" && exec "$PY" tests/test_spec.py "$@" ;;
+  spec-measure) ensure_env; cd "$PROTO" && exec "$PY" measure_spec.py "$@" ;;
+  attest-test)     exec "$(light_py)" "$ROOT/attest/tests/run_tests.py" "$@" ;;
+  attest-selftest) exec "$(light_py)" "$ROOT/attest/cli.py" selftest "$@" ;;
+  attest-status)   exec "$(light_py)" "$ROOT/attest/cli.py" status "$@" ;;
+  slice-bench)
+    need_mlx; need_model "${TARGET_MODEL:-}" TARGET_MODEL
+    if [[ -d "$TARGET_MODEL" ]]; then
+      MODEL_DIR="$TARGET_MODEL"
+    else
+      MODEL_DIR="$("$PY" -c 'import sys; from huggingface_hub import snapshot_download; print(snapshot_download(sys.argv[1]))' "$TARGET_MODEL")"
+    fi
+    exec "$PY" "$KIT/slice_bench.py" --model "$MODEL_DIR" "$@" ;;
+  burst-bench)
+    need_mlx; need_model "${TARGET_MODEL:-}" TARGET_MODEL
+    if [[ -d "$TARGET_MODEL" ]]; then
+      MODEL_DIR="$TARGET_MODEL"
+    else
+      MODEL_DIR="$("$PY" -c 'import sys; from huggingface_hub import snapshot_download; print(snapshot_download(sys.argv[1]))' "$TARGET_MODEL")"
+    fi
+    exec "$PY" "$KIT/burst_bench.py" --model "$MODEL_DIR" "$@" ;;
+  draft)
+    need_mlx; need_model "${TARGET_MODEL:-}" TARGET_MODEL; need_model "${DRAFT_MODEL:-}" DRAFT_MODEL
+    exec "$PY" "$KIT/draft_accuracy.py" --target "$TARGET_MODEL" --draft "$DRAFT_MODEL" "$@" ;;
+
+  # ------------------------------------------------------------------ prototype
+  demo)
+    ensure_env
+    cd "$PROTO" && PYTHON="$PY" exec sh examples/cli_demo.sh "$@" ;;
+  demo-secure)
+    # The same demo over mutual TLS with the direct worker-to-worker data path.
+    # Makes a throw-away private network first (needs the openssl command).
+    ensure_env
+    cd "$PROTO" && PYTHON="$PY" exec sh examples/cli_demo_secure.sh "$@" ;;
+  chain)
+    ensure_env
+    cd "$PROTO" && exec "$PY" -m gumichain "$@" ;;
+
+  # ------------------------------------------------------ real text (prototype)
+  chat-demo)
+    # ./gumi chat-demo "prompt" [--target] [--kill-after 10] ...   (tiny model unless --target)
+    need_mlx
+    cd "$PROTO" && SMOKE_MODEL="${SMOKE_MODEL:-}" TARGET_MODEL="${TARGET_MODEL:-}" PYTHON="$PY" \
+      exec "$PY" chat.py "$@" ;;
+  serve-slice)
+    # Second Mac: ./gumi serve-slice 1 [--slices 2] [--target] [--port 7001] [--standby]
+    need_mlx
+    idx="${1:-}"; [[ "$idx" =~ ^[0-9]+$ ]] || { echo "Usage: ./gumi serve-slice <slice index> [--slices N] [--target] [--port 7001] [--standby]"; exit 1; }
+    shift
+    cd "$PROTO" && SMOKE_MODEL="${SMOKE_MODEL:-}" TARGET_MODEL="${TARGET_MODEL:-}" PYTHON="$PY" \
+      exec "$PY" chat.py --serve-slice "$idx" "$@" ;;
+  chat-diagnose)
+    need_mlx
+    cd "$PROTO" && SMOKE_MODEL="${SMOKE_MODEL:-}" TARGET_MODEL="${TARGET_MODEL:-}" PYTHON="$PY" \
+      exec "$PY" chat.py --diagnose "$@" ;;
+  chat-selftest)
+    ensure_env
+    cd "$PROTO" && SMOKE_MODEL="${SMOKE_MODEL:-}" PYTHON="$PY" exec "$PY" chat.py --selftest "$@" ;;
+  # ----------------------------------------------------------------- owner guard
+  guard-test)     exec "$(light_py)" "$ROOT/guard/tests/run_tests.py" "$@" ;;
+  guard-selftest) exec "$(light_py)" "$ROOT/guard/cli.py" selftest "$@" ;;
+  guard-watch)
+    rc=0
+    "$(light_py)" "$ROOT/guard/cli.py" watch "$@" || rc=$?
+    # 129, 130 and 143 are ordinary stops; any other death by signal means a library call crashed.
+    if [[ $rc -gt 128 && $rc -ne 129 && $rc -ne 130 && $rc -ne 143 ]]; then
+      echo "The guard crashed (exit $rc). Restarting with command-line tools only."
+      exec "$(light_py)" "$ROOT/guard/cli.py" watch --no-native "$@"
+    fi
+    exit $rc ;;
+  # ---------------------------------------------------------------- secure join
+  net)
+    ensure_env
+    cd "$JOIN" && exec "$PY" -m guminet "$@" ;;
+  net-demo)
+    ensure_env
+    cd "$JOIN" && exec "$PY" -m guminet demo "$@" ;;
+
+  # ---------------------------------------------------------------------- tests
+  test)
+    ensure_env
+    failed=0
+    echo "== signal tools";     "$PY" "$KIT/test_signals.py" | tail -1 || failed=1
+    echo "== secure join";      (cd "$JOIN" && "$PY" tests/run_tests.py | tail -1) || failed=1
+    echo "== prototype (quick: one seed per combination)"
+    (cd "$PROTO" && "$PY" tests/test_invariant.py --seeds 1 | tail -1) || failed=1
+    echo "== prototype over mutual TLS (enrolment, revocation, identity)"
+    (cd "$PROTO" && "$PY" tests/test_secure.py | tail -1) || failed=1
+    echo "== owner guard";      "$PY" "$ROOT/guard/tests/run_tests.py" | tail -1 || failed=1
+    echo "== prototype coordinator fail-over"
+    (cd "$PROTO" && "$PY" tests/test_ha.py | tail -1) || failed=1
+    echo "== prototype low-redundancy mode (one shared spare + checkpoint holders)"
+    (cd "$PROTO" && "$PY" tests/test_lowred.py | tail -1) || failed=1
+    echo "== beta, end to end with virtual Macs (fast subset; all of it: ./gumi beta-test)"
+    "$PY" "$ROOT/node/tests/run_tests.py" --fast | tail -1 || failed=1
+    [[ $failed -eq 0 ]] && echo "ALL PASSED" || { echo "SOMETHING FAILED"; exit 1; } ;;
+  proto-test)
+    ensure_env
+    cd "$PROTO" && exec "$PY" tests/test_invariant.py "$@" ;;
+  secure-test)
+    ensure_env
+    cd "$PROTO" && exec "$PY" tests/test_secure.py "$@" ;;
+  ha-test)
+    ensure_env
+    cd "$PROTO" && exec "$PY" tests/test_ha.py "$@" ;;
+  guard-chain-test)
+    # The owner guard driving a real chain with made-up traces (about 1.5 min; not part of `test`).
+    ensure_env
+    cd "$PROTO" && exec "$PY" tests/test_guard.py "$@" ;;
+  lowred-test)
+    ensure_env
+    cd "$PROTO" && exec "$PY" tests/test_lowred.py "$@" ;;
+  lowred-measure)
+    # ./gumi lowred-measure pause --ctx 1000 --link wired | freeze | overhead
+    ensure_env
+    cd "$PROTO" && exec "$PY" measure_lowred.py "$@" ;;
+  guarded-worker)
+    # ./gumi guarded-worker [--awdl leave_on] -- --port 7001 --layers 0:6 ...   (a Mac; UNTESTED there)
+    # ./gumi guarded-worker --trace docked --trace-start 391 -- --port 7001 --layers 0:6   (any OS)
+    ensure_env
+    cd "$PROTO" && exec "$PY" -m gumichain supervised "$@" ;;
+  net-test)
+    ensure_env
+    cd "$JOIN" && exec "$PY" tests/run_tests.py "$@" ;;
+  signals-test)
+    exec "$(light_py)" "$KIT/test_signals.py" ;;
+
+  *)
+    cat <<'EOF'
+Usage: ./gumi <command>        (first use of most commands runs ./setup.sh automatically)
+
+THE BETA: pool two or more Macs to run one large model (quick start: BETA.md)
+  init                     first Mac: create the private network, print an invite for the other Macs
+  join <invite>            other Macs: join (if the first Mac cannot be reached it tells you what to do)
+  up                       every Mac: start this Mac's node; leave it running; Ctrl-C stops it cleanly
+  chat                     talk to the model (interactive); chat "question" for one answer
+  status                   every Mac of the gumi: layers, memory, link in use, conversations, AWDL, guard, warnings
+  bench                    fixed prompts through the running gumi: tokens/s, first token, time split, links
+                           (--conversations 1,2,4 for several at once); saves numbers only
+  health [--json]          every Mac: healthy, suspect, probably gone or gone; last heard; link jitter
+                           (fixed time-outs instead: up --old-timeouts; see node/HEALTH.md)
+  history [--days N] [--json]   first Mac: uptime, answers and speed from the numbers-only log
+                           (off: up --no-history)
+  invite                   first Mac: a fresh invite for one more Mac
+  admit <address>          first Mac: connect to a Mac that is waiting in `join` (first Mac behind a firewall)
+  devices / revoke <mac> / role <mac> worker,client        members, removing one, who may chat
+  awdl-helper install|uninstall|status                     stop AirDrop's radio from halving the speed
+  open                     the dashboard of this Mac's running node, in the browser (what the macOS app shows)
+  get-model                download the model named in models.env into models/ (about 23 GB); asks first
+      --for-plan           only the weight files for the layers the running group gives this Mac
+      --for-layers A:B     only the weight files holding layers A up to B;  --dry-run says what, fetches nothing
+  model-layout             which weight file holds which layers and how big each layer is (numbers only)
+  beta-test                the beta's own end-to-end tests with virtual Macs (no model needed)
+  The coordinator Mac also serves an OpenAI-compatible endpoint on http://127.0.0.1:8080/v1
+
+See it work, on one machine with a stand-in model:
+  demo                     7 processes run a chain; one is killed mid-answer; output stays correct
+  demo-secure              the same demo with every process enrolled in a private network (mutual TLS)
+                           and workers passing data straight to each other; an outsider is refused
+  net-demo                 3 processes form a private encrypted network; 4 intrusions are rejected
+  test                     quick self-check of everything that can run here
+
+Measure this Mac (nothing to install):
+  info                     chip, memory and network addresses
+  signals-history          how often this Mac left and how long it stayed up, from macOS's power log
+  signals-log              record power, lid, lock, idle and network signals until stopped
+  signals-report           which warning signs came before departures (add --demo for made-up data)
+  hop-listen               Mac A: wait for the hop test
+  hop --to <address>       Mac B: measure message delay to Mac A (add --seconds 3600 --label wifi)
+
+Real model (Apple Silicon; models are stored in this folder under models/):
+  get-model                download the model named in models.env into models/ in this folder
+                           (or only part of it: see the beta commands above)
+  smoke                    quick check with a tiny model
+  slice-test               run the real model as 2 and 3 layer slices and check the output matches
+  draft-diagnose           what the model folder holds for a send-ahead draft (headers only, 2 s); writes one file to send back
+  draft-measure            on a Mac: how often the drafts guess the next token right, their cost and memory
+  spec-test / spec-measure send-ahead: tests; ms per token on emulated links (prototype/SPECULATION.md)
+  attest-test / attest-selftest / attest-status   attested-worker admission checks (attest/README.md)
+  burst-bench              does a slice slow down when it works in bursts, and does keeping the GPU warm fix it
+  slice-bench              time the model unsliced and sliced several ways, to find where slicing costs time
+  replay                   weight load time, replay cost and state size per token
+  hash                     fingerprint this Mac's output; run on both Macs
+  hash-compare A B         compare two fingerprint files
+  draft --code <folder>    how often a draft model agrees with the target on your code
+
+Building blocks:
+  chain <args>             the prototype's own command line (worker, run); see prototype/README.md
+  net <args>               the secure join command line (create, join, serve, ...); see join/README.md
+  proto-test / net-test / signals-test     full test suites
+  chat-demo "prompt"       real text through 3 worker processes, compared with plain mlx-lm (add --target, --kill-after 10)
+                           (this was `./gumi chat` before the beta took that name)
+  serve-slice N            on a second Mac: hold slice N for a chat-demo started on the first Mac (add --slices, --target)
+                           then on the first Mac: ./gumi chat-demo "prompt" --slices 2 --remote 1=<address>:7001
+  chat-diagnose            step-by-step first-run check of the real-model path; writes one file to send back (add --target)
+  chat-selftest            the text path with a stand-in model; needs no MLX
+  guard-test               owner-guard checks and warning lead times on made-up traces; runs anywhere
+  guard-selftest           on a Mac: try every guard reading, run 20 s, save a file (add --sleep-test)
+  guard-watch              on a Mac: live eligibility, memory budget, back-off stage and leaving-soon warnings
+  secure-test              prototype over the secure network: outsiders, revoked and impostor devices
+  ha-test                  backup coordinator takes over mid-answer; old coordinator is fenced
+  guard-chain-test         the owner guard driving a real chain: planned hand-off on a 5 s warning, memory squeeze,
+                           brief wakes, pause file (made-up traces; about 1.5 min)
+  lowred-test              one shared spare + checkpoint holders: kills, freezes, holder loss, false suspicion
+  lowred-measure pause|freeze|overhead     recovery pause and holder cost in that mode (see prototype/RESULTS.md)
+  guarded-worker -- <worker args>          a worker under the owner guard (turns AWDL off while serving over
+                           Wi-Fi if the helper is installed: guard/README.md; --awdl leave_on keeps it on)
+  setup                    create or update the Python environment
+  check [quick|chat|model|speed]   a set of checks for this machine, saved in results/ (scripts/check.sh)
+
+Models are set in models.env. GUMI_OFFLINE=1 ./gumi ... never touches the internet.
+Measurement results are saved in ~/gumi-results.
+EOF
+    ;;
+esac

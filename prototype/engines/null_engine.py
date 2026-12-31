@@ -1,9 +1,9 @@
 """A model that costs (almost) nothing, for measuring the chain's own overhead.
 
-    python3 -m swarmchain worker --engine null --engine-module engines.null_engine \
+    python3 -m gumichain worker --engine null --engine-module engines.null_engine \
         --model null:layers=40,d=2048,vocab=512 --layers 0:20 --port 7000
 
-Same interface as swarmchain.engine.StandInEngine.  A slice halves the hidden state, adds a
+Same interface as gumichain.engine.StandInEngine.  A slice halves the hidden state, adds a
 fixed vector and, on the 64 dimensions unembed reads, a sine of the position (float32, so one
 row of d=2048 is the 8,192 bytes a real slice hands over).  The token stream is deterministic and
 depends on every layer and every position, so a chain that drops, repeats or reorders a

@@ -5,7 +5,7 @@
 
 Reads file names, sizes, .safetensors HEADERS and the small .json files.  Loads no weights,
 needs no MLX, takes a second or two.  Prints a summary and writes one file,
-~/swarm-results/draft-diagnose-<time>.json, to send back.  That file holds names, shapes
+~/gumi-results/draft-diagnose-<time>.json, to send back.  That file holds names, shapes
 and numbers only: no weights, no text, nothing about you or the machine but its platform.
 
 What it answers:
@@ -36,7 +36,7 @@ TEXT_KEYS = ("model_type", "hidden_size", "num_hidden_layers", "vocab_size", "ti
 
 
 def results_dir():
-    d = os.environ.get("SWARM_RESULTS_DIR") or os.path.expanduser("~/swarm-results")
+    d = os.environ.get("GUMI_RESULTS_DIR") or os.path.expanduser("~/gumi-results")
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -216,13 +216,13 @@ def diagnose(model_dir):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--model", default=os.environ.get("TARGET_MODEL"), help="model folder or org/name (default $TARGET_MODEL)")
-    ap.add_argument("--out", default=None, help="where to write the json (default ~/swarm-results)")
+    ap.add_argument("--out", default=None, help="where to write the json (default ~/gumi-results)")
     a = ap.parse_args()
     if not a.model:
-        ap.error("no model: pass --model <folder>, or set TARGET_MODEL (./swarm does)")
+        ap.error("no model: pass --model <folder>, or set TARGET_MODEL (./gumi does)")
     model_dir = a.model
     if not os.path.isdir(model_dir):
-        from swarmchain.text import resolve_model_dir
+        from gumichain.text import resolve_model_dir
         model_dir = resolve_model_dir(a.model)
     rep = diagnose(model_dir)
     path = a.out or os.path.join(results_dir(), "draft-diagnose-%s.json" % rep["time"])

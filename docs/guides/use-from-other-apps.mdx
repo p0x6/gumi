@@ -3,7 +3,7 @@ title: "Use it from other apps"
 description: "An OpenAI-compatible API on the first Mac."
 ---
 
-While `./swarm up` runs, the first Mac serves an API that most AI apps understand:
+While `./gumi up` runs, the first Mac serves an API that most AI apps understand:
 
 - **Address:** `http://127.0.0.1:8080/v1`
 - **Key:** none by default. If an app insists, type anything.
@@ -33,7 +33,7 @@ reply is `503` and says what is missing.
 Give each one a name, so they do not share memory:
 
 ```bash
--H 'X-Swarm-Session: my-conversation'
+-H 'X-Gumi-Session: my-conversation'
 ```
 
 The OpenAI `user` field works the same way.
@@ -45,7 +45,7 @@ This is plain, unencrypted HTTP. Do not do it on a network you do not trust.
 </Warning>
 
 ```bash
-./swarm up --api-host 0.0.0.0 --api-key CHOOSE_A_KEY
+./gumi up --api-host 0.0.0.0 --api-key CHOOSE_A_KEY
 ```
 
 Apps must then send `Authorization: Bearer CHOOSE_A_KEY`.

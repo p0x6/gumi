@@ -21,7 +21,7 @@ how often the right token is among the top k, the cost of one guess in ms, and t
 draft's extra weights take.  Chat and code are reported separately.  With --temperature the
 answer is sampled the way the chain samples and a guess counts when it is the SAMPLED token.
 
-Writes ~/swarm-results/draft-measure-<time>.json after every step: numbers only, no text
+Writes ~/gumi-results/draft-measure-<time>.json after every step: numbers only, no text
 and no token ids.  UNTESTED ON MLX: the first run on a Mac also tests this script and the
 engine's draft methods; if a step fails the file says which and why, and the rest still runs.
 """
@@ -52,7 +52,7 @@ CODE = ["Write a Python function that returns the n-th Fibonacci number iterativ
 
 
 def results_dir():
-    d = os.environ.get("SWARM_RESULTS_DIR") or os.path.expanduser("~/swarm-results")
+    d = os.environ.get("GUMI_RESULTS_DIR") or os.path.expanduser("~/gumi-results")
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -124,11 +124,11 @@ def main():
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
     if not a.model:
-        ap.error("no model: pass --model <folder>, or set TARGET_MODEL (./swarm does)")
+        ap.error("no model: pass --model <folder>, or set TARGET_MODEL (./gumi does)")
     if a.fake_mlx:
         sys.path.insert(0, FAKE_MLX)
-    from swarmchain import text as T
-    from swarmchain.draft import NGramDraft, expected_ms, spec_period
+    from gumichain import text as T
+    from gumichain.draft import NGramDraft, expected_ms, spec_period
 
     path = a.out or os.path.join(results_dir(), "draft-measure-%s.json" % time.strftime("%Y%m%d-%H%M%S"))
     R = Report(path)

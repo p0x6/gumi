@@ -1,12 +1,12 @@
 #!/bin/bash
-# Builds macapp/build/Swarm.app without opening Xcode.
-#   ./macapp/build.sh            (from the swarm folder, or from anywhere)
+# Builds macapp/build/Gumi.app without opening Xcode.
+#   ./macapp/build.sh            (from the gumi folder, or from anywhere)
 # Needs the Swift compiler and the macOS SDK that come with Xcode (or the command line tools).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PROJECT="$(cd "$HERE/.." && pwd)"
-APP="$HERE/build/Swarm.app"
+APP="$HERE/build/Gumi.app"
 
 say() { printf '%s\n' "$*"; }
 die() { printf '\nbuild.sh: %s\n' "$*" >&2; exit 1; }
@@ -19,7 +19,7 @@ SDK="$(xcrun --sdk macosx --show-sdk-path 2>/dev/null)" || die "the macOS SDK wa
 If Xcode was just installed or updated, open it once and accept the licence, or run:
     sudo xcodebuild -license accept"
 [[ -d "$SDK" ]] || die "the macOS SDK folder does not exist: $SDK"
-[[ -f "$PROJECT/swarm" ]] || say "Note: $PROJECT does not contain 'swarm'; the app will ask for the Swarm folder."
+[[ -f "$PROJECT/gumi" ]] || say "Note: $PROJECT does not contain 'gumi'; the app will ask for the Gumi folder."
 
 say "Swift:  $(swift --version 2>&1 | head -n 1)"
 say "SDK:    $SDK"
@@ -37,16 +37,16 @@ if ! swift build -c release --package-path "$HERE" 2>&1 | tee "$LOG"; then
 fi
 printf '%s' "$HERE" > "$HERE/.build/.built-at"
 BIN_DIR="$(swift build -c release --package-path "$HERE" --show-bin-path)"
-[[ -x "$BIN_DIR/Swarm" ]] || die "the compiler finished but $BIN_DIR/Swarm is missing."
+[[ -x "$BIN_DIR/Gumi" ]] || die "the compiler finished but $BIN_DIR/Gumi is missing."
 
 say "Assembling $APP"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN_DIR/Swarm" "$APP/Contents/MacOS/Swarm"
+cp "$BIN_DIR/Gumi" "$APP/Contents/MacOS/Gumi"
 cp "$HERE/Resources/Info.plist" "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
-# So the app finds the Swarm folder without asking (the app reads this key).
-plutil -replace SwarmProjectFolder -string "$PROJECT" "$APP/Contents/Info.plist"
+# So the app finds the Gumi folder without asking (the app reads this key).
+plutil -replace GumiProjectFolder -string "$PROJECT" "$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist" >/dev/null || die "the Info.plist is not valid."
 
 # Icon: optional. Any failure here only means the app has the generic icon.
@@ -76,4 +76,4 @@ say
 say "Built:  $APP"
 say "Open it with:"
 say "    open \"$APP\""
-say "A small icon appears at the right of the menu bar. To stop it, choose Quit Swarm from that menu."
+say "A small icon appears at the right of the menu bar. To stop it, choose Quit Gumi from that menu."

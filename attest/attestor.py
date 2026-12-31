@@ -115,7 +115,7 @@ class Policy:
                  expected_mdm=None, require_sip=True, require_secure_boot_full=True,
                  require_kext_restricted=False, max_age_s=300, allow_dev=False):
         self.roots = list(roots or [])                 # trusted root certificate PEMs
-        self.expected_app_id = expected_app_id         # e.g. "TEAMID.io.swarm.worker"
+        self.expected_app_id = expected_app_id         # e.g. "TEAMID.io.gumi.worker"
         self.expected_team_id = expected_team_id
         self.expected_mdm = expected_mdm               # expected MDM identity / org for the fleet
         self.require_sip = require_sip
@@ -303,7 +303,7 @@ class ManagedDeviceAttestor(Attestor):
         {"backend":"managed",
          "chain":[leaf_pem, intermediate_pem, ...],
          "assertion": {"sig": b64},
-         "device_id": "<swarmnet device id>",
+         "device_id": "<guminet device id>",
          "attested_at": epoch}
 
     verify():

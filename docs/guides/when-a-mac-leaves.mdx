@@ -9,7 +9,7 @@ The behaviour on this page has been tested in simulation. Tests on real Macs are
 
 ## What you will see
 
-| What happened | What the swarm does |
+| What happened | What the group does |
 |---|---|
 | Wi-Fi drops for a few seconds | The answer waits, shows "reconnecting", and carries on. Nothing is reloaded. |
 | A Mac is gone for more than about 15 seconds | Its layers go to the Macs that remain, and the answer continues. |
@@ -17,7 +17,7 @@ The behaviour on this page has been tested in simulation. Tests on real Macs are
 | Someone presses Ctrl-C, or their Mac needs its memory back | It says goodbye and hands over at once. |
 | Another Mac has a spare copy of the layers | It takes over after about 3 seconds. |
 | The Mac comes back | It is taken in again automatically. |
-| **The first Mac stops** | **Everything stops.** Run `./swarm up` there again and the others reconnect. |
+| **The first Mac stops** | **Everything stops.** Run `./gumi up` there again and the others reconnect. |
 
 An answer is never continued from wrong or missing data. If it cannot be continued correctly, it stops.
 
@@ -28,13 +28,13 @@ seconds of silence, depending on how steady its connection normally is. A refuse
 stopped, so that Mac counts as gone at once. A Mac likely to leave, for example on battery, is given less time.
 
 ```bash
-./swarm health
+./gumi health
 ```
 
 ## Go back to the simple rule
 
 ```bash
-./swarm up --old-timeouts
+./gumi up --old-timeouts
 ```
 
 Use this on the first Mac. Any Mac that is silent for a few seconds then counts as gone.

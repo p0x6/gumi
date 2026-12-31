@@ -3,12 +3,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "Swarm",
+    name: "Gumi",
     platforms: [.macOS(.v13)],
     targets: [
         .executableTarget(
-            name: "Swarm",
-            path: "Sources/Swarm"
+            name: "Gumi",
+            path: "Sources/Gumi"
         )
     ]
 )

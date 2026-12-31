@@ -1,17 +1,17 @@
 """Template for a real engine (MLX or anything else).  Used as:
 
-    python3 -m swarmchain worker --port 7001 --layers 0:8 \
+    python3 -m gumichain worker --port 7001 --layers 0:8 \
         --engine mlx --engine-module examples.template_engine --model /path/to/model
 
 The module must expose a class `Engine` (or name another with --engine-module pkg.mod:ClassName)
 with exactly the constructor and methods below.  Optionally it may expose `Tokenizer(model_path)`
-with encode(str) -> list[int] and decode(list[int]) -> str, which `swarmchain run` uses for --prompt.
+with encode(str) -> list[int] and decode(list[int]) -> str, which `gumichain run` uses for --prompt.
 
 This file is NOT an MLX implementation.  To keep the plug point testable without MLX it simply
 delegates to the numpy stand-in, converting at the boundary the way a real engine would.
 """
 import numpy as np
-from swarmchain.engine import StandInEngine
+from gumichain.engine import StandInEngine
 
 
 class Engine:

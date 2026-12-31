@@ -12,7 +12,7 @@ It measures the WHOLE model. A slice holding a fraction of the layers costs
 that fraction of every time and size printed; the ratios stay the same.
 
 NOT YET RUN ON A MAC: written against the mlx-lm API. Try it first with a
-small model (./swarm smoke).
+small model (./gumi smoke).
 """
 import argparse
 import json
@@ -65,7 +65,7 @@ def main():
     ap.add_argument("--contexts", type=int, nargs="*", default=[200, 1000, 5000])
     ap.add_argument("--steps", type=int, default=40, help="generation steps to time")
     ap.add_argument("--chunk", type=int, default=512, help="tokens per replay batch")
-    ap.add_argument("--out", default="~/swarm-results")
+    ap.add_argument("--out", default="~/gumi-results")
     args = ap.parse_args()
 
     import mlx.core as mx

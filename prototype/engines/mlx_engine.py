@@ -82,11 +82,11 @@ def _on_engine_thread(fn):
     WHY: in current mlx every Python thread gets its OWN default GPU stream
     (mlx/stream.cpp: default_stream_storage is thread_local), and mlx-lm's own
     server takes care to create, use and destroy the model and caches on one
-    thread (server.py `_generate`).  The swarmchain worker loads the engine on its
+    thread (server.py `_generate`).  The gumichain worker loads the engine on its
     main thread and then calls it from per-connection threads.  Whether that mix
     is safe could not be checked without a Mac, so the engine does not depend on
     it: every MLX call is marshalled to one dedicated thread.  Cost: one queue
-    hand-off per call.  Set SWARM_MLX_THREAD=0 to call MLX directly instead."""
+    hand-off per call.  Set GUMI_MLX_THREAD=0 to call MLX directly instead."""
     @functools.wraps(fn)
     def wrapper(self, *args, **kwargs):
         ex = getattr(self, "_exec", None)
@@ -178,7 +178,7 @@ class Engine:
         # start_profile) to accumulate seconds per phase; see slice_bench.py.
         self._prof = None
         self._prof_deep = False
-        if os.environ.get("SWARM_MLX_THREAD", "1") != "0":
+        if os.environ.get("GUMI_MLX_THREAD", "1") != "0":
             from concurrent.futures import ThreadPoolExecutor
             self._exec = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlx-engine")
             self._exec_thread = self._exec.submit(threading.current_thread).result()
@@ -196,7 +196,7 @@ class Engine:
         self._mx = mx
         self.model_path = Path(_resolve_model_path(model_path))
         self.layer_start = int(layer_start)
-        # layer_end=None means "to the last layer" (swarmchain convention, used by
+        # layer_end=None means "to the last layer" (gumichain convention, used by
         # `--layers 8:` and by reference_generate); resolved in _load_pruned.
         self.layer_end = None if layer_end is None else int(layer_end)
         self.max_snapshots = int(max_snapshots)
@@ -274,10 +274,10 @@ class Engine:
         return out
 
     def _write_stats(self, force: bool = False) -> None:
-        """If SWARM_ENGINE_STATS_DIR is set, keep <dir>/engine-<pid>.json current
+        """If GUMI_ENGINE_STATS_DIR is set, keep <dir>/engine-<pid>.json current
         (load time, weights bytes, MLX active/peak memory).  Numbers only: never
         token ids, hidden states or text.  At most twice a second."""
-        d = os.environ.get("SWARM_ENGINE_STATS_DIR")
+        d = os.environ.get("GUMI_ENGINE_STATS_DIR")
         now = time.time()
         if not d or (not force and now - self._stats_last < 0.5):
             return
@@ -387,7 +387,7 @@ class Engine:
             self.family = "hybrid"
         elif raw_type in PLAIN_MODEL_TYPES:
             self.family = "plain"
-        elif os.environ.get("SWARM_MLX_ALLOW_UNKNOWN") == "1":
+        elif os.environ.get("GUMI_MLX_ALLOW_UNKNOWN") == "1":
             self.family = "plain"  # checked structurally below
             print(f"[mlx_engine] WARNING: model_type '{raw_type}' is not one this adapter was "
                   "written against; treating it as a plain transformer.", file=sys.stderr)
@@ -395,7 +395,7 @@ class Engine:
             raise NotImplementedError(
                 f"model_type '{raw_type}' is neither a hybrid type {SUPPORTED_MODEL_TYPES} nor a "
                 f"plain transformer type {PLAIN_MODEL_TYPES} this adapter was written against. "
-                "Set SWARM_MLX_ALLOW_UNKNOWN=1 to try it as a plain transformer (works only if "
+                "Set GUMI_MLX_ALLOW_UNKNOWN=1 to try it as a plain transformer (works only if "
                 "Model.model has embed_tokens/layers/norm and every layer takes (h, mask, cache) "
                 "with a KVCache)."
             )
@@ -756,7 +756,7 @@ class Engine:
 
     @_on_engine_thread
     def forward_tokens(self, session: Session, token_ids, start_pos: int) -> np.ndarray:
-        """OPTIONAL boundary method (swarmchain's worker uses it when present): exactly
+        """OPTIONAL boundary method (gumichain's worker uses it when present): exactly
         forward(session, embed(token_ids), start_pos), as ONE trip to the engine thread
         instead of two.  Same calls, same conversions, so the same bits.
         UNTESTED ON REAL MLX (only against engines/fake_mlx)."""
@@ -894,7 +894,7 @@ class Engine:
 
     # ------------------------------------------- drafts for speculation
     #
-    # OPTIONAL capability (swarmchain coordinator Cfg.spec_hint; prototype/SPECULATION.md).
+    # OPTIONAL capability (gumichain coordinator Cfg.spec_hint; prototype/SPECULATION.md).
     # UNTESTED ON MLX: written from source like the rest of this file, exercised only
     # against engines/fake_mlx (bookkeeping: which hidden state, which token, which
     # position, trimming, lazy loading, name handling).  Nothing here is called unless a
@@ -1039,7 +1039,7 @@ class Engine:
         raw = {}
         for f in probe["files"]:
             raw.update(mx.load(str(self.model_path / f)))
-        shift = os.environ.get("SWARM_MTP_NORM_SHIFT")
+        shift = os.environ.get("GUMI_MTP_NORM_SHIFT")
         weights, info = _mtp_sanitize(raw, None if shift is None else shift == "1")
         from mlx.utils import tree_flatten
         want = dict(tree_flatten(mtp.parameters()))
@@ -1218,7 +1218,7 @@ MTP_SIDECARS = ("optiq/mtp.safetensors", "mtp.safetensors", "mtp/model.safetenso
 
 def _top_k(row, k):
     """(ids int64 [k], logits float32 [k]) of one logits row, most likely first, ties by
-    lower token id (the rule of swarmchain.text.top_k_of)."""
+    lower token id (the rule of gumichain.text.top_k_of)."""
     x = np.asarray(row).reshape(-1).astype(np.float32)
     k = int(min(max(1, k), x.size))
     part = np.argpartition(-x, k - 1)[:k] if k < x.size else np.arange(x.size)
@@ -1345,13 +1345,13 @@ def _mtp_sanitize(raw, norm_shift=None):
 
 
 def _resolve_model_path(model_path) -> str:
-    """A local folder as is; otherwise let swarmchain.text look in <bundle>/models and
+    """A local folder as is; otherwise let gumichain.text look in <bundle>/models and
     the Hugging Face cache (no network).  Falls back to the path unchanged."""
     p = str(model_path)
     if os.path.isfile(os.path.join(p, "config.json")):
         return p
     try:
-        from swarmchain.text import resolve_model_dir
+        from gumichain.text import resolve_model_dir
     except ImportError:
         return p
     try:
@@ -1361,12 +1361,12 @@ def _resolve_model_path(model_path) -> str:
 
 
 class Tokenizer:
-    """Optional plug-point class used by `python -m swarmchain run --prompt ...`:
+    """Optional plug-point class used by `python -m gumichain run --prompt ...`:
     encode(str) -> ids of the model's chat-templated prompt, decode(ids) -> str.
-    Needs swarmchain.text (so it is only usable from the prototype, not the kit)."""
+    Needs gumichain.text (so it is only usable from the prototype, not the kit)."""
 
     def __init__(self, model_path):
-        from swarmchain.text import ChatTokenizer
+        from gumichain.text import ChatTokenizer
         self._t = ChatTokenizer(_resolve_model_path(model_path))
 
     def encode(self, text):

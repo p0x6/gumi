@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""swarmnet tests.  Plain python3, no framework:  python3 tests/run_tests.py
+"""guminet tests.  Plain python3, no framework:  python3 tests/run_tests.py
 
 Everything runs on localhost with real TCP sockets and the real `openssl`
 tool.  The founder service and listeners run as threads here; the separate
-`python3 -m swarmnet demo` exercises the same paths with separate processes.
+`python3 -m guminet demo` exercises the same paths with separate processes.
 """
 import contextlib
 import hashlib
@@ -22,12 +22,12 @@ import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from swarmnet import discovery, enroll, pki, store, tls, wire          # noqa: E402
-from swarmnet.errors import Rejected, SwarmnetError                      # noqa: E402
-from swarmnet.founder import (Founder, FounderService, MAX_INVITE_FAILURES,   # noqa: E402
+from guminet import discovery, enroll, pki, store, tls, wire          # noqa: E402
+from guminet.errors import Rejected, GuminetError                      # noqa: E402
+from guminet.founder import (Founder, FounderService, MAX_INVITE_FAILURES,   # noqa: E402
                               b64d, b64e, decode_invite, encode_invite, enrol_mac)
 
-for var in ("SWARMNET_HOME", "SWARMNET_NETWORK"):
+for var in ("GUMINET_HOME", "GUMINET_NETWORK"):
     os.environ.pop(var, None)
 
 
@@ -36,7 +36,7 @@ class Env:
     """A throw-away founder (service on 127.0.0.1) plus any number of joiners."""
 
     def __init__(self, cert_days=7):
-        self.tmp = tempfile.mkdtemp(prefix="swarmnet-test-")
+        self.tmp = tempfile.mkdtemp(prefix="guminet-test-")
         self.closers = []
         self.founder = Founder.create("testnet", "founder", "127.0.0.1", 1,
                                       self.home("founder"), cert_days)
@@ -122,7 +122,7 @@ def mode(path):
 
 
 def edit_invite(invite, **changes):
-    d = json.loads(b64d(invite[len("swarmnet1:"):]))
+    d = json.loads(b64d(invite[len("guminet1:"):]))
     d.update(changes)
     return encode_invite(d)
 
@@ -145,7 +145,7 @@ def raw_enrol(env, invite, csr_sent, csr_for_mac=None, name="mallory", nonce_fro
     mac_csr = csr_for_mac or csr_sent
     try:
         csr_hash = hashlib.sha256(pki.pem_body_der(mac_csr, "CERTIFICATE REQUEST")).digest()
-    except SwarmnetError:
+    except GuminetError:
         csr_hash = b"\0" * 32
     fields = [inv["net"].encode(), inv["id"].encode(), server_nonce, client_nonce,
               hashlib.sha256(sock.getpeercert(True)).digest(), csr_hash, name.encode()]
@@ -227,15 +227,15 @@ def test_private_key_file_permissions(env):
     assert not os.path.exists(os.path.join(bob.dir, "ca")), "a member must not hold CA files"
     # A key file that others can read is refused, not silently used.
     os.chmod(bob.device_pem, 0o644)
-    raises(SwarmnetError, "readable by other users", tls.client_context, bob)
-    raises(SwarmnetError, "readable by other users", tls.server_context, bob)
+    raises(GuminetError, "readable by other users", tls.client_context, bob)
+    raises(GuminetError, "readable by other users", tls.server_context, bob)
 
 
 def test_expired_invite(env):
     inv = env.invite(ttl=1)
     time.sleep(2.1)
     # The joiner notices by itself...
-    raises(SwarmnetError, "expired", env.join, "bob", inv)
+    raises(GuminetError, "expired", env.join, "bob", inv)
     # ...and a joiner that lies about the expiry is refused by the founder.
     forged = edit_invite(inv, exp=int(time.time()) + 3600)
     raises(Rejected, "invite has expired", env.join, "bob", forged)
@@ -386,7 +386,7 @@ def test_member_cannot_relay_enrolment(env):
                         wire.send_msg(victim, hello)
                         wire.send_msg(up, wire.recv_msg(victim))
                         wire.send_msg(victim, wire.recv_msg(up))
-            except (SwarmnetError, OSError):
+            except (GuminetError, OSError):
                 pass
 
     t = threading.Thread(target=relay, daemon=True)
@@ -497,10 +497,10 @@ def test_revoked_certificate(env):
     # A revoked device cannot renew, and fetching the CRL does not help it.
     raises(Rejected, "revoked", enroll.renew, bob)
     # Carol cannot be talked back into the older list, nor into a list from another CA.
-    raises(SwarmnetError, "older than the current one", tls.install_crl, carol, old_crl)
+    raises(GuminetError, "older than the current one", tls.install_crl, carol, old_crl)
     other = Env()
     try:
-        raises(SwarmnetError, "not signed by this network", tls.install_crl, carol,
+        raises(GuminetError, "not signed by this network", tls.install_crl, carol,
                open(other.fnet.crl_pem).read())
     finally:
         other.close()
@@ -525,10 +525,10 @@ def test_revocation_list_fails_closed(env):
     assert talk(bob, port_f)[1].startswith(bob.device_id)
     # Missing: no context at all.
     os.unlink(bob.crl_pem)
-    raises(SwarmnetError, "cannot load identity", tls.server_context, bob)
-    raises(SwarmnetError, "cannot load identity", tls.client_context, bob)
+    raises(GuminetError, "cannot load identity", tls.server_context, bob)
+    raises(GuminetError, "cannot load identity", tls.client_context, bob)
     # Garbage is not installed.
-    raises(SwarmnetError, "", tls.install_crl, bob, "not a crl")
+    raises(GuminetError, "", tls.install_crl, bob, "not a crl")
 
 
 def test_renewal(env):
@@ -573,21 +573,21 @@ def test_discovery_is_only_a_hint(env):
     # Parsers, fed text laid out as Apple's dns-sd.c prints it.  SYNTHETIC input:
     # this was not captured from a Mac.
     browse = [
-        "Browsing for _swarmnet._tcp.local",
+        "Browsing for _guminet._tcp.local",
         "DATE: ---Tue 29 Dec 2026---",
         "17:01:02.123  ...STARTING...",
         "Timestamp     A/R    Flags  if Domain               Service Type         Instance Name",
-        "17:01:02.300  Add        3  14 local.               _swarmnet._tcp.      alice-0a1b2c3d",
-        "17:01:02.301  Add        2  14 local.               _swarmnet._tcp.      bob-99887766",
-        "17:01:03.000  Add        2  15 local.               _swarmnet._tcp.      bob-99887766",
-        "17:01:04.500  Rmv        0  14 local.               _swarmnet._tcp.      alice-0a1b2c3d",
+        "17:01:02.300  Add        3  14 local.               _guminet._tcp.      alice-0a1b2c3d",
+        "17:01:02.301  Add        2  14 local.               _guminet._tcp.      bob-99887766",
+        "17:01:03.000  Add        2  15 local.               _guminet._tcp.      bob-99887766",
+        "17:01:04.500  Rmv        0  14 local.               _guminet._tcp.      alice-0a1b2c3d",
     ]
     assert discovery.parse_browse(browse) == ["bob-99887766"]
     resolve = [
-        "Lookup bob-99887766._swarmnet._tcp.local",
+        "Lookup bob-99887766._guminet._tcp.local",
         "DATE: ---Tue 29 Dec 2026---",
         "17:01:05.000  ...STARTING...",
-        "17:01:05.120  bob-99887766._swarmnet._tcp.local. can be reached at Bobs-MacBook.local.:7444 (interface 14)",
+        "17:01:05.120  bob-99887766._guminet._tcp.local. can be reached at Bobs-MacBook.local.:7444 (interface 14)",
         " net=0123456789abcdef v=1",
     ]
     assert discovery.parse_resolve(resolve) == (
@@ -598,7 +598,7 @@ def test_discovery_is_only_a_hint(env):
     assert store.parse_hostport("10.0.0.2:7444") == ("10.0.0.2", 7444)
     assert store.parse_hostport("[fe80::1%en5]:7444") == ("fe80::1%en5", 7444)
     assert store.format_hostport("fe80::1%en5", 7444) == "[fe80::1%en5]:7444"
-    raises(SwarmnetError, "host:port", store.parse_hostport, "nonsense")
+    raises(GuminetError, "host:port", store.parse_hostport, "nonsense")
     # Static peers file plus explicit peers; duplicates removed.
     bob = env.join("bob")
     port_f, _ = env.echo(env.fnet)
@@ -685,19 +685,19 @@ def test_large_binary_payload(env):
 
 def test_founder_only_operations(env):
     bob = env.join("bob")
-    raises(SwarmnetError, "does not hold the network CA key", Founder, bob)
-    raises(SwarmnetError, "already exists", Founder.create, "testnet", "x", "127.0.0.1", 1,
+    raises(GuminetError, "does not hold the network CA key", Founder, bob)
+    raises(GuminetError, "already exists", Founder.create, "testnet", "x", "127.0.0.1", 1,
            env.home("founder"))
-    raises(SwarmnetError, "already a member", env.join, "bob")
-    raises(SwarmnetError, "no single device", env.founder.revoke, "nobody")
-    raises(SwarmnetError, "name must be", env.join, "Bad Name!")
-    raises(SwarmnetError, "not a swarmnet invite", enroll.join, "hello", "x", env.home("x"))
+    raises(GuminetError, "already a member", env.join, "bob")
+    raises(GuminetError, "no single device", env.founder.revoke, "nobody")
+    raises(GuminetError, "name must be", env.join, "Bad Name!")
+    raises(GuminetError, "not a guminet invite", enroll.join, "hello", "x", env.home("x"))
 
 
 def test_signed_role_list(env):
     """Roles come from the founder's signed list: distributed with the revocation list, verified
     against the pinned CA, never rolled back, never accepted from anyone else, gone on revoke."""
-    from swarmnet import roles
+    from guminet import roles
     bob = env.join("bob")
     assert roles.read(bob) == (0, {}) and not roles.RoleView(bob).has(bob.device_id, "coordinator")
     env.founder.set_roles("bob", ["coordinator", "client"])
@@ -715,23 +715,23 @@ def test_signed_role_list(env):
     doc["roles"][carol.device_id] = ["coordinator"]
     doc["version"] += 5
     forged = json.dumps({"payload": json.dumps(doc), "sig": d["sig"]})
-    raises(SwarmnetError, "not signed by this network", roles.install, bob, forged)
+    raises(GuminetError, "not signed by this network", roles.install, bob, forged)
     key, _ = device_parts(carol)
     payload = json.dumps(doc)
     sig = pki._with_temp(key, lambda kf: pki.openssl(["dgst", "-sha256", "-sign", kf], input=payload.encode())[0])
     import base64
     own = json.dumps({"payload": payload, "sig": base64.b64encode(sig).decode()})
-    raises(SwarmnetError, "not signed by this network", roles.install, bob, own)
-    raises(SwarmnetError, "malformed", roles.install, bob, "{}")
+    raises(GuminetError, "not signed by this network", roles.install, bob, own)
+    raises(GuminetError, "malformed", roles.install, bob, "{}")
     # a list from another network's CA is refused
     other = Founder.create("othernet", "x", "127.0.0.1", 1, env.home("other"))
     other.set_roles(other.net.device_id, ["coordinator"])
-    raises(SwarmnetError, "", roles.install, bob, roles.blob(other.net))
+    raises(GuminetError, "", roles.install, bob, roles.blob(other.net))
     # no rollback to a list that predates a change
     env.founder.set_roles("bob", ["client"])
     enroll.sync(bob)
     assert not view.has(bob.device_id, "coordinator") and view.has(bob.device_id, "client")
-    raises(SwarmnetError, "older than the current", roles.install, bob, v1)
+    raises(GuminetError, "older than the current", roles.install, bob, v1)
     assert roles.install(carol, roles.blob(bob)) is True         # any member may relay the current list
     assert not roles.RoleView(carol).has(bob.device_id, "coordinator")
     # a corrupted file on disk counts as no roles at all (fail closed)
@@ -741,7 +741,7 @@ def test_signed_role_list(env):
     # revoking a device removes its roles
     env.founder.revoke("bob")
     assert bob.device_id not in env.founder.roles()
-    raises(SwarmnetError, "revoked", env.founder.set_roles, "bob", ["coordinator"])
+    raises(GuminetError, "revoked", env.founder.set_roles, "bob", ["coordinator"])
 
 
 # ----------------------------------------------------------------- runner --

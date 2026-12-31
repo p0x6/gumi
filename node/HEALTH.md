@@ -1,24 +1,24 @@
 # Health checks, retries and resume
 
 How the coordinator decides that a Mac is slow, unreachable or gone, and what it does about it.
-Code: `swarmnode/health.py` (the judge), `chain.py` (what a conversation does), `service.py`
+Code: `guminode/health.py` (the judge), `chain.py` (what a conversation does), `service.py`
 (links, planner, engine check), `worker.py` (the other end). Steps for two real Macs: `TRY-IT.md`.
 
 ## Before
 
-(As of commit eb7a9b8. `./swarm up --old-timeouts` still behaves this way.)
+(As of commit eb7a9b8. `./gumi up --old-timeouts` still behaves this way.)
 
 **Who watches whom.** Only the coordinator watches. There were two independent clocks:
 
 | clock | constant | default | effect when it runs out |
 |---|---|---|---|
-| ping on each Mac's standing link | `SWARM_PING_S` | 1 s | sends a ping |
-| silence on the standing link | `SWARM_LINK_DEAD_S` | 6 s | link closed: "disconnected (no answer for 6 s)" |
-| silence on a conversation's own connection while a reply is owed | `SWARM_DETECT_MS` | 5000 ms (1000 stand-in) | the worker is dropped from the chain |
-| a slice with no worker | `SWARM_GRACE_S` | 2 s (+3 s while a dial is in flight) | `NeedReplan` |
+| ping on each Mac's standing link | `GUMI_PING_S` | 1 s | sends a ping |
+| silence on the standing link | `GUMI_LINK_DEAD_S` | 6 s | link closed: "disconnected (no answer for 6 s)" |
+| silence on a conversation's own connection while a reply is owed | `GUMI_DETECT_MS` | 5000 ms (1000 stand-in) | the worker is dropped from the chain |
+| a slice with no worker | `GUMI_GRACE_S` | 2 s (+3 s while a dial is in flight) | `NeedReplan` |
 | links asked "still there?" before planning | `Service._probe` | 1.5 s | silent ones left out for 5 s |
-| no progress at all in a step | `SWARM_HANG_S` | 120 s (20 stand-in) | `Hang`, then a re-plan |
-| layout must be quiet before planning | `SWARM_SETTLE_S` | 2 s | |
+| no progress at all in a step | `GUMI_HANG_S` | 120 s (20 stand-in) | `Hang`, then a re-plan |
+| layout must be quiet before planning | `GUMI_SETTLE_S` | 2 s | |
 | dial of a data connection / hello | `_dial`, `hello_s` | 3 s / 5 s | retried every `rejoin_s` = 1 s |
 
 While a worker computes it sends `busy` every 50 ms, so a long prompt is not silence.
@@ -42,7 +42,7 @@ slice to a spare first, or raises `NeedReplan(leaving)` at once. This path neede
 left in the middle of the answer ..." and "Back after N s ...", or an error if the remaining Macs
 could not hold the model.
 
-**An engine that hangs while the process lives** kept sending `busy`, so only `SWARM_HANG_S` caught
+**An engine that hangs while the process lives** kept sending `busy`, so only `GUMI_HANG_S` caught
 it, and the hung process was then offered the same layers again.
 
 ## Now
@@ -88,7 +88,7 @@ rest of the code asks it. Two processes run per Mac; people see the worse of the
   the coordinator's own attempts have failed too. One "yes": no change. A helper only says yes or no;
   its being refused is a "no". With two Macs this step does not exist.
 - *The coordinator itself was not running* for more than 1 s (asleep, suspended): that time is not
-  counted, neither as a Mac's silence nor as "no progress" of a step (`SWARM_HANG_S`). A quarter of a second
+  counted, neither as a Mac's silence nor as "no progress" of a step (`GUMI_HANG_S`). A quarter of a second
   of each such pause does count, so that being held up again and again cannot hide a dead Mac.
 
 **A connection that ended while nothing was being answered** (between questions, or the anchor
@@ -106,8 +106,8 @@ holds nothing.
 **Is the engine working? OFF by default: this has never run on real MLX.** Two ways to switch it on:
 
 - `probe_observe` = 1: the checks run (every `probe_s`, or every 15 s) and nothing is ever done about
-  them. Every one is written to `~/.swarm/run/engine-check.log` on the first Mac with how long it
-  took, and what would have been done; the numbers are also in `./swarm health --json`
+  them. Every one is written to `~/.gumi/run/engine-check.log` on the first Mac with how long it
+  took, and what would have been done; the numbers are also in `./gumi health --json`
   (`engine_check`). Start with this.
 - `probe_s` = 15 (and `probe_observe` 0): the same, and a stuck worker is told to exit; its node starts another.
 
@@ -132,8 +132,8 @@ over the standing link, and never with `--insecure`.
 
 ### Settings
 
-`"health": {"grace_s": 20}` in `~/.swarm/settings.json` on the first Mac, or `SWARM_HEALTH_GRACE_S=20`.
-Read when `up` starts. `./swarm up --old-timeouts` (or `SWARM_OLD_TIMEOUTS=1`, or
+`"health": {"grace_s": 20}` in `~/.gumi/settings.json` on the first Mac, or `GUMI_HEALTH_GRACE_S=20`.
+Read when `up` starts. `./gumi up --old-timeouts` (or `GUMI_OLD_TIMEOUTS=1`, or
 `"old_timeouts": true`) switches all of it off. A value that makes no sense (zero, negative, not a
 number, a lower bound above its upper bound) is not used, and `up` says so; 0 is allowed for
 `probe_s`, `probe_observe` and `rejoin_wait_s`.
@@ -159,15 +159,15 @@ AWDL on; a token step is about 35 ms.
 
 ### What you can look at
 
-`./swarm health` (state, last heard, jitter, limits, layouts rebuilt), the `health` column of
-`./swarm status`, the dashboard's Network tab, `nodes[].health` in the control API.
+`./gumi health` (state, last heard, jitter, limits, layouts rebuilt), the `health` column of
+`./gumi status`, the dashboard's Network tab, `nodes[].health` in the control API.
 
 History: one `blip` record per incident and Mac: device id, start, `duration_s`, `deepest`, `cause`,
 `outcome` (`resumed`, `failed_over`, `replanned`, or `gone`: it went and nothing had to be or could
 be done), `tokens_replayed` (positions computed again anywhere, also by a spare that got ready and
 was not needed). A Mac whose standing link was fine but whose connection for a conversation could not
 be brought back is recorded as `gone`, `replanned` too. No text, no addresses. `--no-history` switches it off with the rest.
-`./swarm history` sums them up under "Short interruptions".
+`./gumi history` sums them up under "Short interruptions".
 
 ## What is NOT proven, or not covered
 
@@ -180,7 +180,7 @@ be brought back is recorded as `gone`, `replanned` too. No text, no addresses. `
   its network off, and has to rejoin it within the 15 s after waking.
 - The engine check has run on the stand-in engine and the numpy fake of MLX only.
   While it is off, an engine that hangs in a living process is noticed only during an answer, after
-  `SWARM_HANG_S` (120 s) without progress, and may then be offered the same layers again, as before.
+  `GUMI_HANG_S` (120 s) without progress, and may then be offered the same layers again, as before.
 - A Mac that vanishes, silently or by closing its connections, with no spare, is replaced after 15 s
   (8 with a third Mac on the same network, 9 at risk of leaving). With
   `--old-timeouts` it is about 7 to 10 s of silence, and a reset costs the slice at once. That is the

@@ -511,7 +511,7 @@ def main():
     ap.add_argument("--work-hours", default="8-19", help="working hours, default 8-19")
     ap.add_argument("--more-minutes", type=float, default=15, help="look-ahead for the keep-going check")
     ap.add_argument("--label", default="", help="name for this Mac, e.g. laptop-3 (the host name is not recorded)")
-    ap.add_argument("--out", default="~/swarm-results")
+    ap.add_argument("--out", default="~/gumi-results")
     args = ap.parse_args()
     try:
         lo, hi = [int(x) for x in args.work_hours.split("-")]

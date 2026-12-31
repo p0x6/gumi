@@ -7,8 +7,8 @@ SleepWatcher, the sleep hold, the AWDL helper and route lookup) has still never 
 here, untested. Nothing has been tried with a real model: "unload" on the stand-in drops numpy
 arrays, not Metal buffers.
 
-    python3 -m swarmchain supervised -- --port 7001 --layers 0:6            # a Mac: live guard (UNTESTED)
-    python3 -m swarmchain supervised --trace docked --trace-start 391 -- --port 7001 --layers 0:6   # any OS
+    python3 -m gumichain supervised -- --port 7001 --layers 0:6            # a Mac: live guard (UNTESTED)
+    python3 -m gumichain supervised --trace docked --trace-start 391 -- --port 7001 --layers 0:6   # any OS
 
 ## What the guard gives you
 
@@ -17,7 +17,7 @@ from guard import GuardConfig
 from guard.runner import GuardRunner
 from guard import macos                      # Mac only
 
-cfg = GuardConfig.load()                     # ~/.swarm/guard.json overrides
+cfg = GuardConfig.load()                     # ~/.gumi/guard.json overrides
 runner = GuardRunner(cfg, macos.LiveSampler(cfg))
 runner.subscribe(on_event)                   # or: runner.events.get()  (queue.Queue)
 policy = macos.SleepPolicy(runner.on_will_sleep, runner.on_wake, cfg.handoff_window_s,
@@ -51,7 +51,7 @@ Pure form for tests: `state, events = guard.decide(state, sample, cfg)`.
 
 ## What is implemented, and where
 
-The guard runs in a small supervisor process, `prototype/swarmchain/supervised.py`
+The guard runs in a small supervisor process, `prototype/gumichain/supervised.py`
 (standard library only). It starts the worker as a child and drives it through JSON lines
 on the child's stdin (`worker --ctl-stdin --start-unloaded`); the child answers on stdout.
 If the supervisor dies, the worker exits. The same hooks are plain methods on `Worker` for

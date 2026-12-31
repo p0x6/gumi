@@ -41,7 +41,7 @@ def run_one(family, tmp):
         print("  %s %-62s %s" % ("PASS" if cond else "FAIL", name, extra))
 
     path = make_fake_model(os.path.join(tmp, family), family, tokenizer_from=None)
-    os.environ["SWARM_ENGINE_STATS_DIR"] = tmp
+    os.environ["GUMI_ENGINE_STATS_DIR"] = tmp
     model, _ = mlx_lm.load(path)
     n = len(model.layers)
     prompt = [5, 17, 200, 3, 99, 250, 7]
@@ -184,14 +184,14 @@ def run_one(family, tmp):
     mlx_engine.Engine._run = orig
     check("%s 6 caller threads -> one engine thread" % tag, not errs and len(seen) == 1
           and next(iter(seen)).startswith("mlx-engine"), "%s %s" % (sorted(seen), errs[:1]))
-    os.environ["SWARM_MLX_THREAD"] = "0"
+    os.environ["GUMI_MLX_THREAD"] = "0"
     e0 = Engine(path, 0, None)
     s0 = e0.new_session()
     o0 = e0.forward(s0, e0.embed(prompt), 0)
     sx = eng.new_session()
-    check("%s SWARM_MLX_THREAD=0 gives the same result" % tag, e0._exec is None
+    check("%s GUMI_MLX_THREAD=0 gives the same result" % tag, e0._exec is None
           and np.array_equal(o0, eng.forward(sx, eng.embed(prompt), 0)))
-    del os.environ["SWARM_MLX_THREAD"]
+    del os.environ["GUMI_MLX_THREAD"]
     stats = json.load(open(os.path.join(tmp, "engine-%d.json" % os.getpid())))
     check("%s stats file: numbers only" % tag, stats["family"] == family and stats["load_seconds"] >= 0
           and stats["weights_nbytes"] > 0 and set(stats) <= {

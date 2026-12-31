@@ -3,11 +3,11 @@
 mutual TLS on localhost) driven only through the commands a person types.
 
     python3 node/tests/run_tests.py             # everything (several minutes)
-    python3 node/tests/run_tests.py --fast      # the subset wired into ./swarm test (under a minute)
+    python3 node/tests/run_tests.py --fast      # the subset wired into ./gumi test (under a minute)
     python3 node/tests/run_tests.py --only kill # tests whose name contains "kill"
     python3 node/tests/run_tests.py --list
 
-What is NOT real here: the model (swarmchain's stand-in engine, and the MLX engine code
+What is NOT real here: the model (gumichain's stand-in engine, and the MLX engine code
 against the numpy fake of mlx), the owner guard's readings (a fixed, always-eligible source)
 and the firewall (a switch that stops a virtual Mac from accepting connections).
 """
@@ -26,8 +26,8 @@ import vmac                                                # noqa: E402
 from vmac import World, Failed, MODEL                      # noqa: E402
 
 import numpy as np                                         # noqa: E402
-from swarmchain.engine import reference_generate, StandInEngine   # noqa: E402
-from swarmchain import text as T                           # noqa: E402
+from gumichain.engine import reference_generate, StandInEngine   # noqa: E402
+from gumichain import text as T                           # noqa: E402
 
 TESTS = []
 FAST = set()
@@ -136,10 +136,10 @@ def two_macs_join_up_chat(c):
         c.ok(nb["mem_offered"] == 9000 and nb["mem_used"] == 6000 and nb["rtt_ms"] is not None and nb["stage"] == 0,
              "status has memory used/offered, round trip and guard stage per Mac", nb)
         c.ok(st["secure"] is True, "links are mutual TLS by default")
-        r = a.chat("hello swarm", "--temperature", 0, "--max-tokens", 40)
-        c.ok(r.get("ids") == ref_greedy("hello swarm", 40), "one-shot chat (greedy) == single-process reference",
+        r = a.chat("hello gumi", "--temperature", 0, "--max-tokens", 40)
+        c.ok(r.get("ids") == ref_greedy("hello gumi", 40), "one-shot chat (greedy) == single-process reference",
              r.get("error") or r.get("ids"))
-        c.ok(r.get("prompt_ids") == prompt_ids("hello swarm") and r.get("completion_tokens") == 40 and r.get("tok_s"),
+        c.ok(r.get("prompt_ids") == prompt_ids("hello gumi") and r.get("completion_tokens") == 40 and r.get("tok_s"),
              "the answer comes with token counts and tokens/s")
         a.read_control()
         code, cst = a.ctl("GET", "/api/status")
@@ -150,7 +150,7 @@ def two_macs_join_up_chat(c):
              "exactly one request and one reply per token on each slice's connection (reverse-attached, mutual TLS)", fr)
         c.ok(len(tm) == 2 and tm[1]["name"] == "mac-b" and all(k in tm[1] for k in ("round_trip_ms", "engine_ms", "link_and_framing_ms")),
              "the answer comes with the per-slice split: round trip, model, link and framing", tm)
-        p = a.run("chat", "hello swarm", "--temperature", 0, "--max-tokens", 10)
+        p = a.run("chat", "hello gumi", "--temperature", 0, "--max-tokens", 10)
         saved = re.search(r"numbers saved in (\S+)", p.stderr)
         blob = open(saved.group(1)).read() if saved else ""
         c.ok("per token: mac-a (layers 0–6): round trip" in p.stderr and "link and framing" in p.stderr,
@@ -165,8 +165,8 @@ def two_macs_join_up_chat(c):
         end = time.time() + 10
         while time.time() < end and "error" in r:
             time.sleep(0.3)
-            r = b.chat("hello swarm", "--temperature", 0, "--max-tokens", 8)
-        c.ok(p.returncode == 0 and r.get("ids") == ref_greedy("hello swarm", 8),
+            r = b.chat("hello gumi", "--temperature", 0, "--max-tokens", 8)
+        c.ok(p.returncode == 0 and r.get("ids") == ref_greedy("hello gumi", 8),
              "`role mac-b worker,client` lets it chat, without restarting anything", (p.stderr, r))
         p = a.run("up")
         c.ok(p.returncode == 5 and "already running" in p.stdout, "a second `up` in the same home is refused", p.stdout + p.stderr)
@@ -184,8 +184,8 @@ def two_macs_join_up_chat(c):
         c.ok(code == 503 and "Not enough memory" in body["error"]["message"], "the HTTP endpoint answers 503 with the reason", (code, body))
         b.up()
         st = w.wait_status(a, serving(2, 2), what="serving again after the Mac returned")
-        r = a.chat("hello swarm", "--temperature", 0, "--max-tokens", 40)
-        c.ok(r.get("ids") == ref_greedy("hello swarm", 40), "the returned Mac is used again and the answer is right")
+        r = a.chat("hello gumi", "--temperature", 0, "--max-tokens", 40)
+        c.ok(r.get("ids") == ref_greedy("hello gumi", 40), "the returned Mac is used again and the answer is right")
         pids = a.pids() + b.pids()
         c.ok(a.stop() == 0 and "nothing is left running" in a.output(), "Ctrl-C on the coordinator exits cleanly")
         b.stop()
@@ -212,7 +212,7 @@ def firewalled_first_mac(c):
             if not line:
                 break
             lines.append(line)
-            m = re.search(r"\./swarm admit (\S+)", line)
+            m = re.search(r"\./gumi admit (\S+)", line)
             if m:
                 addr = m.group(1)
         c.ok(addr is not None and any("Could not reach the first Mac" in x for x in lines),
@@ -271,7 +271,7 @@ def blackhole_firewall_times_out(c):
             line = j.stdout.readline()
             if not line:
                 break
-            m = re.search(r"\./swarm admit (\S+)", line)
+            m = re.search(r"\./gumi admit (\S+)", line)
             if m:
                 addr = m.group(1)
         c.ok(addr is not None, "join gives up on a silent first Mac by itself (%.0f s) and waits to be dialled" % (time.time() - t0))
@@ -281,7 +281,7 @@ def blackhole_firewall_times_out(c):
         b.up()
         st = w.wait_status(b, serving(2, 2), what="serving on two Macs")
         c.ok(a.chat("drop", "--temperature", 0, "--max-tokens", 20).get("ids") == ref_greedy("drop", 20),
-             "the swarm works with the coordinator behind a silent firewall")
+             "the group works with the coordinator behind a silent firewall")
     finally:
         w.close()
 
@@ -312,7 +312,7 @@ def three_macs_plan_and_spare(c):
 
 
 def api_chat(mac, messages, **kw):
-    body = dict(messages=messages, swarm_return_ids=True, temperature=0, max_tokens=24, user="t1")
+    body = dict(messages=messages, gumi_return_ids=True, temperature=0, max_tokens=24, user="t1")
     body.update(kw)
     code, r = mac.http("POST", "/v1/chat/completions", body)
     if code != 200:
@@ -332,20 +332,20 @@ def multi_turn_prefix_reuse(c):
         b = w.join(a, "mac-b", 9000)
         b.up()
         w.wait_status(a, serving(2, 2), what="serving")
-        m1 = [{"role": "user", "content": "Tell me about swarms."}]
+        m1 = [{"role": "user", "content": "Tell me about groups."}]
         r1 = api_chat(a, m1)
-        p1, g1 = r1["swarm"]["prompt_token_ids"], r1["swarm"]["token_ids"]
+        p1, g1 = r1["gumi"]["prompt_token_ids"], r1["gumi"]["token_ids"]
         c.ok(g1 == reference_generate(p1, 24, MODEL) and r1["usage"]["prompt_tokens_details"]["cached_tokens"] == 0,
              "turn 1 == reference, nothing re-used")
-        s1 = int(r1["swarm"]["worker_steps"]["0"])
+        s1 = int(r1["gumi"]["worker_steps"]["0"])
         m2 = m1 + [{"role": "assistant", "content": r1["choices"][0]["message"]["content"]},
                    {"role": "user", "content": "And bees?"}]
         r2 = api_chat(a, m2)
-        p2, g2 = r2["swarm"]["prompt_token_ids"], r2["swarm"]["token_ids"]
+        p2, g2 = r2["gumi"]["prompt_token_ids"], r2["gumi"]["token_ids"]
         cached = r2["usage"]["prompt_tokens_details"]["cached_tokens"]
         c.ok(p2[:len(p1) + len(g1)] == p1 + g1, "turn 2's prompt begins with exactly the tokens the chain already holds")
         c.ok(cached == len(p1) + len(g1) - 1, "turn 2 re-uses everything already computed (%d of %d prompt tokens)" % (cached, len(p2)))
-        s2 = int(r2["swarm"]["worker_steps"]["0"])
+        s2 = int(r2["gumi"]["worker_steps"]["0"])
         new = len(p2) - cached + len(g2) - 1
         c.ok(s2 - s1 == new and new < len(p2),
              "the first slice's worker computed only the new positions in turn 2 (%d, not %d)" % (s2 - s1, len(p2) + len(g2) - 1))
@@ -353,13 +353,13 @@ def multi_turn_prefix_reuse(c):
         # an edit early in the history: roll back to the common prefix
         m3 = [{"role": "user", "content": "Tell me about swans."}]
         r3 = api_chat(a, m3)
-        p3 = r3["swarm"]["prompt_token_ids"]
+        p3 = r3["gumi"]["prompt_token_ids"]
         common = len(os.path.commonprefix([bytes(x % 256 for x in p3), bytes(x % 256 for x in p2)]))
         c.ok(r3["usage"]["prompt_tokens_details"]["cached_tokens"] == common and common < len(p3),
              "an edited conversation re-uses the common prefix only (%d tokens)" % common, r3["usage"])
-        c.ok(r3["swarm"]["token_ids"] == reference_generate(p3, 24, MODEL), "the answer after a rollback == reference")
+        c.ok(r3["gumi"]["token_ids"] == reference_generate(p3, 24, MODEL), "the answer after a rollback == reference")
         r4 = api_chat(a, m3)
-        c.ok(r4["swarm"]["token_ids"] == r3["swarm"]["token_ids"] and
+        c.ok(r4["gumi"]["token_ids"] == r3["gumi"]["token_ids"] and
              r4["usage"]["prompt_tokens_details"]["cached_tokens"] == len(p3),
              "asking the same again re-uses the whole prompt and gives the same answer", r4["usage"])
         # the interactive chat, driven through its standard input
@@ -377,7 +377,7 @@ def multi_turn_prefix_reuse(c):
 @test(fast=True)
 def openai_endpoint(c):
     """The HTTP endpoint: models, non-stream, stream, usage, stop, errors, API key, busy, hang-up."""
-    w = World(env={"SWARM_TEST_HOP_MS": "3"})
+    w = World(env={"GUMI_TEST_HOP_MS": "3"})
     try:
         a = w.found("mac-a", 20000)
         a.up_args = ["--api-key", "sekret"]
@@ -395,14 +395,14 @@ def openai_endpoint(c):
         w.wait_status(a, serving(1, 1), what="serving")
         msgs = [{"role": "user", "content": "Say something."}]
         code, r = a.http("POST", "/v1/chat/completions", dict(model=mid, messages=msgs, temperature=0, max_tokens=20,
-                                                               swarm_return_ids=True))
+                                                               gumi_return_ids=True))
         ok = code == 200 and r["object"] == "chat.completion" and r["choices"][0]["message"]["role"] == "assistant" \
             and r["choices"][0]["finish_reason"] == "length" and r["usage"]["completion_tokens"] == 20 \
             and r["usage"]["total_tokens"] == r["usage"]["prompt_tokens"] + 20
         c.ok(ok, "non-streaming answer has the OpenAI shape, max_tokens honoured", (code, r))
         text = r["choices"][0]["message"]["content"] if code == 200 else ""
-        ids = r["swarm"]["token_ids"] if code == 200 else []
-        c.ok(ids == reference_generate(r["swarm"]["prompt_token_ids"], 20, MODEL), "temperature 0 == greedy reference")
+        ids = r["gumi"]["token_ids"] if code == 200 else []
+        c.ok(ids == reference_generate(r["gumi"]["prompt_token_ids"], 20, MODEL), "temperature 0 == greedy reference")
         code, chunks, raw = a.sse(dict(messages=msgs, temperature=0, max_tokens=20, stream_options={"include_usage": True}))
         body = [x for x in chunks if x != "[DONE]"]
         streamed = "".join(x["choices"][0]["delta"].get("content", "") for x in body if x.get("choices"))
@@ -419,15 +419,15 @@ def openai_endpoint(c):
         c.ok(code == 200 and r["choices"][0]["message"]["content"] == text[:text.find(stop)] and
              r["choices"][0]["finish_reason"] == "stop", "`stop` cuts the answer before the stop string", (r, text, stop))
         # seed: same seed same answer, different seed different answer (temperature > 0)
-        q = dict(messages=msgs, temperature=1.0, top_p=0.9, max_tokens=30, swarm_return_ids=True)
+        q = dict(messages=msgs, temperature=1.0, top_p=0.9, max_tokens=30, gumi_return_ids=True)
         x1 = a.http("POST", "/v1/chat/completions", dict(q, seed=11))[1]
         x2 = a.http("POST", "/v1/chat/completions", dict(q, seed=11))[1]
         x3 = a.http("POST", "/v1/chat/completions", dict(q, seed=12))[1]
-        if "swarm" not in x1:
+        if "gumi" not in x1:
             raise Failed("sampled request failed: %s" % (x1,))
-        c.ok(x1["swarm"]["token_ids"] == x2["swarm"]["token_ids"] != x3["swarm"]["token_ids"],
+        c.ok(x1["gumi"]["token_ids"] == x2["gumi"]["token_ids"] != x3["gumi"]["token_ids"],
              "`seed`: same seed, same answer; another seed, another answer")
-        c.ok(x1["swarm"]["token_ids"] == ref_sampled(x1["swarm"]["prompt_token_ids"], 30, 1.0, 0.9, 11, 64),
+        c.ok(x1["gumi"]["token_ids"] == ref_sampled(x1["gumi"]["prompt_token_ids"], 30, 1.0, 0.9, 11, 64),
              "sampled answer == the reference sampler restricted to the same top-64")
         # errors
         code, r = a.http("POST", "/v1/chat/completions", b"{not json")
@@ -442,7 +442,7 @@ def openai_endpoint(c):
         c.ok(code == 404, "unknown path: 404", (code, r))
         code, r = a.http("GET", "/health")
         c.ok(code == 200 and r["serving"] is True, "/health", (code, r))
-        # a client that hangs up mid-stream: the generation stops, the swarm is free again
+        # a client that hangs up mid-stream: the generation stops, the group is free again
         t0 = time.time()
         code, chunks, raw = a.sse(dict(messages=msgs, temperature=0, max_tokens=3000), hangup_after=12)
         st = w.wait_status(a, lambda s: not s["busy"], timeout=8, what="idle after the client hung up")
@@ -497,12 +497,12 @@ def concurrent_conversations(c):
     state is forgotten least-recently-used first when more are kept than allowed."""
     w = World()
     try:
-        a = w.found("mac-a", 8000, SWARM_MAX_KEPT_CONVERSATIONS=5)
+        a = w.found("mac-a", 8000, GUMI_MAX_KEPT_CONVERSATIONS=5)
         a.up()
-        b = w.join(a, "mac-b", 9000, SWARM_TEST_COMPUTE_MS=2)     # a slow second slice: the answers must overlap
+        b = w.join(a, "mac-b", 9000, GUMI_TEST_COMPUTE_MS=2)     # a slow second slice: the answers must overlap
         b.up()
         w.wait_status(a, serving(2, 2), what="serving")
-        qs = ["Tell me about swarms.", "What is a bee?", "Count to ten slowly.", "Why is the sky blue?"]
+        qs = ["Tell me about groups.", "What is a bee?", "Count to ten slowly.", "Why is the sky blue?"]
         seeds = [None, 5, None, 9]
 
         def ask(i, msgs, n=40):
@@ -512,18 +512,18 @@ def concurrent_conversations(c):
             return api_chat(a, msgs, **kw)
 
         def solo(i, r, n=40):
-            p = r["swarm"]["prompt_token_ids"]
+            p = r["gumi"]["prompt_token_ids"]
             return reference_generate(p, n, MODEL) if seeds[i] is None else ref_sampled(p, n, 1.0, 0.9, seeds[i], 64)
         m = [[{"role": "user", "content": q}] for q in qs]
         r1 = together([lambda i=i: ask(i, m[i]) for i in range(4)])
         bad = [x for x in r1 if isinstance(x, Exception)]
         if bad:
             raise Failed("a concurrent request failed: %s" % bad[0])
-        c.ok(all(r1[i]["swarm"]["token_ids"] == solo(i, r1[i]) for i in range(4)),
+        c.ok(all(r1[i]["gumi"]["token_ids"] == solo(i, r1[i]) for i in range(4)),
              "four interleaved conversations (two greedy, two sampled): every answer == its solo run")
-        c.ok(max(r["swarm"]["concurrent"] for r in r1) >= 3 and len({r["swarm"]["conversation"] for r in r1}) == 4,
+        c.ok(max(r["gumi"]["concurrent"] for r in r1) >= 3 and len({r["gumi"]["conversation"] for r in r1}) == 4,
              "they really ran at the same time, each in a conversation of its own",
-             [(r["swarm"]["conversation"], r["swarm"]["concurrent"]) for r in r1])
+             [(r["gumi"]["conversation"], r["gumi"]["concurrent"]) for r in r1])
         # second turns, again all at once: each continues from its OWN state
         m2 = [m[i] + [{"role": "assistant", "content": r1[i]["choices"][0]["message"]["content"]},
                       {"role": "user", "content": "And then? (%d)" % i}] for i in range(4)]
@@ -531,10 +531,10 @@ def concurrent_conversations(c):
         if any(isinstance(x, Exception) for x in r2):
             raise Failed("a concurrent follow-up failed: %s" % [x for x in r2 if isinstance(x, Exception)][0])
         ok_reuse = all(r2[i]["usage"]["prompt_tokens_details"]["cached_tokens"] ==
-                       len(r1[i]["swarm"]["prompt_token_ids"]) + len(r1[i]["swarm"]["token_ids"]) - 1 for i in range(4))
-        c.ok(ok_reuse and all(r2[i]["swarm"]["conversation"] == r1[i]["swarm"]["conversation"] for i in range(4)),
+                       len(r1[i]["gumi"]["prompt_token_ids"]) + len(r1[i]["gumi"]["token_ids"]) - 1 for i in range(4))
+        c.ok(ok_reuse and all(r2[i]["gumi"]["conversation"] == r1[i]["gumi"]["conversation"] for i in range(4)),
              "interleaved follow-ups: each re-uses everything its own conversation had computed")
-        c.ok(all(r2[i]["swarm"]["token_ids"] == solo(i, r2[i]) for i in range(4)),
+        c.ok(all(r2[i]["gumi"]["token_ids"] == solo(i, r2[i]) for i in range(4)),
              "interleaved follow-ups: every answer == its solo run on the same ids")
         st = a.status()["conversations"]
         c.ok(st["kept"] == 4 and st["active"] == 0 and st["max_active"] == 4 and
@@ -542,16 +542,16 @@ def concurrent_conversations(c):
                  x["state_bytes_measured"] > 0 and x["session"] for x in st["list"]) and
              st["state_bytes_est"] == sum(x["state_bytes_est"] for x in st["list"]),
              "status lists the kept conversations with tokens and state size (estimate and measured), never text", st)
-        c.ok("swarm" not in json.dumps(st).lower() and "u0" not in json.dumps(st),
+        c.ok("gumi" not in json.dumps(st).lower() and "u0" not in json.dumps(st),
              "status does not carry prompts or the session ids clients chose")
         # the same session id twice at once: one after the other, in the same conversation
         rr = together([lambda: ask(0, m[0]), lambda: ask(0, m[0])])
-        c.ok(not any(isinstance(x, Exception) for x in rr) and rr[0]["swarm"]["conversation"] == rr[1]["swarm"]["conversation"]
-             and rr[0]["swarm"]["token_ids"] == rr[1]["swarm"]["token_ids"] == r1[0]["swarm"]["token_ids"],
+        c.ok(not any(isinstance(x, Exception) for x in rr) and rr[0]["gumi"]["conversation"] == rr[1]["gumi"]["conversation"]
+             and rr[0]["gumi"]["token_ids"] == rr[1]["gumi"]["token_ids"] == r1[0]["gumi"]["token_ids"],
              "two requests with one session id are answered in turn by the same conversation")
         # no ids: told apart by content
         def anon(msgs, **kw):
-            body = dict(messages=msgs, swarm_return_ids=True, temperature=0, max_tokens=20)
+            body = dict(messages=msgs, gumi_return_ids=True, temperature=0, max_tokens=20)
             body.update(kw)
             code, r = a.http("POST", "/v1/chat/completions", body)
             if code != 200:
@@ -559,29 +559,29 @@ def concurrent_conversations(c):
             return r
         x1 = anon([{"role": "user", "content": "Alpha question, quite long."}])
         y1 = anon([{"role": "user", "content": "Something else entirely."}])
-        c.ok(x1["swarm"]["conversation"] != y1["swarm"]["conversation"],
+        c.ok(x1["gumi"]["conversation"] != y1["gumi"]["conversation"],
              "without ids: an unrelated request gets a conversation of its own instead of rolling another back")
         x2 = anon([{"role": "user", "content": "Alpha question, quite long."},
                    {"role": "assistant", "content": x1["choices"][0]["message"]["content"]},
                    {"role": "user", "content": "more"}])
-        c.ok(x2["swarm"]["conversation"] == x1["swarm"]["conversation"] and
+        c.ok(x2["gumi"]["conversation"] == x1["gumi"]["conversation"] and
              x2["usage"]["prompt_tokens_details"]["cached_tokens"] ==
-             len(x1["swarm"]["prompt_token_ids"]) + len(x1["swarm"]["token_ids"]) - 1,
+             len(x1["gumi"]["prompt_token_ids"]) + len(x1["gumi"]["token_ids"]) - 1,
              "without ids: a follow-up finds its conversation and re-uses all of it", x2["usage"])
         x3 = anon([{"role": "user", "content": "Something else entirely."}])
-        c.ok(x3["swarm"]["conversation"] == y1["swarm"]["conversation"] and
-             x3["usage"]["prompt_tokens_details"]["cached_tokens"] == len(y1["swarm"]["prompt_token_ids"]),
+        c.ok(x3["gumi"]["conversation"] == y1["gumi"]["conversation"] and
+             x3["usage"]["prompt_tokens_details"]["cached_tokens"] == len(y1["gumi"]["prompt_token_ids"]),
              "without ids: the same question again goes to the conversation with the longest common prefix")
         st = a.status()["conversations"]
         c.ok(st["kept"] <= 5 and st["evicted"] >= 1,
              "more conversations than may be kept: the least recently used idle ones were forgotten", st)
         code, r = a.http("POST", "/v1/chat/completions", dict(messages=m[3], temperature=0, max_tokens=5),
-                         headers={"X-Swarm-Session": "hdr"})
+                         headers={"X-Gumi-Session": "hdr"})
         code2, r2b = a.http("POST", "/v1/chat/completions", dict(messages=m[3], temperature=0, max_tokens=5),
-                            headers={"X-Swarm-Session": "hdr"})
-        c.ok(code == 200 and code2 == 200 and r2b["swarm"]["conversation"] == r["swarm"]["conversation"] and
+                            headers={"X-Gumi-Session": "hdr"})
+        c.ok(code == 200 and code2 == 200 and r2b["gumi"]["conversation"] == r["gumi"]["conversation"] and
              r2b["usage"]["prompt_tokens_details"]["cached_tokens"] > 0,
-             "the X-Swarm-Session header names a conversation too", (code, code2))
+             "the X-Gumi-Session header names a conversation too", (code, code2))
     finally:
         w.close()
 
@@ -597,12 +597,12 @@ def concurrent_streams(mac, prompts, n_tokens, after, action):
                 fired.append(1)
                 threading.Thread(target=action, daemon=True).start()
         body = dict(messages=[{"role": "user", "content": prompts[i]}], temperature=0, max_tokens=n_tokens,
-                    swarm_return_ids=True, user="s%d" % i)
+                    gumi_return_ids=True, user="s%d" % i)
         code, chunks, raw = mac.sse(body, timeout=150, on_chunk=on_chunk)
         err = next((x["error"]["message"] for x in chunks if isinstance(x, dict) and "error" in x), None)
         if code != 200:
             err = raw
-        sw = next((x["swarm"] for x in chunks if isinstance(x, dict) and "swarm" in x), None)
+        sw = next((x["gumi"] for x in chunks if isinstance(x, dict) and "gumi" in x), None)
         notes = [l[2:].strip() for l in raw.splitlines() if l.startswith(": ")]
         return dict(ids=sw and sw.get("token_ids"), err=err, rec=sw and sw.get("recoveries"),
                     prompt=sw and sw.get("prompt_token_ids"), notes=notes)
@@ -619,7 +619,7 @@ def concurrent_conversations_survive_a_mac_leaving(c):
     try:
         a, b, cc = three(w, "none")
         for m_ in (b, cc):
-            m_.extra_env["SWARM_TEST_COMPUTE_MS"] = "1"
+            m_.extra_env["GUMI_TEST_COMPUTE_MS"] = "1"
         st = w.wait_status(a, serving(3, 2), what="serving on two of three Macs")
         victim = b if layers_of(st, "mac-b") else cc
         mark = len(a.output())
@@ -655,7 +655,7 @@ def concurrent_conversations_survive_a_mac_leaving(c):
                            timeout=30, what="serving with a warm spare")
         victim = b if layers_of(st, "mac-b") else cc
         for m_ in (b, cc):
-            m_.extra_env["SWARM_TEST_COMPUTE_MS"] = "1"
+            m_.extra_env["GUMI_TEST_COMPUTE_MS"] = "1"
         mark = len(a.output())
         rs = concurrent_streams(a, prompts, 200, 30, victim.kill)
         if any(isinstance(x, Exception) for x in rs):
@@ -749,8 +749,8 @@ def links_and_paths(c):
     losing the conversation, and when it disappears in the middle of an answer the answer goes
     on over the slow one; a firewalled Mac's paths are measured the other way round; the
     planner prefers the Mac behind the faster link."""
-    from swarmnode import links as LK, plan as P
-    from swarmnode.model import Layout
+    from guminode import links as LK, plan as P
+    from guminode.model import Layout
     got = {i["addr"]: i["kind"] for i in LK.from_text(IFCONFIG_SAMPLE, PORTS_SAMPLE)}
     c.ok(got == {"192.168.1.10": "wifi", "10.0.0.7": "ethernet", "169.254.12.7": "thunderbolt"},
          "sample ifconfig + networksetup text: Wi-Fi, Ethernet and the Thunderbolt Bridge are told apart; "
@@ -776,15 +776,15 @@ def links_and_paths(c):
          "planner: a plan in force gives way to one over a clearly faster link (at an idle moment)", pl4.text())
     w = World()
     try:
-        env = dict(SWARM_PROBE_S=1.0, SWARM_IFACE_S=0.3)
+        env = dict(GUMI_PROBE_S=1.0, GUMI_IFACE_S=0.3)
         delays = "127.0.2.=0.2,127.0.1.=4.0,127.0.0.=4.0"
-        a = w.found("mac-a", 8000, SWARM_TEST_HWPORTS="thunderbolt,wifi", **env)
+        a = w.found("mac-a", 8000, GUMI_TEST_HWPORTS="thunderbolt,wifi", **env)
         set_ifaces(a, "127.0.1.1=wifi")
         a.up()
-        b = w.join(a, "mac-b", 9000, SWARM_TEST_ADDR_MS=delays, SWARM_TEST_COMPUTE_MS=1, SWARM_TEST_HWPORTS="thunderbolt,wifi", **env)
+        b = w.join(a, "mac-b", 9000, GUMI_TEST_ADDR_MS=delays, GUMI_TEST_COMPUTE_MS=1, GUMI_TEST_HWPORTS="thunderbolt,wifi", **env)
         set_ifaces(b, "127.0.1.2=wifi")
         b.up()
-        cc = w.join(a, "mac-c", 2000, firewall="refuse", SWARM_TEST_ADDR_MS=delays, **env)
+        cc = w.join(a, "mac-c", 2000, firewall="refuse", GUMI_TEST_ADDR_MS=delays, **env)
         set_ifaces(cc, "127.0.1.3=wifi,127.0.2.3=thunderbolt")
         cc.up()
         st = w.wait_status(a, lambda s: serving(3, 2)(s) and node_of(s, "mac-b")["path"]["measured"]
@@ -799,8 +799,8 @@ def links_and_paths(c):
             {"addr": "127.0.1.2", "ifname": "test", "kind": "wifi"}], "status carries each Mac's interfaces and the coordinator's own path")
         m1 = [{"role": "user", "content": "Tell me about links."}]
         r1 = api_chat(a, m1, max_tokens=30)
-        rt1 = r1["swarm"]["timing"][1]["round_trip_ms"]
-        c.ok(r1["swarm"]["token_ids"] == reference_generate(r1["swarm"]["prompt_token_ids"], 30, MODEL) and rt1 > 8.0,
+        rt1 = r1["gumi"]["timing"][1]["round_trip_ms"]
+        c.ok(r1["gumi"]["token_ids"] == reference_generate(r1["gumi"]["prompt_token_ids"], 30, MODEL) and rt1 > 8.0,
              "over Wi-Fi the second slice's round trip includes the link (%.1f ms)" % rt1)
         a.wait_log("Hint: mac-b is reached over Wi-Fi", 10)
         st = a.status()
@@ -819,10 +819,10 @@ def links_and_paths(c):
         c.ok(node_of(st, "mac-c")["path"]["via"] == "127.0.2.1", "the firewalled Mac now dials the coordinator's Thunderbolt address")
         m2 = m1 + [{"role": "assistant", "content": r1["choices"][0]["message"]["content"]}, {"role": "user", "content": "more"}]
         r2 = api_chat(a, m2, max_tokens=30)
-        rt2 = r2["swarm"]["timing"][1]["round_trip_ms"]
-        c.ok(r2["swarm"]["conversation"] == r1["swarm"]["conversation"] and
-             r2["usage"]["prompt_tokens_details"]["cached_tokens"] == len(r1["swarm"]["prompt_token_ids"]) + 29 and
-             r2["swarm"]["token_ids"] == reference_generate(r2["swarm"]["prompt_token_ids"], 30, MODEL),
+        rt2 = r2["gumi"]["timing"][1]["round_trip_ms"]
+        c.ok(r2["gumi"]["conversation"] == r1["gumi"]["conversation"] and
+             r2["usage"]["prompt_tokens_details"]["cached_tokens"] == len(r1["gumi"]["prompt_token_ids"]) + 29 and
+             r2["gumi"]["token_ids"] == reference_generate(r2["gumi"]["prompt_token_ids"], 30, MODEL),
              "the conversation moved to the new path between answers with all of its state", r2["usage"])
         c.ok(rt2 < rt1 - 5.0, "the same slice's round trip dropped from %.1f to %.1f ms" % (rt1, rt2))
         # the cable is pulled in the middle of an answer
@@ -839,8 +839,8 @@ def links_and_paths(c):
              "no re-plan and no reload: the chain fell back to the Wi-Fi path by itself", log[-600:])
         st = w.wait_status(a, lambda s: node_of(s, "mac-b")["path"]["kind"] == "wifi" and s["serving"], timeout=10, what="back on Wi-Fi")
         r3 = api_chat(a, m1, max_tokens=10, user="after")
-        c.ok(r3["swarm"]["timing"][1]["round_trip_ms"] > 8.0 and st["link_ms_per_token"] is not None,
-             "afterwards answers run over Wi-Fi again (%.1f ms per round trip)" % r3["swarm"]["timing"][1]["round_trip_ms"])
+        c.ok(r3["gumi"]["timing"][1]["round_trip_ms"] > 8.0 and st["link_ms_per_token"] is not None,
+             "afterwards answers run over Wi-Fi again (%.1f ms per round trip)" % r3["gumi"]["timing"][1]["round_trip_ms"])
     finally:
         w.close()
 
@@ -882,7 +882,7 @@ def sharded_model(root, name="repo", layer_kb=120):
 def hub_env(hub, root):
     return dict(HF_ENDPOINT=hub.url, NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost",
                 HF_HOME=os.path.join(root, "hf-home"), HF_HUB_DISABLE_XET="1", HF_HUB_DISABLE_TELEMETRY="1",
-                HF_HUB_OFFLINE="0", SWARM_MODEL_CHECK_S="0.5")
+                HF_HUB_OFFLINE="0", GUMI_MODEL_CHECK_S="0.5")
 
 
 @test()
@@ -894,9 +894,9 @@ def only_the_files_a_mac_needs(c):
     would give it, fetches just that (`--for-plan`) and joins the chain without a restart."""
     import shutil
     from fakehub import FakeHub
-    from swarmnode import model as M
-    w = World(env={"SWARM_FAKE_MLX": "1"})
-    os.environ["SWARM_FAKE_MLX"] = "1"
+    from guminode import model as M
+    w = World(env={"GUMI_FAKE_MLX": "1"})
+    os.environ["GUMI_FAKE_MLX"] = "1"
     hub = None
     try:
         repo, sizes = sharded_model(w.root)
@@ -969,7 +969,7 @@ def only_the_files_a_mac_needs(c):
         p = x.run("model-layout", repo)
         c.ok(p.returncode == 0 and "layers split over two files: 4" in p.stdout and "extra_head.weight 7000 bytes" in p.stdout
              and "optiq/vision.safetensors" in p.stdout and "cut in 2" in p.stdout and
-             any(f.startswith("swarm-model-layout-") for f in os.listdir(os.path.join(w.root, "results"))),
+             any(f.startswith("gumi-model-layout-") for f in os.listdir(os.path.join(w.root, "results"))),
              "model-layout prints shard / layer sizes from the files and saves the numbers", p.stdout[-1500:] + p.stderr)
         # ---- two Macs: the first has everything, the second nothing
         a = w.mac("mac-a", 520000)
@@ -983,7 +983,7 @@ def only_the_files_a_mac_needs(c):
         st = w.wait_status(a, lambda s: len(s["nodes"]) == 2 and s["nodes"][1]["connected"] and s.get("proposal"),
                            what="a proposal while mac-b has no files")
         nb = node_of(st, "mac-b")
-        c.ok(not st["serving"] and "not all the model files" in st["problem"] and "./swarm get-model --for-plan" in st["problem"]
+        c.ok(not st["serving"] and "not all the model files" in st["problem"] and "./gumi get-model --for-plan" in st["problem"]
              and nb["needs"]["layers"] == [3, 6] and nb["needs"]["missing_files"] == [shard(2), shard(3)],
              "not serving: the status says which Mac needs which files for the plan that would work", st["problem"])
         b.wait_log("This Mac needs 2 more weight files for layers 3–6", 10)
@@ -991,7 +991,7 @@ def only_the_files_a_mac_needs(c):
         hub.served.clear()
         p = b.run("get-model", "--for-plan", "--repo", "org/fake6", "--yes", timeout=120)
         c.ok(p.returncode == 0 and "The plan gives this Mac layers %d–%d" % tuple(nb["needs"]["layers"]) in p.stdout,
-             "get-model --for-plan asks the swarm which layers this Mac gets", p.stdout[-800:] + p.stderr[-800:])
+             "get-model --for-plan asks the group which layers this Mac gets", p.stdout[-800:] + p.stderr[-800:])
         st = w.wait_status(a, serving(2, 2), timeout=40, what="serving on two Macs after the download")
         c.ok(layers_of(st, "mac-b") == nb["needs"]["layers"] and "Starting this Mac's workers again" in b.output(),
              "the node notices the files, restarts its workers with the model and gets the layers of the proposal", st["plan"])
@@ -1002,12 +1002,12 @@ def only_the_files_a_mac_needs(c):
              "it downloaded %d of %d weight bytes (%.0f%%); status shows files held and the per-slice overhead" % (
                  got_b, whole, 100.0 * got_b / whole), (nbf, st["shards"]))
         code, r = a.http("POST", "/v1/chat/completions", dict(messages=[{"role": "user", "content": "partial"}],
-                                                               temperature=0, max_tokens=12, swarm_return_ids=True))
-        c.ok(code == 200 and r["swarm"]["token_ids"] == fake_reference(repo, r["swarm"]["prompt_token_ids"], 12),
-             "the swarm answers with the second Mac holding only its own shards", (code, r if code != 200 else ""))
+                                                               temperature=0, max_tokens=12, gumi_return_ids=True))
+        c.ok(code == 200 and r["gumi"]["token_ids"] == fake_reference(repo, r["gumi"]["prompt_token_ids"], 12),
+             "the group answers with the second Mac holding only its own shards", (code, r if code != 200 else ""))
         # a Mac that holds only SOME layers is never given others: the first Mac loses room, the plan
         # would move layer 2 or 3 to the second Mac... which has their files (shard 2), but never layers 0-1
-        from swarmnode import plan as P
+        from guminode import plan as P
         V = lambda i, bud, have=None, local=False: P.NodeView(i, i, bud, local=local, have=have, rtt_ms=1.0)     # noqa: E731
         hb = dict(ranges=nbf["layers"], embed=False, head=True)
         p1 = P.make_plan(L, [V("a", 400000, local=True), V("b", 700000, hb)], redundancy="none")
@@ -1017,7 +1017,7 @@ def only_the_files_a_mac_needs(c):
              "planner: a Mac is given only layers it has the files for; otherwise the plan says what would have to be fetched",
              (p1.text(), p2.message))
     finally:
-        os.environ.pop("SWARM_FAKE_MLX", None)
+        os.environ.pop("GUMI_FAKE_MLX", None)
         if hub is not None:
             hub.stop()
         w.close()
@@ -1031,12 +1031,12 @@ def warm_file_cache_and_memory_returns(c):
     their weight files before the load comes (load in a fraction of the cold time); a Mac whose
     guard is backing off reads nothing.  With a real (numpy) model of 96 MB: after an unload the
     process's resident memory is back at what it was before the load, twice in a row."""
-    w = World(env={"SWARM_FAKE_MLX": "1"})
-    os.environ["SWARM_FAKE_MLX"] = "1"
+    w = World(env={"GUMI_FAKE_MLX": "1"})
+    os.environ["GUMI_FAKE_MLX"] = "1"
     try:
         repo, sizes = sharded_model(w.root)
-        env = dict(SWARM_TEST_DISK_BPS=250000, SWARM_SETTLE_S=3.5)
-        a = w.mac("mac-a", 520000, SWARM_WARM=0, **env)                 # this one is not allowed to warm: the cold case
+        env = dict(GUMI_TEST_DISK_BPS=250000, GUMI_SETTLE_S=3.5)
+        a = w.mac("mac-a", 520000, GUMI_WARM=0, **env)                 # this one is not allowed to warm: the cold case
         a.enrol_port = vmac.free_port()
         a.run("init", "--name", "mac-a", "--model", repo, "--port", a.port, "--enrol-port", a.enrol_port, check=True)
         a.up()
@@ -1056,7 +1056,7 @@ def warm_file_cache_and_memory_returns(c):
              "warmed: its load of %d bytes took %.2f s instead of about %.2f s" % (
                  lb["file_bytes"], lb["seconds"], lb["file_bytes"] / 250000.0), lb)
     finally:
-        os.environ.pop("SWARM_FAKE_MLX", None)
+        os.environ.pop("GUMI_FAKE_MLX", None)
         w.close()
     big = "standin:layers=12,d=256,mlp=1024"
     w = World(model=big)
@@ -1099,8 +1099,8 @@ def warm_file_cache_and_memory_returns(c):
 @test(fast=True)
 def smooth_output_and_bench(c):
     """Steady output on a virtual clock with the stall pattern of the real hop test (AWDL up):
-    the worst pause a reader sees, the delay at the end.  `./swarm bench` against two Macs."""
-    from swarmnode import smooth as SM
+    the worst pause a reader sees, the delay at the end.  `./gumi bench` against two Macs."""
+    from guminode import smooth as SM
     arr = SM.stall_pattern()
     gaps = sorted((y - x) * 1e3 for x, y in zip(arr, arr[1:]))
     q = lambda p: gaps[int(p * (len(gaps) - 1))]            # noqa: E731
@@ -1123,11 +1123,11 @@ def smooth_output_and_bench(c):
     try:
         a = w.found("mac-a", 8000)
         a.up()
-        b = w.join(a, "mac-b", 9000, SWARM_TEST_COMPUTE_MS=1, SWARM_TEST_HOP_MS=2, SWARM_TEST_IN_MS=2)
+        b = w.join(a, "mac-b", 9000, GUMI_TEST_COMPUTE_MS=1, GUMI_TEST_HOP_MS=2, GUMI_TEST_IN_MS=2)
         b.up()
         w.wait_status(a, serving(2, 2), what="serving")
         p = a.run("bench", "--tokens", 30, "--conversations", "1,3", timeout=120)
-        files = [f for f in os.listdir(os.path.join(w.root, "results")) if f.startswith("swarm-bench-")]
+        files = [f for f in os.listdir(os.path.join(w.root, "results")) if f.startswith("gumi-bench-")]
         d = json.load(open(os.path.join(w.root, "results", files[0]))) if files else {}
         c.ok(p.returncode == 0 and "1 at once:" in p.stdout and "3 at once:" in p.stdout and "per token:" in p.stdout
              and "link:" in p.stdout, "bench prints tokens/s, first-token time, the timing split and each Mac's link", p.stdout + p.stderr)
@@ -1155,13 +1155,13 @@ def stream_and(mac, n_tokens, after, action, prompt="Tell me a long story."):
         if n == after and not fired:
             fired.append(1)
             threading.Thread(target=action, daemon=True).start()
-    body = dict(messages=[{"role": "user", "content": prompt}], temperature=0, max_tokens=n_tokens, swarm_return_ids=True)
+    body = dict(messages=[{"role": "user", "content": prompt}], temperature=0, max_tokens=n_tokens, gumi_return_ids=True)
     code, chunks, raw = mac.sse(body, timeout=120, on_chunk=on_chunk)
     notes = [l[2:].strip() for l in raw.splitlines() if l.startswith(": ")]
     err = next((x["error"]["message"] for x in chunks if isinstance(x, dict) and "error" in x), None)
     if code != 200:
         err = raw
-    sw = next((x["swarm"] for x in chunks if isinstance(x, dict) and "swarm" in x), None)
+    sw = next((x["gumi"] for x in chunks if isinstance(x, dict) and "gumi" in x), None)
     text = "".join(x["choices"][0]["delta"].get("content", "") for x in chunks if isinstance(x, dict) and x.get("choices"))
     return dict(ids=sw and sw.get("token_ids"), err=err, notes=notes, rec=sw and sw.get("recoveries"),
                 prompt=sw and sw.get("prompt_token_ids"), text=text)
@@ -1183,7 +1183,7 @@ def three(w, redundancy=None):
 def goodbye_with_spare(c):
     """Ctrl-C on a worker Mac in the middle of an answer; a warm spare holds its layers: the
     answer continues without a re-plan and is exactly what a single process produces."""
-    w = World(env={"SWARM_TEST_HOP_MS": "4"})
+    w = World(env={"GUMI_TEST_HOP_MS": "4"})
     try:
         a, b, cc = three(w)
         w.wait_status(a, lambda s: serving(3, 2)(s) and layers_of(s, "mac-c", "spare"), what="two slices and a spare")
@@ -1202,7 +1202,7 @@ def goodbye_with_spare(c):
 def goodbye_without_spare_replans(c):
     """Ctrl-C on a worker Mac mid-answer, no spare, but another Mac has room: the model is laid
     out again (weights reloaded), the conversation replayed, the answer completed."""
-    w = World(env={"SWARM_TEST_HOP_MS": "4", "SWARM_TEST_LOAD_DELAY_MS": "300"})
+    w = World(env={"GUMI_TEST_HOP_MS": "4", "GUMI_TEST_LOAD_DELAY_MS": "300"})
     try:
         a, b, cc = three(w, "none")
         st = w.wait_status(a, serving(3, 2), what="two slices")
@@ -1231,7 +1231,7 @@ def goodbye_without_spare_replans(c):
 def goodbye_no_room_fails_clearly_then_recovers(c):
     """A Mac leaves mid-answer and what remains cannot hold the model: the answer fails with a
     clear message, and the service comes back by itself when the Mac returns."""
-    w = World(env={"SWARM_TEST_HOP_MS": "4"})
+    w = World(env={"GUMI_TEST_HOP_MS": "4"})
     try:
         a = w.found("mac-a", 8000)
         a.up()
@@ -1245,7 +1245,7 @@ def goodbye_no_room_fails_clearly_then_recovers(c):
         b.up()
         w.wait_status(a, serving(2, 2), what="serving again by itself")
         r = a.chat("again", "--temperature", 0, "--max-tokens", 20)
-        c.ok(r.get("ids") == ref_greedy("again", 20), "after the Mac returned the swarm answers again, correctly", r.get("error"))
+        c.ok(r.get("ids") == ref_greedy("again", 20), "after the Mac returned the group answers again, correctly", r.get("error"))
     finally:
         w.close()
 
@@ -1253,7 +1253,7 @@ def goodbye_no_room_fails_clearly_then_recovers(c):
 @test(fast=True)
 def kill_with_spare(c):
     """A worker Mac dies without warning (kill -9) mid-answer; the spare takes over."""
-    w = World(env={"SWARM_TEST_HOP_MS": "4"})
+    w = World(env={"GUMI_TEST_HOP_MS": "4"})
     try:
         a, b, cc = three(w)
         w.wait_status(a, lambda s: serving(3, 2)(s) and layers_of(s, "mac-c", "spare"), what="two slices and a spare")
@@ -1272,7 +1272,7 @@ def kill_with_spare(c):
 def kill_without_spare_replans_and_node_returns(c):
     """A worker Mac dies without warning mid-answer and there is no spare: after detection the
     model is laid out on the Macs that remain; when the dead Mac returns it is used again."""
-    w = World(env={"SWARM_TEST_HOP_MS": "4"})
+    w = World(env={"GUMI_TEST_HOP_MS": "4"})
     try:
         a, b, cc = three(w, "spare")
         st = w.wait_status(a, lambda s: serving(3, 2)(s) and layers_of(s, "mac-c", "spare"), what="two slices and a spare")
@@ -1295,7 +1295,7 @@ def kill_without_spare_replans_and_node_returns(c):
         b.up()
         w.wait_status(a, serving(3, 2), what="the killed Mac back", timeout=30)
         r = a.chat("after", "--temperature", 0, "--max-tokens", 20)
-        c.ok(r.get("ids") == ref_greedy("after", 20), "with the Mac back the swarm still answers correctly", r.get("error"))
+        c.ok(r.get("ids") == ref_greedy("after", 20), "with the Mac back the group still answers correctly", r.get("error"))
     finally:
         w.close()
 
@@ -1305,7 +1305,7 @@ def kill_without_spare_replans_and_node_returns(c):
 def guard_backoff_hands_over(c):
     """The owner guard of a worker Mac backs off mid-answer (the owner's pause switch: weights
     are unloaded at once): the spare takes over; when the guard lets go the Mac is used again."""
-    w = World(env={"SWARM_TEST_HOP_MS": "4"})
+    w = World(env={"GUMI_TEST_HOP_MS": "4"})
     try:
         a, b, cc = three(w)
         w.wait_status(a, lambda s: serving(3, 2)(s) and layers_of(s, "mac-c", "spare"), what="two slices and a spare")
@@ -1334,7 +1334,7 @@ def revoke_and_awdl(c):
     try:
         a = w.found("mac-a", 7000)
         a.up()
-        b = w.join(a, "mac-b", 7000, SWARM_TEST_AWDL="up")
+        b = w.join(a, "mac-b", 7000, GUMI_TEST_AWDL="up")
         cc = w.join(a, "mac-c", 7000)
         b.up()
         cc.up()
@@ -1344,7 +1344,7 @@ def revoke_and_awdl(c):
         c.ok(nb["awdl"] == "up" and any("AWDL is up" in x for x in nb["warnings"]) and st["nodes"][0]["awdl"] == "n/a",
              "status: AWDL up on mac-b, with a warning", nb)
         out = b.wait_log("AWDL up", 10)
-        c.ok(out.count("AWDL (AirDrop/AirPlay radio) is up on this Mac") == 1 and "./swarm awdl-helper install" in out
+        c.ok(out.count("AWDL (AirDrop/AirPlay radio) is up on this Mac") == 1 and "./gumi awdl-helper install" in out
              and "--awdl leave-on" in out, "`up` explains the AWDL speed cost once, with the two fixes", out[-900:])
         p = a.run("status")
         c.ok(p.returncode == 0 and "  link  " in p.stdout and "Conversations:" in p.stdout and "mac-b: AWDL is up" in p.stdout
@@ -1362,7 +1362,7 @@ def revoke_and_awdl(c):
         p = a.run("devices")
         c.ok("REVOKED" in p.stdout, "`devices` shows it as revoked", p.stdout)
         r = a.chat("still here", "--temperature", 0, "--max-tokens", 20)
-        c.ok(r.get("ids") == ref_greedy("still here", 20), "the swarm goes on without it", r.get("error"))
+        c.ok(r.get("ids") == ref_greedy("still here", 20), "the group goes on without it", r.get("error"))
         p = a.run("revoke", "mac-a")
         c.ok(p.returncode != 0 and "coordinator" in p.stderr, "revoking the coordinator itself is refused", p.stderr)
         b.stop()
@@ -1412,11 +1412,11 @@ def fake_model(root, name, family="plain", truncate=0):
 
 def fake_reference(model_dir, ids, n):
     import subprocess
-    code = ("import sys,json\nfrom swarmchain.engine import reference_generate\nfrom engines.mlx_engine import Engine\n"
+    code = ("import sys,json\nfrom gumichain.engine import reference_generate\nfrom engines.mlx_engine import Engine\n"
             "print(json.dumps(reference_generate(json.loads(sys.argv[1]), int(sys.argv[2]), sys.argv[3], Engine)))")
     proto = os.path.join(vmac.BUNDLE, "prototype")
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([os.path.join(proto, "engines", "fake_mlx"), proto]),
-               PYTHONDONTWRITEBYTECODE="1", SWARM_FAKE_MLX="1")
+               PYTHONDONTWRITEBYTECODE="1", GUMI_FAKE_MLX="1")
     p = subprocess.run([sys.executable, "-c", code, json.dumps(ids), str(n), model_dir], env=env, cwd=proto,
                        capture_output=True, text=True, timeout=120)
     if p.returncode != 0:
@@ -1428,9 +1428,9 @@ def fake_reference(model_dir, ids, n):
 def model_files_and_layer_sizes(c):
     """Layer sizes are read from the safetensors headers; a partial download is noticed; a Mac
     without the complete model gets no layers and is named in the message."""
-    from swarmnode import model as M
-    w = World(env={"SWARM_FAKE_MLX": "1"})
-    os.environ["SWARM_FAKE_MLX"] = "1"
+    from guminode import model as M
+    w = World(env={"GUMI_FAKE_MLX": "1"})
+    os.environ["GUMI_FAKE_MLX"] = "1"
     try:
         good = fake_model(w.root, "model-ok")
         L = M.layout(good)
@@ -1452,10 +1452,10 @@ def model_files_and_layer_sizes(c):
         # either: the message is then the same however soon its guard has spoken.
         b = w.mac("mac-b", 10000)
         p = b.run("join", w.invite(a), "--name", "mac-b", "--port", b.port, "--model", bad)
-        c.ok(p.returncode == 0 and "is not on this Mac yet" in p.stdout and "./swarm get-model" in p.stdout,
+        c.ok(p.returncode == 0 and "is not on this Mac yet" in p.stdout and "./gumi get-model" in p.stdout,
              "join says the model is not complete here and how to get it", p.stdout + p.stderr)
         b.up()
-        c.ok("is not complete on this Mac" in b.output() and "./swarm get-model" in b.output(),
+        c.ok("is not complete on this Mac" in b.output() and "./gumi get-model" in b.output(),
              "`up` says so too and does not download anything by itself", b.output())
         st = w.wait_status(a, lambda s: len(s["nodes"]) == 2 and s["nodes"][1]["connected"] and not s["serving"]
                            and "mac-b" in (s.get("problem") or ""), what="not serving, mac-b named")
@@ -1476,11 +1476,11 @@ def model_files_and_layer_sizes(c):
         la, lb = layers_of(st, "mac-a"), layers_of(st, "mac-b")
         c.ok(la == [0, 4] and lb == [4, 6], "unequal layers are cut by bytes, not by count: 4 small layers + 2 big ones", st["plan"])
         code, r = a.http("POST", "/v1/chat/completions", dict(messages=[{"role": "user", "content": "fake mlx"}],
-                                                               temperature=0, max_tokens=16, swarm_return_ids=True))
-        ok = code == 200 and r["swarm"]["token_ids"] == fake_reference(good, r["swarm"]["prompt_token_ids"], 16)
+                                                               temperature=0, max_tokens=16, gumi_return_ids=True))
+        ok = code == 200 and r["gumi"]["token_ids"] == fake_reference(good, r["gumi"]["prompt_token_ids"], 16)
         c.ok(ok, "MLX engine path (numpy fake of mlx): two Macs == one process", (code, r if code != 200 else ""))
     finally:
-        os.environ.pop("SWARM_FAKE_MLX", None)
+        os.environ.pop("GUMI_FAKE_MLX", None)
         w.close()
 
 
@@ -1488,8 +1488,8 @@ def model_files_and_layer_sizes(c):
 def fake_mlx_hybrid_multi_turn(c):
     """The MLX engine path for the hybrid family (recurrent state, snapshots): prefix re-use,
     rollback after an edit, a worker lost mid-answer; always equal to one process."""
-    w = World(env={"SWARM_FAKE_MLX": "1", "SWARM_TEST_HOP_MS": "3"})
-    os.environ["SWARM_FAKE_MLX"] = "1"
+    w = World(env={"GUMI_FAKE_MLX": "1", "GUMI_TEST_HOP_MS": "3"})
+    os.environ["GUMI_FAKE_MLX"] = "1"
     try:
         good = fake_model(w.root, "model-hybrid", "hybrid")
         a = w.mac("mac-a", 30000)
@@ -1506,29 +1506,29 @@ def fake_mlx_hybrid_multi_turn(c):
                       what="two slices and a spare")
         m1 = [{"role": "user", "content": "one"}]
         r1 = api_chat(a, m1, max_tokens=12)
-        c.ok(r1["swarm"]["token_ids"] == fake_reference(good, r1["swarm"]["prompt_token_ids"], 12), "turn 1 == one process")
+        c.ok(r1["gumi"]["token_ids"] == fake_reference(good, r1["gumi"]["prompt_token_ids"], 12), "turn 1 == one process")
         m2 = m1 + [{"role": "assistant", "content": r1["choices"][0]["message"]["content"]}, {"role": "user", "content": "two"}]
         r2 = api_chat(a, m2, max_tokens=12)
-        c.ok(r2["usage"]["prompt_tokens_details"]["cached_tokens"] >= len(r1["swarm"]["prompt_token_ids"]) + 11 and
-             r2["swarm"]["token_ids"] == fake_reference(good, r2["swarm"]["prompt_token_ids"], 12),
+        c.ok(r2["usage"]["prompt_tokens_details"]["cached_tokens"] >= len(r1["gumi"]["prompt_token_ids"]) + 11 and
+             r2["gumi"]["token_ids"] == fake_reference(good, r2["gumi"]["prompt_token_ids"], 12),
              "turn 2 re-uses turn 1 and == one process", (r2["usage"], a.output()))
         r3 = api_chat(a, [{"role": "user", "content": "other"}], max_tokens=12)
-        c.ok(r3["swarm"]["token_ids"] == fake_reference(good, r3["swarm"]["prompt_token_ids"], 12),
+        c.ok(r3["gumi"]["token_ids"] == fake_reference(good, r3["gumi"]["prompt_token_ids"], 12),
              "after an edit (rollback) == one process")
         victim = b if layers_of(a.status(), "mac-b") else cc
         r = stream_and(a, 60, 15, victim.kill, prompt="long")
         c.ok(r["err"] is None and r["ids"] == fake_reference(good, r["prompt"], 60),
              "a worker killed mid-answer: the answer completes and == one process", r["err"] or r["notes"])
     finally:
-        os.environ.pop("SWARM_FAKE_MLX", None)
+        os.environ.pop("GUMI_FAKE_MLX", None)
         w.close()
 
 
 @test(fast=True)
 def planner_unit(c):
     """The planner by itself."""
-    from swarmnode import plan as P
-    from swarmnode.model import Layout
+    from guminode import plan as P
+    from guminode.model import Layout
     L = Layout([1000] * 40, 300, 500)
     V = P.NodeView
     p = P.make_plan(L, [V("b", "Mac B", 22000), V("a", "Mac A", 24000, local=True)])
@@ -1594,8 +1594,8 @@ def insecure_mode(c):
 def renewal_when_first_mac_is_firewalled(c):
     """Certificates that live one minute; the first Mac cannot accept connections, so the other
     Mac cannot renew the ordinary way.  It renews over the link the coordinator opened."""
-    from swarmnet import enroll
-    w = World(env={"SWARM_RENEW_CHECK_S": "2"})
+    from guminet import enroll
+    w = World(env={"GUMI_RENEW_CHECK_S": "2"})
     try:
         a = w.mac("mac-a", 8000, firewall="refuse")
         a.enrol_port = vmac.free_port()
@@ -1609,7 +1609,7 @@ def renewal_when_first_mac_is_firewalled(c):
             line = j.stdout.readline()
             if not line:
                 break
-            m = re.search(r"\./swarm admit (\S+)", line)
+            m = re.search(r"\./gumi admit (\S+)", line)
             addr = m.group(1) if m else None
         a.run("admit", addr, check=True)
         j.communicate(timeout=30)
@@ -1628,7 +1628,7 @@ def renewal_when_first_mac_is_firewalled(c):
             time.sleep(wait)
         st = w.wait_status(b, serving(2, 2), what="serving after the first certificates expired", timeout=30)
         r = a.chat("renewed", "--temperature", 0, "--max-tokens", 20)
-        c.ok(r.get("ids") == ref_greedy("renewed", 20), "after the original certificates expired the swarm still answers", r.get("error"))
+        c.ok(r.get("ids") == ref_greedy("renewed", 20), "after the original certificates expired the group still answers", r.get("error"))
     finally:
         w.close()
 
@@ -1719,9 +1719,9 @@ def control_api_first_run(c):
             c.ok(p.returncode == 0, "dashboard: the script has no syntax errors (node --check)", p.stderr)
         # ---- first run: init on A, join on B, both through the API
         code, r = a.ctl("POST", "/api/init", {"name": "mac-a"})
-        c.ok(code == 200 and r["invite"].startswith("swarm1:") and r["started"], "POST /api/init creates the network and returns an invite", r)
+        c.ok(code == 200 and r["invite"].startswith("gumi1:") and r["started"], "POST /api/init creates the network and returns an invite", r)
         code, r2 = a.ctl("POST", "/api/invite", {})
-        c.ok(code == 200 and r2["invite"].startswith("swarm1:") and r2["invite"] != r["invite"] and r2["expires_s"] > 0,
+        c.ok(code == 200 and r2["invite"].startswith("gumi1:") and r2["invite"] != r["invite"] and r2["expires_s"] > 0,
              "POST /api/invite gives a fresh invite", r2)
         c.ok(b.ctl("POST", "/api/invite", {})[0] == 403 and b.ctl("POST", "/api/join", {"invite": "nonsense"})[0] == 400,
              "invite on a Mac that is not the coordinator, and a bad invite: clear errors")
@@ -1790,7 +1790,7 @@ def control_api_first_run(c):
         c.ok(code == 200 and [n for n in sa["nodes"] if n["name"] == "mac-b" and not n["online"]], "POST /api/revoke drops the Mac", (r, sa["nodes"], sa["state_detail"]))
         # ---- `open`, and leaving
         p = a.run("open", "--print")
-        c.ok(p.stdout.strip() == "http://127.0.0.1:%d/#token=%s" % (ctl["port"], ctl["token"]), "`swarm open --print` gives the dashboard address with the token fragment", p.stdout)
+        c.ok(p.stdout.strip() == "http://127.0.0.1:%d/#token=%s" % (ctl["port"], ctl["token"]), "`gumi open --print` gives the dashboard address with the token fragment", p.stdout)
         pids = a.pids()
         os.kill(a.proc.pid, 15)
         a.proc.wait(20)
@@ -1827,7 +1827,7 @@ def control_api_reverse_join_and_parent_death(c):
         c.ok(ev and "error" in ev[-1], "chat on a Mac that cannot reach the coordinator ends with an error event, not a hang", ev)
         # app-serve --foreground under a parent that dies
         cc = w.mac("mac-c", 5000)
-        launcher = ("import subprocess,sys,time\np=subprocess.Popen([sys.executable,'-m','swarmnode','app-serve','--foreground'],"
+        launcher = ("import subprocess,sys,time\np=subprocess.Popen([sys.executable,'-m','guminode','app-serve','--foreground'],"
                     "stdin=subprocess.PIPE)\nprint(p.pid,flush=True)\ntime.sleep(600)\n")
         par = subprocess.Popen([sys.executable, "-c", launcher], env=cc.env(), stdout=subprocess.PIPE, text=True, cwd=w.root)
         child = int(par.stdout.readline())
@@ -1895,7 +1895,7 @@ def history_numbers_only(c):
         w.wait_status(a, lambda s: s["serving"] and sum(n["connected"] for n in s["nodes"]) == 2, what="two Macs")
         r = a.chat(mark, "--temperature", 0, "--max-tokens", 6, "--session", "sess-" + mark)
         code, body = a.http("POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": mark}],
-                            "max_tokens": 5}, headers={"X-Swarm-Session": "http-" + mark})
+                            "max_tokens": 5}, headers={"X-Gumi-Session": "http-" + mark})
         c.ok("error" not in r and code == 200, "two answers", (r.get("error"), code))
         b.stop()
         w.wait_status(a, lambda s: sum(n["connected"] for n in s["nodes"]) == 1, what="mac-b gone")
@@ -1945,7 +1945,7 @@ class Clock:
 
 
 def monitor(**kw):
-    from swarmnode import health as HL
+    from guminode import health as HL
     clk, recs = Clock(), []
     return HL.Monitor(HL.Config(env={}, **kw), clock=clk, wall=clk, on_blip=recs.append), clk, recs
 
@@ -1983,7 +1983,7 @@ HL_NAMES = ("healthy", "suspect", "probably gone", "gone")
 def health_detector_on_simulated_time(c):
     """The detector and the state machine alone, on an injected clock: thresholds, evidence, jitter."""
     import random
-    from swarmnode import health as HL, testnet
+    from guminode import health as HL, testnet
     K = ("b", 0)
     m, clk, recs = monitor()
     m.attached(K, "boot1")
@@ -2103,7 +2103,7 @@ def health_detector_on_simulated_time(c):
     m, clk, recs = fresh(probe_s=0)
     clk.t += 0.9
     c.ok(m.probe_due(K, False) is None and m.probe_due(K, True) is None, "probe_s = 0 switches the check off")
-    cf = HL.Config({"grace_s": 30, "probe_s": 9}, env={"SWARM_HEALTH_PROBE_S": "7", "SWARM_HEALTH_GRACE_S": "x"})
+    cf = HL.Config({"grace_s": 30, "probe_s": 9}, env={"GUMI_HEALTH_PROBE_S": "7", "GUMI_HEALTH_GRACE_S": "x"})
     c.ok((cf.grace_s, cf.probe_s, cf.suspect_min_s) == (30, 7, 0.8), "settings.json, then the environment; nonsense is ignored")
 
 
@@ -2112,7 +2112,7 @@ class Faulty:
     PROMPT = "Tell me a long story."
 
     def __init__(self, macs, args=(), **env):
-        self.w = World(env=dict({"SWARM_TEST_HOP_MS": "4"}, **env))
+        self.w = World(env=dict({"GUMI_TEST_HOP_MS": "4"}, **env))
         self.a = self.w.found("mac-a", 7000)
         self.a.up_args = list(args)
         self.a.up()
@@ -2196,9 +2196,9 @@ def blip_short_resumes(c):
         c.ok(len(rec) == 1 and rec[0]["device"].startswith("mac-b") and rec[0]["outcome"] == "resumed" and rec[0]["tokens_replayed"] <= 1
              and rec[0]["deepest"] in ("suspect", "probably_gone") and 1.5 < rec[0]["duration_s"] < 6, "history: one record, resumed, nothing replayed", rec)
         p = f.a.run("health")
-        c.ok(p.returncode == 0 and "mac-b" in p.stdout and "healthy" in p.stdout and "jitter" in p.stdout, "`swarm health` prints the table", p.stdout + p.stderr)
+        c.ok(p.returncode == 0 and "mac-b" in p.stdout and "healthy" in p.stdout and "jitter" in p.stdout, "`gumi health` prints the table", p.stdout + p.stderr)
         h = f.a.run("history")
-        c.ok("Short interruptions" in h.stdout, "`swarm history` has a line for it", h.stdout)
+        c.ok("Short interruptions" in h.stdout, "`gumi history` has a line for it", h.stdout)
     finally:
         f.w.close()
 
@@ -2230,13 +2230,13 @@ def blip_long_two_macs(c):
         b.blip(5)
         out, err = p.communicate(timeout=60)
         c.ok(p.returncode == 0 and out == quiet.stdout and err.count("reconnecting") == 1 and "Laying" not in err,
-             "`swarm chat`: one notice, the same text", (out[-200:], err))
+             "`gumi chat`: one notice, the same text", (out[-200:], err))
         n = len(f.blips(n + 1))
         r = f.run(lambda: b.blip(24))
         c.ok(r["err"] is not None and "cannot hold the whole model" in r["err"] and r["text"], "past the grace: a clear error after what was generated",
              r["err"] or r["notes"])
         f.wait(2, 2)
-        c.ok(undisturbed(f) == ref, "when the Mac is back the swarm serves again")
+        c.ok(undisturbed(f) == ref, "when the Mac is back the group serves again")
     finally:
         f.w.close()
 
@@ -2279,7 +2279,7 @@ def blip_three_macs_failover_and_replan(c):
 def crash_restart_and_hang(c):
     """A worker process is killed and comes back as another process; an engine hangs while its
     process keeps answering pings (during an answer, and idle); the whole node is killed."""
-    f = Faulty(2, SWARM_HEALTH_PROBE_S="1", SWARM_HEALTH_PROBE_TIMEOUT_S="2")
+    f = Faulty(2, GUMI_HEALTH_PROBE_S="1", GUMI_HEALTH_PROBE_TIMEOUT_S="2")
     try:
         f.wait(2, 2)
         ref = undisturbed(f)
@@ -2316,7 +2316,7 @@ def crash_restart_and_hang(c):
 @test()
 def blip_when_only_the_worker_can_dial(c):
     """The worker Mac accepts no connections, so only it can restore the link: it notices the silence itself."""
-    w = World(env={"SWARM_TEST_HOP_MS": "4"})
+    w = World(env={"GUMI_TEST_HOP_MS": "4"})
     try:
         a = w.found("mac-a", 8000)
         a.up()
@@ -2337,7 +2337,7 @@ def blip_when_only_the_worker_can_dial(c):
 def waiting_for_a_turn_is_not_silence(c):
     """Four answers at once on Macs whose steps take 2.5 s: a conversation waits several seconds for
     its turn at the engine, and that is not mistaken for a dead Mac (before, this never finished)."""
-    w = World(env={"SWARM_TEST_COMPUTE_MS": "2500"})
+    w = World(env={"GUMI_TEST_COMPUTE_MS": "2500"})
     try:
         a = w.found("mac-a", 8000)
         a.up()
@@ -2370,7 +2370,7 @@ def old_timeouts_switch(c):
 def health_review_on_simulated_time(c):
     """Risk, closed links, several opinions, settings and the engine check, on an injected clock."""
     import random
-    from swarmnode import health as HL, testnet
+    from guminode import health as HL, testnet
     K = ("b", 0)
 
     def fresh(**kw):
@@ -2440,7 +2440,7 @@ def health_review_on_simulated_time(c):
     run_link(m, clk, K, 3)
     c.ok(len(recs) == 1 and (recs[0]["outcome"], recs[0]["deepest"]) == ("replanned", "gone"), "that is recorded as what it was", recs)
 
-    cf = HL.Config({"grace_s": 0, "suspect_min_s": 3, "suspect_max_s": 1, "dial_timeout_s": -1, "rejoin_wait_s": 0}, env={"SWARM_HEALTH_BACKOFF_MAX_S": "nan"})
+    cf = HL.Config({"grace_s": 0, "suspect_min_s": 3, "suspect_max_s": 1, "dial_timeout_s": -1, "rejoin_wait_s": 0}, env={"GUMI_HEALTH_BACKOFF_MAX_S": "nan"})
     c.ok((cf.grace_s, cf.suspect_min_s, cf.suspect_max_s, cf.dial_timeout_s, cf.rejoin_wait_s, cf.backoff_max_s) == (15, 0.8, 2.5, 1, 0, 0.5)
          and len(cf.ignored) == 4, "settings that make no sense are not used, and are named", vars(cf))
 
@@ -2490,10 +2490,10 @@ class Rig:
 
     def __init__(self, cuts=((0, 6), (6, 12)), spares=0, env=None, **health):
         import tempfile
-        from swarmchain import wire
-        from swarmnode import health as HL
-        from swarmnode.chain import ChainCoordinator, Cfg, node_addr
-        self.wire, self.root = wire, tempfile.mkdtemp(prefix="swarm-rig-")
+        from gumichain import wire
+        from guminode import health as HL
+        from guminode.chain import ChainCoordinator, Cfg, node_addr
+        self.wire, self.root = wire, tempfile.mkdtemp(prefix="gumi-rig-")
         self.procs, self.ports, self.env, self.blocked, self.dials = [], [], env or {}, set(), 0
         self.layers = list(cuts) + [cuts[0]] * spares
         for i, ly in enumerate(self.layers):
@@ -2513,8 +2513,8 @@ class Rig:
     def start(self, i):
         import subprocess
         e = dict(os.environ, PYTHONPATH=os.pathsep.join(vmac.PATHS), OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
-                 SWARM_HOME=self.root, SWARM_TEST_NET=os.path.join(self.root, "net-%d" % i), SWARM_TEST_HOP_MS="4", **self.env)
-        self.procs[i] = subprocess.Popen([sys.executable, "-m", "swarmnode.worker", "--port", str(self.ports[i]), "--host", "127.0.0.1", "--model", MODEL,
+                 GUMI_HOME=self.root, GUMI_TEST_NET=os.path.join(self.root, "net-%d" % i), GUMI_TEST_HOP_MS="4", **self.env)
+        self.procs[i] = subprocess.Popen([sys.executable, "-m", "guminode.worker", "--port", str(self.ports[i]), "--host", "127.0.0.1", "--model", MODEL,
                                           "--start-unloaded"], env=e, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, cwd=self.root)
         if not self.procs[i].stdout.readline().startswith("READY"):
             raise Failed("worker %d did not start" % i)
@@ -2596,7 +2596,7 @@ class ShiftedTime:
 def chain_holds_and_resumes(c):
     """Every connection of a conversation ends (reset or closed; both ends or one), between
     answers and in the middle of one: held, dialled again, resumed; nothing dropped or repeated."""
-    from swarmnode import chain as CH
+    from guminode import chain as CH
     g = Rig()
     try:
         co, prompt = g.co, prompt_ids("Tell me a long story.")
@@ -2668,7 +2668,7 @@ def chain_holds_and_resumes(c):
 
 
 def resume_believed(co, **kw):
-    from swarmnode import health as HL
+    from guminode import health as HL
     r = co.slices[0].primary
     n, was = len(co.iids), co.stats.get("resumes", 0)
     h = dict(dict(t="resume_ack", tag=r.gen, len=n, epoch=co.epoch, sum=HL.ids_sum(co.iids)), **kw)
@@ -2684,8 +2684,8 @@ def resume_believed(co, **kw):
 def chain_bookkeeping(c):
     """The coordinator slept; two workers of one slice stall; the conversation ends while a dial is
     under way; a goodbye whose own connection is gone."""
-    from swarmchain import coordinator as CO
-    from swarmnode import chain as CH, health as HL
+    from gumichain import coordinator as CO
+    from guminode import chain as CH, health as HL
     g = Rig(spares=1)
     shift = ShiftedTime()
     try:
@@ -2779,7 +2779,7 @@ def chain_bookkeeping(c):
 def who_may_send_the_new_messages(c):
     """probe, resume, reach, restart: only a coordinator; reach and restart only over the standing
     link; resume only the conversation's own coordinator, and it waits for the step in flight."""
-    from swarmnode import health as HL, worker as WK
+    from guminode import health as HL, worker as WK
 
     class Sec:
         device_id, sent = "me", None
@@ -2861,7 +2861,7 @@ def who_may_send_the_new_messages(c):
 def one_helper_is_not_enough(c):
     """What other Macs say about a quiet one: "refused" is not our own refusal, one that is on another
     network is not asked, one "yes" outweighs, and nothing counts before our own dials have failed."""
-    from swarmnode import health as HL, service as SV
+    from guminode import health as HL, service as SV
     K = ("quiet", 0)
 
     class L:
@@ -2936,7 +2936,7 @@ def connections_end_idle_and_busy(c):
                  "idle, %s noticed by %s: nothing rebuilt, no conversation dropped" % (how, side), (st["replans"], k0, kept(f.a), st["events"]))
         r2 = api_chat(f.a, said + [{"role": "assistant", "content": r1["choices"][0]["message"]["content"]}, {"role": "user", "content": "Two."}],
                       temperature=0, max_tokens=20, user="s1")
-        c.ok(r2["usage"]["prompt_tokens_details"]["cached_tokens"] > 20 and not r2["swarm"]["recoveries"], "the next question continues the kept conversation", (r2["usage"], r2["swarm"]))
+        c.ok(r2["usage"]["prompt_tokens_details"]["cached_tokens"] > 20 and not r2["gumi"]["recoveries"], "the next question continues the kept conversation", (r2["usage"], r2["gumi"]))
         for what, act in (
                 ("reset", lambda: b.end("reset")), ("closed", lambda: b.end("close")),
                 ("reset, only the first Mac notices", lambda: b.end("reset", "far")),
@@ -2967,7 +2967,7 @@ def connections_end_idle_and_busy(c):
 @test()
 def blip_when_only_the_coordinator_can_dial(c):
     """The first Mac accepts no connections, so only it can restore the link."""
-    w = World(env={"SWARM_TEST_HOP_MS": "4"})
+    w = World(env={"GUMI_TEST_HOP_MS": "4"})
     try:
         a = w.found("mac-a", 8000)
         a.up()
@@ -2999,7 +2999,7 @@ def blip_when_only_the_coordinator_can_dial(c):
 def outage_return_times(c):
     """How soon after the network is back does the first Mac hear the second again?  Only the second
     can dial (its firewall refuses): silent outages and ones that end every connection, 3 s and 10 s."""
-    w = World(env={"SWARM_TEST_HOP_MS": "4"})
+    w = World(env={"GUMI_TEST_HOP_MS": "4"})
     try:
         a = w.found("mac-a", 8000)
         a.up()
@@ -3028,10 +3028,10 @@ def outage_return_times(c):
 
 @test()
 def coordinator_sleeps(c):
-    """Every process of the first Mac is stopped for 30 s (SWARM_TEST_FREEZE_S: another length),
+    """Every process of the first Mac is stopped for 30 s (GUMI_TEST_FREEZE_S: another length),
     during an answer and while idle: on waking it lays nothing out again, the others are still there."""
     import signal
-    nap = float(os.environ.get("SWARM_TEST_FREEZE_S") or 30)
+    nap = float(os.environ.get("GUMI_TEST_FREEZE_S") or 30)
     f = Faulty(2)
     try:
         st = f.wait(2, 2)
@@ -3051,9 +3051,9 @@ def coordinator_sleeps(c):
                     if n == 40 and not fired:
                         fired.append(1)
                         threading.Thread(target=sleep, daemon=True).start()
-                code, chunks, raw = f.a.sse(dict(messages=[{"role": "user", "content": f.PROMPT}], temperature=0, max_tokens=260, swarm_return_ids=True),
+                code, chunks, raw = f.a.sse(dict(messages=[{"role": "user", "content": f.PROMPT}], temperature=0, max_tokens=260, gumi_return_ids=True),
                                             timeout=nap + 60, on_chunk=on_chunk)
-                sw = next((x["swarm"] for x in chunks if isinstance(x, dict) and "swarm" in x), {})
+                sw = next((x["gumi"] for x in chunks if isinstance(x, dict) and "gumi" in x), {})
                 c.ok(sw.get("token_ids") == ref and sw.get("recoveries") == [], "asleep for %.0f s in the middle of an answer: it goes on, the same tokens" % nap, raw[-400:])
             else:
                 sleep()
@@ -3068,7 +3068,7 @@ def coordinator_sleeps(c):
 @test()
 def engine_check_only_observes(c):
     """probe_observe: a hung engine is written down with what would have been done, and left alone."""
-    f = Faulty(2, SWARM_HEALTH_PROBE_OBSERVE="1", SWARM_HEALTH_PROBE_S="1", SWARM_HEALTH_PROBE_TIMEOUT_S="1")
+    f = Faulty(2, GUMI_HEALTH_PROBE_OBSERVE="1", GUMI_HEALTH_PROBE_S="1", GUMI_HEALTH_PROBE_TIMEOUT_S="1")
     try:
         f.wait(2, 2)
         b, log = f.macs[0], os.path.join(f.a.home, "run", "engine-check.log")

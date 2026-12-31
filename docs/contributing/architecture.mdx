@@ -21,15 +21,15 @@ flowchart LR
 
 | Piece | Code | Job |
 |---|---|---|
-| Service | `node/swarmnode/service.py` | Owns the network, conversations and recovery |
-| Planner | `node/swarmnode/plan.py` | Chooses who holds what. Pure functions |
-| Chain | `node/swarmnode/chain.py` | Runs one conversation through the workers |
-| Health | `node/swarmnode/health.py` | Judges whether a Mac is there |
-| Worker | `node/swarmnode/worker.py` | Holds layers and computes |
+| Service | `node/guminode/service.py` | Owns the network, conversations and recovery |
+| Planner | `node/guminode/plan.py` | Chooses who holds what. Pure functions |
+| Chain | `node/guminode/chain.py` | Runs one conversation through the workers |
+| Health | `node/guminode/health.py` | Judges whether a Mac is there |
+| Worker | `node/guminode/worker.py` | Holds layers and computes |
 | Engine | `kit/mlx_engine.py` | Runs a range of layers with MLX |
 | Guard | `guard/` | Protects the Mac's owner |
-| Identity | `join/swarmnet/` | Invites, certificates, removal |
-| Protocol | `prototype/swarmchain/` | Messages, resend, rollback. The base of chain and worker |
+| Identity | `join/guminet/` | Invites, certificates, removal |
+| Protocol | `prototype/gumichain/` | Messages, resend, rollback. The base of chain and worker |
 
 ## Ideas worth knowing before you start
 

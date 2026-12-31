@@ -23,27 +23,27 @@ It does not yet notice when you need the graphics chip, for example for video wo
 It offers part of what is free, never a share of the total. To set the limit yourself:
 
 ```bash
-./swarm up --budget-gb 12
+./gumi up --budget-gb 12
 ```
 
 ## Pause it
 
 ```bash
-touch ~/.swarm/guard-pause     # drop everything now
-rm ~/.swarm/guard-pause        # allow it again
+touch ~/.gumi/guard-pause     # drop everything now
+rm ~/.gumi/guard-pause        # allow it again
 ```
 
 Ctrl-C in the `up` window stops it completely.
 
 ## Remove it
 
-Stop it, then delete the project folder and `~/.swarm`. If you installed the AirDrop helper, first run
-`./swarm awdl-helper uninstall`.
+Stop it, then delete the project folder and `~/.gumi`. If you installed the AirDrop helper, first run
+`./gumi awdl-helper uninstall`.
 
 ## Run without the guard
 
 ```bash
-./swarm up --no-guard --budget-gb 12
+./gumi up --no-guard --budget-gb 12
 ```
 
 The Mac then keeps helping whatever you are doing. Use it for testing, or on a Mac nobody works on.

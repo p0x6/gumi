@@ -1,4 +1,4 @@
-# Pooled LLM (working title)
+# Gumi
 
 **Run an open-weight model that is too big for one Mac, on the spare memory of several.**
 
@@ -11,7 +11,7 @@ the internet, and it is built for laptops: people close them, unplug them and ne
 > **every Mac that takes part could recover what you type.** Use it only among people who trust each
 > other. See [what it does and does not protect](docs/privacy.mdx).
 
-The project has no final name yet. Until it does, the command is `./swarm`.
+*Gumi* (組, said "GOO-mee") comes from the Japanese word for a crew: people who work together.
 
 ## Quick start
 
@@ -22,16 +22,16 @@ You need two Apple Silicon Macs on the same network and about 23 GB of disk on t
 ./setup.sh
 
 # on the first Mac
-./swarm get-model          # says the size and asks first
-./swarm init               # prints an invite
-./swarm up                 # leave it running
+./gumi get-model          # says the size and asks first
+./gumi init               # prints an invite
+./gumi up                 # leave it running
 
 # on the other Mac: paste the invite that init printed
-./swarm join swarm1:...
-./swarm up
+./gumi join gumi1:...
+./gumi up
 
 # back on the first Mac, in a second window
-./swarm chat
+./gumi chat
 ```
 
 Full guide: [docs/quickstart.mdx](docs/quickstart.mdx).

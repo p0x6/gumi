@@ -9,7 +9,7 @@
 What a normal run does:
   1. loads the model's tokenizer and chat template (no MLX), builds the prompt ids;
   2. starts one worker PROCESS per layer slice, plus standbys, through the same command
-     line examples/cli_demo.sh uses (`$PYTHON -m swarmchain worker ...`, $PYTHON defaults
+     line examples/cli_demo.sh uses (`$PYTHON -m gumichain worker ...`, $PYTHON defaults
      to this interpreter);
   3. sends the prompt through the chain and streams the text; with --kill-after K it
      kill -9's the primary of one slice after K tokens;
@@ -47,11 +47,11 @@ DIAG_PROMPT = "Say hello in five words."
 
 import numpy as np  # noqa: E402
 
-from swarmchain import text as T  # noqa: E402
+from gumichain import text as T  # noqa: E402
 
 
 def results_dir():
-    d = os.environ.get("SWARM_RESULTS_DIR") or os.path.expanduser("~/swarm-results")
+    d = os.environ.get("GUMI_RESULTS_DIR") or os.path.expanduser("~/gumi-results")
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -80,13 +80,13 @@ def use_fake_mlx():
     if FAKE_MLX not in sys.path:
         sys.path.insert(0, FAKE_MLX)
     os.environ["PYTHONPATH"] = FAKE_MLX + os.pathsep + os.environ.get("PYTHONPATH", "")
-    os.environ["SWARM_FAKE_MLX"] = "1"
+    os.environ["GUMI_FAKE_MLX"] = "1"
 
 
 # =========================================================================== layout
 def model_layers(model, engine):
     if engine == "standin":
-        from swarmchain.engine import _parse_spec
+        from gumichain.engine import _parse_spec
         return _parse_spec(model)["layers"]
     fam, mt, text = T.detect_family(model)
     n = text.get("num_hidden_layers")
@@ -113,7 +113,7 @@ def make_cuts(n_layers, slices, cuts=None):
 # =========================================================================== workers
 class Remote:
     """A worker already running on another machine (started there with
-    `./swarm serve-slice`).  This side only knows its address."""
+    `./gumi serve-slice`).  This side only knows its address."""
     standby = False
 
     def __init__(self, addr, layers, standby=False):
@@ -143,7 +143,7 @@ def check_reachable(addr, layers, timeout=5.0):
     except OSError as ex:
         raise SystemExit(
             "cannot reach the worker for layers %d:%d at %s:%d (%s).\n"
-            "  Is `./swarm serve-slice` still running on that Mac, and does it show this address and port?\n"
+            "  Is `./gumi serve-slice` still running on that Mac, and does it show this address and port?\n"
             "  Does that Mac's firewall allow incoming connections (System Settings > Network > Firewall)?\n"
             "  Are both Macs on the same network, and does the network let devices talk to each other?"
             % (layers[0], layers[1], addr[0], addr[1], ex))
@@ -170,13 +170,13 @@ class Proc:
 
 
 class Workers:
-    """Starts `$PYTHON -m swarmchain worker ...` processes (the CLI of examples/cli_demo.sh)."""
+    """Starts `$PYTHON -m gumichain worker ...` processes (the CLI of examples/cli_demo.sh)."""
 
     def __init__(self, engine, engine_module, model, tmp, extra_env=None):
         self.engine, self.engine_module, self.model, self.tmp = engine, engine_module, model, tmp
         self.python = os.environ.get("PYTHON") or sys.executable
         self.env = dict(os.environ, PYTHONPATH=HERE + os.pathsep + os.environ.get("PYTHONPATH", ""),
-                        PYTHONDONTWRITEBYTECODE="1", SWARM_ENGINE_STATS_DIR=tmp)
+                        PYTHONDONTWRITEBYTECODE="1", GUMI_ENGINE_STATS_DIR=tmp)
         if engine == "standin":
             self.env.update(OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
         self.env.update(extra_env or {})
@@ -188,7 +188,7 @@ class Workers:
         """specs: [(layers, standby)].  Starts them together, waits for every READY line."""
         new = []
         for layers, standby in specs:
-            cmd = [self.python, "-m", "swarmchain", "worker", "--host", "127.0.0.1", "--port", "0",
+            cmd = [self.python, "-m", "gumichain", "worker", "--host", "127.0.0.1", "--port", "0",
                    "--layers", "%d:%d" % layers]
             if standby:
                 cmd.append("--standby")
@@ -281,7 +281,7 @@ class Workers:
 # =========================================================================== references
 def standin_reference(prompt_ids, max_tokens, stop_ids, model, sample):
     """Single process, every layer, same sampler: the ground truth for the stand-in engine."""
-    from swarmchain.engine import StandInEngine
+    from gumichain.engine import StandInEngine
     eng = StandInEngine(model, 0, None)
     s = eng.new_session()
     toks = list(prompt_ids)
@@ -409,7 +409,7 @@ def run_chat(a, out=None, say=None):
         rep.update(model=os.path.basename(str(model).rstrip("/")), family=fam, model_type=mt)
         tok = T.load_tokenizer(model)
     else:
-        from swarmchain.engine import _parse_spec
+        from gumichain.engine import _parse_spec
         vocab = _parse_spec(model)["vocab"]
         tdir = a.tokenizer and T.resolve_model_dir(a.tokenizer)
         tok = T.load_tokenizer(tdir, vocab)
@@ -456,7 +456,7 @@ def run_chat(a, out=None, say=None):
                               has_template=getattr(tok, "has_template", False),
                               has_thinking_switch=getattr(tok, "has_thinking_switch", False)))
 
-    tmp = tempfile.mkdtemp(prefix="swarm-chat-")
+    tmp = tempfile.mkdtemp(prefix="gumi-chat-")
     ws = Workers(engine, a.engine_module, model, tmp)
     co = None
     code = 0
@@ -485,7 +485,7 @@ def run_chat(a, out=None, say=None):
                 "standby" if w.standby else "primary", w.layers[0], w.layers[1], w.p.pid, w.ready_s,
                 "  (engine load %.2f s, weights %s)" % (e["load_seconds"], gb(e.get("weights_nbytes", 0))) if e else ""))
 
-        from swarmchain.coordinator import Coordinator, Cfg
+        from gumichain.coordinator import Coordinator, Cfg
         kw = dict(shadow=bool(stand), hedge=bool(stand) and not a.no_hedge)
         if engine != "standin":
             kw.update(hang_s=a.hang_s, detect_ms=5000.0, hedge_ms=a.hedge_ms)
@@ -500,7 +500,7 @@ def run_chat(a, out=None, say=None):
         co = cls([w.addr for w in prim], [w.addr for w in stand], [], Cfg(**kw),
                  log=(lambda s: events.append((time.time(), s))) if not a.verbose else say)
         if spec:
-            from swarmchain.draft import NGramDraft
+            from gumichain.draft import NGramDraft
             caps = [(s.primary.info.get("draft") or {}) for s in co.slices]
             if a.spec_draft == "ngram":
                 co.draft = NGramDraft()
@@ -769,7 +769,7 @@ def cmd_diagnose(a):
     def machine():
         return dict(platform=platform.platform(), machine=platform.machine(), python=sys.version.split()[0],
                     executable=sys.executable, ram=gb(phys_ram()), cwd_is_prototype=os.getcwd() == HERE,
-                    env={k: os.environ.get(k) for k in ("HF_HOME", "HF_HUB_OFFLINE", "SWARM_MLX_THREAD", "SWARM_FAKE_MLX", "PYTHON") if os.environ.get(k)})
+                    env={k: os.environ.get(k) for k in ("HF_HOME", "HF_HUB_OFFLINE", "GUMI_MLX_THREAD", "GUMI_FAKE_MLX", "PYTHON") if os.environ.get(k)})
     D.step("machine", machine)
 
     def versions():
@@ -1089,7 +1089,7 @@ def cmd_diagnose(a):
         model loaded on the main thread and called from another one?"""
         python = os.environ.get("PYTHON") or sys.executable
         p = subprocess.run([python, os.path.abspath(__file__), "--_thread-probe", mdir, str(cut)],
-                           env=dict(os.environ, SWARM_MLX_THREAD="0", PYTHONDONTWRITEBYTECODE="1"),
+                           env=dict(os.environ, GUMI_MLX_THREAD="0", PYTHONDONTWRITEBYTECODE="1"),
                            capture_output=True, text=True, timeout=1800)
         return dict(exit_code=p.returncode, stdout=p.stdout[-1500:], stderr=p.stderr[-3000:])
     if not a.quick:
@@ -1107,7 +1107,7 @@ def cmd_diagnose(a):
 
 def cmd_thread_probe(mdir, cut):
     from engines.mlx_engine import Engine
-    e = Engine(mdir, 0, int(cut))           # SWARM_MLX_THREAD=0: built on the main thread
+    e = Engine(mdir, 0, int(cut))           # GUMI_MLX_THREAD=0: built on the main thread
     assert e._exec is None
     h = e.embed([1])
     s = e.new_session()
@@ -1136,8 +1136,8 @@ def cmd_selftest(a):
     """No MLX, no model.  Part 1: tokenizer + stand-in engine through real worker processes.
     Part 2: the MLX code paths against the numpy stand-in for mlx (engines/fake_mlx)."""
     results = []
-    tmp_results = tempfile.mkdtemp(prefix="swarm-selftest-")
-    os.environ["SWARM_RESULTS_DIR"] = tmp_results
+    tmp_results = tempfile.mkdtemp(prefix="gumi-selftest-")
+    os.environ["GUMI_RESULTS_DIR"] = tmp_results
     quiet = lambda s: None  # noqa: E731
 
     def check(name, cond, extra=""):
@@ -1145,7 +1145,7 @@ def cmd_selftest(a):
         print("%s %-72s %s" % ("PASS" if cond else "FAIL", name, extra), flush=True)
 
     tdir = None
-    for cand in (a.tokenizer, a.model, os.environ.get("SWARM_TOKENIZER_DIR"), os.environ.get("SMOKE_MODEL")):
+    for cand in (a.tokenizer, a.model, os.environ.get("GUMI_TOKENIZER_DIR"), os.environ.get("SMOKE_MODEL")):
         if cand:
             try:
                 d = T.resolve_model_dir(cand)
@@ -1293,7 +1293,7 @@ def cmd_selftest(a):
     if have_real_mlx:
         print("   (real mlx is importable here; the fake is still used for this part, in subprocesses)")
     saved_path, saved_env = list(sys.path), dict(os.environ)
-    fake_root = tempfile.mkdtemp(prefix="swarm-fake-models-")
+    fake_root = tempfile.mkdtemp(prefix="gumi-fake-models-")
     try:
         sys.path.insert(0, FAKE_MLX)
         from fake_model import make_fake_model
@@ -1390,7 +1390,7 @@ def cmd_serve_slice(a):
         raise SystemExit("slice %d does not exist: with --slices %d the slices are 0..%d"
                          % (a.serve_slice, len(slices), len(slices) - 1))
     layers = slices[a.serve_slice]
-    cmd = [os.environ.get("PYTHON") or sys.executable, "-m", "swarmchain", "worker", "--host", "0.0.0.0",
+    cmd = [os.environ.get("PYTHON") or sys.executable, "-m", "gumichain", "worker", "--host", "0.0.0.0",
            "--port", str(a.port), "--layers", "%d:%d" % layers]
     if a.standby:
         cmd.append("--standby")
@@ -1438,9 +1438,9 @@ def main(argv=None):
     ap.add_argument("--cuts", default=None, help="explicit layer boundaries, e.g. 8,16 (instead of --slices)")
     ap.add_argument("--standbys", default="auto", help="all | none | auto | comma list of slice indexes that get a standby")
     ap.add_argument("--remote", action="append", default=[], metavar="SLICE=HOST:PORT",
-                    help="this slice's worker is already running on another Mac (./swarm serve-slice there); repeatable")
+                    help="this slice's worker is already running on another Mac (./gumi serve-slice there); repeatable")
     ap.add_argument("--remote-standby", action="append", default=[], metavar="SLICE=HOST:PORT",
-                    help="a standby for this slice is running on another Mac (./swarm serve-slice --standby there); repeatable")
+                    help="a standby for this slice is running on another Mac (./gumi serve-slice --standby there); repeatable")
     ap.add_argument("--serve-slice", type=int, default=None, metavar="INDEX",
                     help="do not chat: serve slice INDEX of --slices for a chat started on another Mac")
     ap.add_argument("--port", type=int, default=7001, help="--serve-slice: port to listen on")
@@ -1476,7 +1476,7 @@ def main(argv=None):
     ap.add_argument("--verbose", action="store_true", help="print the coordinator's event log")
     ap.add_argument("--fake-mlx", action="store_true", help="TEST ONLY: use the numpy stand-in for mlx (engines/fake_mlx)")
     ap.add_argument("--selftest", action="store_true", help="no MLX, no model: check the text path and the plumbing")
-    ap.add_argument("--diagnose", action="store_true", help="step-by-step first-run report into ~/swarm-results")
+    ap.add_argument("--diagnose", action="store_true", help="step-by-step first-run report into ~/gumi-results")
     ap.add_argument("--quick", action="store_true", help="--diagnose: skip the cross-thread probe")
     a = ap.parse_args(argv)
     if a.selftest:
@@ -1486,7 +1486,7 @@ def main(argv=None):
     if a.engine == "standin" and a.model is None:
         a.model = "standin:layers=12,d=32,heads=4,vocab=512,mlp=64,seed=0"
     if a.model is None:
-        ap.error("no model: pass --model, or set SMOKE_MODEL / TARGET_MODEL (./swarm does)")
+        ap.error("no model: pass --model, or set SMOKE_MODEL / TARGET_MODEL (./gumi does)")
     if a.diagnose:
         return cmd_diagnose(a)
     if a.serve_slice is not None:

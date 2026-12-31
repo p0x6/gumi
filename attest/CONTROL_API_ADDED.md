@@ -105,7 +105,7 @@ exactly which machines will process / did process it, and at what trust level.
 
 - On enrolment and on every reconnect, the coordinator runs the admission challenge-response
   (`attest/admission.py`) over the existing mutual-TLS link: it sends a fresh nonce, the worker
-  returns evidence bound to the nonce AND its swarmnet TLS device key, and admission applies the
+  returns evidence bound to the nonce AND its guminet TLS device key, and admission applies the
   network policy. The TLS device key is the one in the certificate of that connection.
 - It records each member's result in a `Membership` and re-checks on a timer
   (`Membership.due_for_recheck`, default every 300 s) and on reconnect. A member that stops
@@ -119,6 +119,6 @@ exactly which machines will process / did process it, and at what trust level.
 
 The admission nonce and evidence are small JSON messages. They can ride the standing link as two
 new message types (e.g. `attest_challenge` / `attest_evidence`) alongside the existing `hello` /
-`node` / `guard` messages in `node/swarmnode/service.py` and the worker side, or piggyback on the
+`node` / `guard` messages in `node/guminode/service.py` and the worker side, or piggyback on the
 enrolment reply. The channel binding uses the peer's TLS SubjectPublicKeyInfo, available from the
-connection's certificate (swarmnet already exposes the peer device id from the same certificate).
+connection's certificate (guminet already exposes the peer device id from the same certificate).

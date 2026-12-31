@@ -9,7 +9,7 @@
 //
 //   attest-helper capabilities
 //       { "macos": "27.1", "app_attest": true, "managed_identity": true, "team_id": "TEAMID",
-//         "app_id": "TEAMID.io.swarm.worker" }
+//         "app_id": "TEAMID.io.gumi.worker" }
 //
 //   attest-helper app-attest --challenge <hex>   [--key-id <base64>]
 //       App Attest (macOS 27+). First run attests a fresh Secure Enclave key and caches its
@@ -78,17 +78,17 @@ func hexToData(_ hex: String) -> Data? {
 // The app id this build attests as. CHANGE the team id / bundle id for your signing identity;
 // it must equal policy.expected_app_id on the verifier. Read from Info.plist when embedded.
 func appIdentifier() -> String {
-    if let team = Bundle.main.object(forInfoDictionaryKey: "SwarmTeamIdentifier") as? String,
+    if let team = Bundle.main.object(forInfoDictionaryKey: "GumiTeamIdentifier") as? String,
        let bundle = Bundle.main.bundleIdentifier {
         return "\(team).\(bundle)"
     }
-    // Fallback for a bare command-line build: override with SWARM_APP_ID.
-    return ProcessInfo.processInfo.environment["SWARM_APP_ID"] ?? "TEAMID.io.swarm.worker"
+    // Fallback for a bare command-line build: override with GUMI_APP_ID.
+    return ProcessInfo.processInfo.environment["GUMI_APP_ID"] ?? "TEAMID.io.gumi.worker"
 }
 
 // Where the attested App Attest key id is cached between runs.
 func keyIdCachePath() -> URL {
-    let base = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".swarm")
+    let base = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gumi")
     try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
     return base.appendingPathComponent("appattest-keyid")
 }
@@ -226,7 +226,7 @@ func loadManagedIdentity() -> SecIdentity? {
         kSecClass as String: kSecClassIdentity,
         kSecReturnRef as String: true,
         kSecMatchLimit as String: kSecMatchLimitOne,
-        // kSecAttrLabel as String: "Swarm Device Attestation",   // set to the profile's label
+        // kSecAttrLabel as String: "Gumi Device Attestation",   // set to the profile's label
     ]
     var item: CFTypeRef?
     let status = SecItemCopyMatching(query as CFDictionary, &item)
@@ -295,9 +295,9 @@ func managed() {
 // A stable per-machine identifier to carry alongside the attestation (the enrolled identifier in
 // the leaf is authoritative; this is a convenience). NOTE (UNCERTAIN): IOPlatformUUID via
 // IORegistry is the usual source; omitted here to avoid IOKit boilerplate. The node may pass its
-// own swarmnet device id instead.
+// own guminet device id instead.
 func deviceIdentifier() -> String {
-    return ProcessInfo.processInfo.environment["SWARM_DEVICE_ID"] ?? Host.current().localizedName ?? "mac"
+    return ProcessInfo.processInfo.environment["GUMI_DEVICE_ID"] ?? Host.current().localizedName ?? "mac"
 }
 
 // MARK: - main

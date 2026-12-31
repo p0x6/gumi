@@ -22,11 +22,11 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "tests"))
 
-from swarmchain import wire                                     # noqa: E402
-from swarmchain.harness import Fleet, set_net                   # noqa: E402
-from swarmchain.coordinator import Coordinator, Cfg, Hang, Superseded   # noqa: E402
-from swarmchain.engine import reference_generate, StandInEngine   # noqa: E402
-from swarmchain.draft import (OracleDraft, NGramDraft, FirstOf, LocalModelDraft,      # noqa: E402
+from gumichain import wire                                     # noqa: E402
+from gumichain.harness import Fleet, set_net                   # noqa: E402
+from gumichain.coordinator import Coordinator, Cfg, Hang, Superseded   # noqa: E402
+from gumichain.engine import reference_generate, StandInEngine   # noqa: E402
+from gumichain.draft import (OracleDraft, NGramDraft, FirstOf, LocalModelDraft,      # noqa: E402
                               spec_model, spec_period, expected_ms, break_even)
 import spechelp                                                 # noqa: E402
 import test_invariant as inv                                    # noqa: E402
@@ -134,7 +134,7 @@ def test_stale_speculative_reply_is_never_accepted():
     if not ok or st["spec_misses"] < 15:
         return False, "clean build: tokens %s, stats %s" % ("ok" if ok else "WRONG", st)
     p = subprocess.run([sys.executable, os.path.abspath(__file__), "--scenario", "stale"],
-                       env=dict(os.environ, SWARMCHAIN_BUG="accept_stale", PYTHONDONTWRITEBYTECODE="1"),
+                       env=dict(os.environ, GUMICHAIN_BUG="accept_stale", PYTHONDONTWRITEBYTECODE="1"),
                        capture_output=True, text=True, timeout=120)
     return p.returncode != 0, "clean build ok with %d wrong guesses rolled back; with accept_stale injected: %s" % (
         st["spec_misses"], "caught (exit %d)" % p.returncode if p.returncode else "NOT CAUGHT")
@@ -564,7 +564,7 @@ def test_draft_tools_run_on_a_model_folder_without_mlx():
     import json
     import shutil
     import tempfile
-    tmp = tempfile.mkdtemp(prefix="swarm-draft-tools-")
+    tmp = tempfile.mkdtemp(prefix="gumi-draft-tools-")
     errs = []
     try:
         sys.path.insert(0, os.path.join(HERE, "engines", "fake_mlx"))
@@ -572,7 +572,7 @@ def test_draft_tools_run_on_a_model_folder_without_mlx():
         sys.path.remove(os.path.join(HERE, "engines", "fake_mlx"))
         with_head = make_fake_model(os.path.join(tmp, "with"), "hybrid", mtp=True)
         without = make_fake_model(os.path.join(tmp, "without"), "hybrid")
-        env = dict(os.environ, SWARM_RESULTS_DIR=os.path.join(tmp, "res"), PYTHONDONTWRITEBYTECODE="1")
+        env = dict(os.environ, GUMI_RESULTS_DIR=os.path.join(tmp, "res"), PYTHONDONTWRITEBYTECODE="1")
         for folder, found in ((with_head, True), (without, False)):
             p = subprocess.run([sys.executable, os.path.join(HERE, "draft_diagnose.py"), "--model", folder],
                                env=env, capture_output=True, text=True, timeout=60)

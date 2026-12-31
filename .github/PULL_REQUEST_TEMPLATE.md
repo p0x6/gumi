@@ -4,7 +4,7 @@
 
 ## How it was tested
 
-- [ ] `./swarm test` passes
+- [ ] `./gumi test` passes
 - [ ] There is a test that fails without this change (for bug fixes)
 - Ran on: <!-- simulation only, or which Macs, chips and macOS version -->
 

@@ -24,9 +24,9 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from swarmchain.harness import Fleet, set_net                # noqa: E402
-from swarmchain.coordinator import Coordinator, Cfg          # noqa: E402
-from swarmchain.engine import reference_generate             # noqa: E402
+from gumichain.harness import Fleet, set_net                # noqa: E402
+from gumichain.coordinator import Coordinator, Cfg          # noqa: E402
+from gumichain.engine import reference_generate             # noqa: E402
 
 LAYERS = [(0, 4), (4, 8), (8, 12)]
 
@@ -42,7 +42,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tokens", type=int, default=60)
     ap.add_argument("--delays", default="0,5,20")
-    ap.add_argument("--secure", action="store_true", help="run over mutual TLS (swarmnet) and report its overhead")
+    ap.add_argument("--secure", action="store_true", help="run over mutual TLS (guminet) and report its overhead")
     ap.add_argument("--out", default=os.path.join(HERE, "out", "measure_direct"))
     a = ap.parse_args()
     os.makedirs(os.path.dirname(a.out), exist_ok=True)
@@ -52,7 +52,7 @@ def main():
     variants = [("plain TCP", None)]
     testnet = None
     if a.secure:
-        from swarmchain.secure import TestNet
+        from gumichain.secure import TestNet
         testnet = TestNet()
         variants.append(("mutual TLS", testnet))
     res = {}

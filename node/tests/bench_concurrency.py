@@ -37,13 +37,13 @@ def measure(n_macs, counts, tokens, compute=COMPUTE_MS, hop=HOP_MS, say=print):
     rows = []
     try:
         budget = {2: 7000, 3: 5000}.get(n_macs, 12600 // n_macs + 800)
-        a = w.found("mac-a", budget, SWARM_TEST_COMPUTE_MS=compute)
+        a = w.found("mac-a", budget, GUMI_TEST_COMPUTE_MS=compute)
         a.up_args = ["--max-conversations", str(max(counts)), "--redundancy", "none"]
-        a.extra_env["SWARM_MAX_KEPT_CONVERSATIONS"] = str(max(counts) + 1)
+        a.extra_env["GUMI_MAX_KEPT_CONVERSATIONS"] = str(max(counts) + 1)
         a.up()
         for i in range(1, n_macs):
-            m = w.join(a, "mac-%s" % "abcdefgh"[i], budget, SWARM_TEST_COMPUTE_MS=compute, SWARM_TEST_HOP_MS=hop,
-                       SWARM_TEST_IN_MS=hop)
+            m = w.join(a, "mac-%s" % "abcdefgh"[i], budget, GUMI_TEST_COMPUTE_MS=compute, GUMI_TEST_HOP_MS=hop,
+                       GUMI_TEST_IN_MS=hop)
             m.up()
         end = time.time() + 30
         st = None
@@ -59,7 +59,7 @@ def measure(n_macs, counts, tokens, compute=COMPUTE_MS, hop=HOP_MS, say=print):
             body = dict(messages=[{"role": "user", "content": "Question number %d, please." % i}], temperature=0,
                         max_tokens=n, user="bench-%d" % i)
             code, r = a.http("POST", "/v1/chat/completions", body, timeout=600)
-            out[i] = r["swarm"] if code == 200 else None
+            out[i] = r["gumi"] if code == 200 else None
             if code == 200:
                 out[i]["n"] = r["usage"]["completion_tokens"]
         for i in range(max(counts)):                        # connections made, prompts computed
@@ -103,7 +103,7 @@ def main():
         rows += measure(k, [int(x) for x in a.n.split(",")], a.tokens)
     if a.json:
         with open(a.json, "w") as f:
-            json.dump(dict(kind="swarm-concurrency-emulation", compute_ms=COMPUTE_MS, hop_ms_each_way=HOP_MS, rows=rows), f, indent=1)
+            json.dump(dict(kind="gumi-concurrency-emulation", compute_ms=COMPUTE_MS, hop_ms_each_way=HOP_MS, rows=rows), f, indent=1)
     return 0
 
 

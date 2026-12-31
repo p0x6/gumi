@@ -102,7 +102,7 @@ def main():
     ap.add_argument("--steps", type=int, default=200)
     ap.add_argument("--no-replay-check", action="store_true",
                     help="skip the batched-replay versus step-by-step comparison")
-    ap.add_argument("--out", default="~/swarm-results")
+    ap.add_argument("--out", default="~/gumi-results")
     ap.add_argument("--compare", nargs=2, metavar=("A.json", "B.json"))
     args = ap.parse_args()
     if args.compare:
@@ -162,7 +162,7 @@ def main():
     print(f"Numbers hash: {out['run_hash'][:16]}")
     print(f"Saved {path}")
     print("Copy this file to the other Mac (or the other Mac's file here) and run:")
-    print("  ./swarm hash-compare <file from Mac A> <file from Mac B>")
+    print("  ./gumi hash-compare <file from Mac A> <file from Mac B>")
 
 
 if __name__ == "__main__":

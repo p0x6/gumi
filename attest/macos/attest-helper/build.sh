@@ -24,7 +24,7 @@ fi
 
 # App Attest needs the entitlement com.apple.developer.devicecheck.appattest-environment and a
 # provisioning profile; a bare command-line tool cannot carry those, so the app-attest subcommand
-# works only when this code is built INSIDE the signed Swarm.app (see HARDENING.md). The managed
+# works only when this code is built INSIDE the signed Gumi.app (see HARDENING.md). The managed
 # and capabilities subcommands work from the command-line tool.
 #
 # Ad-hoc signature: enough to run on the Mac that built it. A signed release signs with Developer

@@ -1,4 +1,4 @@
-# swarmchain prototype: results
+# gumichain prototype: results
 
 Everything below was produced by the code in this directory on 2026-12-29, on one Linux machine
 with 2 CPU cores, Python 3.13, numpy 2.5.3. All processes ran on localhost.
@@ -105,7 +105,7 @@ attached; the pause file unloads the worker 0.4 s after it appears (trace at 2x 
 removing it brings the worker back; the shared spare follows the highest reported risk and a
 confident warning becomes a hand-off with zero drops.
 
-### Step 2: zero-trust gaps (`join/swarmnet/roles.py`, `secure.py`, `worker.py`, `coordinator.py`, `ha.py`)
+### Step 2: zero-trust gaps (`join/guminet/roles.py`, `secure.py`, `worker.py`, `coordinator.py`, `ha.py`)
 
 What was built and what remains is written out in `../join/THREAT_MODEL.md`, section "Roles,
 renewal, pinning and pushed lists". In one line each:
@@ -294,7 +294,7 @@ bit-identical hidden states, and a near-tie token eventually flips. What follows
 
 ### Bugs found while building this
 
-- `swarmnet serve` never renewed the founder's own certificate: after one lifetime no member
+- `guminet serve` never renewed the founder's own certificate: after one lifetime no member
   could renew. Found by the 16-second-certificate test. Fixed in `FounderService`.
 - `--preload` told the spare to load another slice's weights at the very moment a primary died
   (the dead slice had no primary, so it was not in the ranking). Found by the measurement
@@ -365,7 +365,7 @@ with a real model.
 
 A larger direct-mode sweep (`--direct 1 --no-directed --seeds 8 --first-seed 100`, 128 runs) passed
 128 of 128 on the step-1 build; it was not repeated after the later fixes listed under "Bugs found".
-`./swarm test` itself was not run here (it wants the `.venv` that `setup.sh` makes); the commands
+`./gumi test` itself was not run here (it wants the `.venv` that `setup.sh` makes); the commands
 it calls were run directly with the system Python.
 
 New directed checks in `test_invariant.py`:
@@ -420,9 +420,9 @@ still drives relayed mode only); the invariant runs show it recovers, not how fa
 
 ### Step 2: secure join wired in
 
-Built: `--secure` on worker, `run` and `coord`; all connections over `swarmnet` mutual TLS;
+Built: `--secure` on worker, `run` and `coord`; all connections over `guminet` mutual TLS;
 device-id binding as described in the README; revoked peers dropped from open connections;
-`mknet` and `examples/cli_demo_secure.sh` (`./swarm demo-secure`). `./swarm demo` was left plain:
+`mknet` and `examples/cli_demo_secure.sh` (`./gumi demo-secure`). `./gumi demo` was left plain:
 the secure demo needs the `openssl` command and eight enrolments first, and it has not been run on
 macOS (where `openssl` is LibreSSL), so making it the default would put an untested dependency in
 front of the first thing a new user runs.
@@ -476,7 +476,7 @@ of 5 ms is added.
 
 Built: `coord` subcommand (primary or `--backup-role`), `HAClient`; replicate-before-release;
 take-over under the next term from the replicated token log; fencing at the backup and at the
-workers; resume by token index. Design in the README and at the top of `swarmchain/ha.py`.
+workers; resume by token index. Design in the README and at the top of `gumichain/ha.py`.
 
 `tests/test_ha.py` (3 primaries + 3 standbys, primary and backup coordinator as processes, the
 client in the test process; the client raises if it is sent token i while holding another count):
@@ -561,12 +561,12 @@ Secure mode:
   member may act as coordinator (`--coordinator-id` restricts it). A backup coordinator accepts
   replication from any member: an enrolled attacker could feed it a false state.
 - Certificates last 7 days and nothing here renews them; a long-running worker keeps its open
-  connections past expiry and fails new handshakes until it is renewed (`swarmnet renew`) —
+  connections past expiry and fails new handshakes until it is renewed (`guminet renew`) —
   untested here.
 - Every `pull` opens a new TLS connection (about 2 ms). Not pooled.
 - Reader and writer threads share one TLS socket per connection. That is common practice with
   Python's `ssl` but one close race was found (above).
-- Not run on macOS / LibreSSL, not run across machines. `./swarm demo` is still plain.
+- Not run on macOS / LibreSSL, not run across machines. `./gumi demo` is still plain.
 
 Backup coordinator:
 - **One backup, one fail-over.** After taking over, the new coordinator has no backup and does not
@@ -680,7 +680,7 @@ conversation had since dropped.
 
 ### Self-check: can the test fail?
 
-Four bugs can be switched on with the environment variable `SWARMCHAIN_BUG`:
+Four bugs can be switched on with the environment variable `GUMICHAIN_BUG`:
 
 - `truncate_only`: the engine's rollback truncates the KV cache and leaves the recurrent state.
 - `accept_stale`: the coordinator accepts any reply for the position in flight (no epoch, tag or

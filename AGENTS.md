@@ -5,13 +5,12 @@ Read this before changing anything. People should read [CONTRIBUTING.md](CONTRIB
 ## What this is
 
 One language model, split by layers across several Macs. Python, with a Swift macOS app.
-The project has no final name: "swarm" is the working name in commands and code. Do not rename it.
 
 ## Commands
 
 ```bash
 ./setup.sh                                  # private Python environment in .venv
-./swarm test                                # everything that runs without a Mac or a model
+./gumi test                                # everything that runs without a Mac or a model
 python3 node/tests/run_tests.py --fast      # the product, about 2.5 minutes
 python3 node/tests/run_tests.py             # all of it, 15 minutes or more
 python3 node/tests/run_tests.py --list      # names; run one with --only NAME
@@ -26,15 +25,15 @@ Tests use a stand-in model and "virtual Macs" (separate processes on one machine
 
 | To change | Look in |
 |---|---|
-| Commands and their options | `swarm` (launcher), `node/swarmnode/cli.py` |
-| Which Mac gets which layers | `node/swarmnode/plan.py` (pure functions) |
-| Building, rebuilding, conversations | `node/swarmnode/service.py` |
-| Is a Mac gone? | `node/swarmnode/health.py`, `chain.py`, `node/HEALTH.md` |
-| OpenAI-compatible API | `node/swarmnode/api.py` |
-| Dashboard and app API | `node/swarmnode/control.py`, `node/CONTROL_API.md` |
+| Commands and their options | `gumi` (launcher), `node/guminode/cli.py` |
+| Which Mac gets which layers | `node/guminode/plan.py` (pure functions) |
+| Building, rebuilding, conversations | `node/guminode/service.py` |
+| Is a Mac gone? | `node/guminode/health.py`, `chain.py`, `node/HEALTH.md` |
+| OpenAI-compatible API | `node/guminode/api.py` |
+| Dashboard and app API | `node/guminode/control.py`, `node/CONTROL_API.md` |
 | Running layers with MLX | `kit/mlx_engine.py` |
-| Wire format and chain protocol | `prototype/swarmchain/` |
-| Certificates and invites | `join/swarmnet/` |
+| Wire format and chain protocol | `prototype/gumichain/` |
+| Certificates and invites | `join/guminet/` |
 | Machine checks | `scripts/check.sh` |
 
 ## Rules that must not be broken
@@ -49,7 +48,7 @@ Tests use a stand-in model and "virtual Macs" (separate processes on one machine
 4. **Do not weaken security to make a test pass.** Connections stay mutually authenticated.
    `--insecure` is for debugging and must keep saying so loudly.
 5. **`kit/mlx_engine.py` and `prototype/engines/mlx_engine.py` stay byte-identical.** Change both.
-6. **Raise `VERSION` in `prototype/swarmchain/wire.py`** when old and new versions could no longer
+6. **Raise `VERSION` in `prototype/gumichain/wire.py`** when old and new versions could no longer
    understand each other.
 
 ## Say only what is true
@@ -70,4 +69,4 @@ Tests use a stand-in model and "virtual Macs" (separate processes on one machine
 - Update the documentation in the same change: the page in `docs/` for users, the README beside the
   code for developers.
 - Never run `sudo`, install helpers, download models or change system settings without being asked.
-- Do not commit `models/`, `.venv/`, results, keys, or anything from `~/.swarm`.
+- Do not commit `models/`, `.venv/`, results, keys, or anything from `~/.gumi`.

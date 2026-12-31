@@ -37,7 +37,7 @@ Can:
   and message sizes are visible; message sizes and timing may reveal something
   about the workload (for example how long a generation ran). Anyone can fetch
   the CA certificate and the revocation list from the founder; both are public.
-- **Deny service.** Jam or spoof the network, advertise fake `_swarmnet._tcp`
+- **Deny service.** Jam or spoof the network, advertise fake `_guminet._tcp`
   services, redirect addresses (ARP/mDNS spoofing), or hold connections open:
   `Listener.accept()` handshakes one connection at a time with a 5 s timeout,
   and the founder's service starts a thread per connection with no limit. All of
@@ -57,7 +57,7 @@ An invite is a bearer token: whoever presents it first is enrolled.
   (`--ttl`). After that it is worthless (tested). The thief must also be able to
   reach the founder's port, so on the same network.
 - **How you would notice:** the intended person's `join` fails with "invite has
-  already been used"; `swarmnet devices` and the `serve` log on the founder show
+  already been used"; `guminet devices` and the `serve` log on the founder show
   a device nobody expected. The cure is `revoke`. There is **no approval step**
   on the founder and no alert; noticing is up to a human.
 - Stealing an invite does not expose a later, legitimate join: the joiner's
@@ -112,7 +112,7 @@ This is the worst case and there is no recovery inside this design.
 - Traffic recorded *before* the theft stays unreadable. Device private keys are
   not exposed by a CA theft.
 - **Recovery is to abandon the network:** create a new one (new CA), re-invite
-  every device, delete `~/.swarmnet/<old network>` everywhere.
+  every device, delete `~/.guminet/<old network>` everywhere.
 - Exposure today: the CA key is a 0600 file on the founder's disk, unencrypted,
   on a machine that also runs a network-facing service and (in the larger
   prototype) workloads. It is included in that Mac's backups. Unused invite
@@ -177,7 +177,7 @@ Built to close the gaps listed just above. Tested on Linux only
 
 **What is now enforced**
 
-- **Signed role list** (`swarmnet/roles.py`, `swarmnet role <device> coordinator,client`). The
+- **Signed role list** (`guminet/roles.py`, `guminet role <device> coordinator,client`). The
   founder signs, with the CA key, a list of which device ids hold which roles. Members verify
   it against the pinned CA, never accept an older version, and receive it wherever they
   receive the revocation list (join, `sync`, renewal, or pushed by a peer). No list, a list
@@ -318,7 +318,7 @@ of it built or designed here):
 
 Tested on Linux by `node/tests/run_tests.py`; not on macOS.
 
-- **Enrolment with the connection opened by the founder** (`./swarm join` waiting, `./swarm admit`
+- **Enrolment with the connection opened by the founder** (`./gumi join` waiting, `./gumi admit`
   dialling). Only the direction of the TCP connection changes: the joiner is still the TLS
   client, checks the CA against the fingerprint in the invite and the founder's proof of the
   invite secret; the founder still consumes the invite. New exposure: while it waits, the
@@ -334,7 +334,7 @@ Tested on Linux by `node/tests/run_tests.py`; not on macOS.
   every joiner is worker-only. `status` is answered to any enrolled device (names, memory
   figures, layer ranges, timings: no text); `chat` only to the client or coordinator role.
 - **A local control server** on each Mac (`node/CONTROL_API.md`): loopback only, a random token
-  on every API request, Host and Origin checked. Anything that can read `~/.swarm/control.json`
+  on every API request, Host and Origin checked. Anything that can read `~/.gumi/control.json`
   (any process of the same user) can control the node and use the chat. The OpenAI-compatible
   endpoint is loopback-only plain HTTP with an optional key; any local process can use it.
 - **Unchanged and still the main limit:** every enrolled Mac that holds layers, a spare copy or

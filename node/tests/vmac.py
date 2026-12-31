@@ -1,7 +1,7 @@
-"""Virtual Macs: each is a home folder plus the real `swarmnode` commands run as separate
+"""Virtual Macs: each is a home folder plus the real `guminode` commands run as separate
 processes on localhost.  Nothing is mocked except what cannot exist here: the model (stand-in
 engines), the owner guard's readings (the fixed, always-eligible source with a budget set per
-Mac) and the firewall (SWARM_TEST_INBOUND).  Every connection is real TCP with real mutual TLS.
+Mac) and the firewall (GUMI_TEST_INBOUND).  Every connection is real TCP with real mutual TLS.
 """
 import http.client
 import json
@@ -57,7 +57,7 @@ class VMac:
         self.up_args = []
         self.faults = False             # True (before `up`): its network and engine can be made to fail
 
-    # ---- faults (swarmnode/testnet.py, worker._test_hang)
+    # ---- faults (guminode/testnet.py, worker._test_hang)
     def net(self, **rules):
         """New rules for this Mac's network, in force at once in all its worker processes."""
         p = os.path.join(self.home, "test-net")
@@ -94,13 +94,13 @@ class VMac:
 
     def env(self, **kw):
         e = dict(os.environ, PYTHONPATH=os.pathsep.join(PATHS), PYTHONDONTWRITEBYTECODE="1",
-                 SWARM_HOME=self.home, SWARM_TEST_ADDRS="127.0.0.1", SWARM_TEST_BUDGET=str(self.budget),
-                 SWARM_TEST_TICK="0.1", SWARM_SETTLE_S="0.5", SWARM_GRACE_S="1.0", SWARM_PING_S="0.3",
-                 SWARM_LINK_DEAD_S="3", SWARM_TEST_INBOUND=self.firewall, SWARM_RESULTS_DIR=os.path.join(self.world.root, "results"),
+                 GUMI_HOME=self.home, GUMI_TEST_ADDRS="127.0.0.1", GUMI_TEST_BUDGET=str(self.budget),
+                 GUMI_TEST_TICK="0.1", GUMI_SETTLE_S="0.5", GUMI_GRACE_S="1.0", GUMI_PING_S="0.3",
+                 GUMI_LINK_DEAD_S="3", GUMI_TEST_INBOUND=self.firewall, GUMI_RESULTS_DIR=os.path.join(self.world.root, "results"),
                  OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
         if self.faults:
-            e.update(SWARM_TEST_NET=os.path.join(self.home, "test-net"), SWARM_TEST_HANG_FILE=os.path.join(self.home, "test-hang"))
-        e.pop("SWARM_FAKE_MLX", None)
+            e.update(GUMI_TEST_NET=os.path.join(self.home, "test-net"), GUMI_TEST_HANG_FILE=os.path.join(self.home, "test-hang"))
+        e.pop("GUMI_FAKE_MLX", None)
         e.update(self.world.env)
         e.update({k: str(v) for k, v in self.extra_env.items()})
         e.update({k: str(v) for k, v in kw.items()})
@@ -108,15 +108,15 @@ class VMac:
 
     # ---- commands that finish
     def run(self, *args, timeout=60, input=None, check=False, **env):
-        p = subprocess.run([sys.executable, "-m", "swarmnode"] + [str(a) for a in args], env=self.env(**env),
+        p = subprocess.run([sys.executable, "-m", "guminode"] + [str(a) for a in args], env=self.env(**env),
                            capture_output=True, text=True, timeout=timeout, input=input, cwd=self.world.root)
         if check and p.returncode != 0:
-            raise Failed("%s: swarm %s -> exit %d\n%s\n%s" % (self.name, " ".join(map(str, args)), p.returncode,
+            raise Failed("%s: gumi %s -> exit %d\n%s\n%s" % (self.name, " ".join(map(str, args)), p.returncode,
                                                              p.stdout[-2000:], p.stderr[-2000:]))
         return p
 
     def popen(self, *args, **env):
-        return subprocess.Popen([sys.executable, "-m", "swarmnode"] + [str(a) for a in args], env=self.env(**env),
+        return subprocess.Popen([sys.executable, "-m", "guminode"] + [str(a) for a in args], env=self.env(**env),
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.world.root)
 
     # ---- the node
@@ -125,7 +125,7 @@ class VMac:
             self.proc.wait(20)                       # a stop requested a moment ago is still finishing
         if self.is_coord() and self.api_port is None:
             self.api_port = free_port()
-        cmd = [sys.executable, "-m", "swarmnode", "up"] + [str(a) for a in list(self.up_args) + list(args)]
+        cmd = [sys.executable, "-m", "guminode", "up"] + [str(a) for a in list(self.up_args) + list(args)]
         if self.is_coord() and "--no-api" not in cmd:
             cmd += ["--api-port", str(self.api_port)]
         out = open(self.log, "ab")
@@ -139,8 +139,8 @@ class VMac:
 
     # ---- the control server (what the macOS app talks to)
     def app_serve(self, *args, **env):
-        """`swarmnode app-serve`: returns once it printed its CONTROL line."""
-        cmd = [sys.executable, "-m", "swarmnode", "app-serve"] + [str(a) for a in args]
+        """`guminode app-serve`: returns once it printed its CONTROL line."""
+        cmd = [sys.executable, "-m", "guminode", "app-serve"] + [str(a) for a in args]
         self.mark = os.path.getsize(self.log) if os.path.exists(self.log) else 0
         self.proc = subprocess.Popen(cmd, env=self.env(**env), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      cwd=self.world.root, start_new_session=True, text=True)
@@ -161,7 +161,7 @@ class VMac:
         c = http.client.HTTPConnection("127.0.0.1", self.control["port"], timeout=timeout)
         h = {}
         if token:
-            h["X-Swarm-Token"] = self.control["token"] if token is True else token
+            h["X-Gumi-Token"] = self.control["token"] if token is True else token
         data = raw_body
         if body is not None:
             data = json.dumps(body).encode()
@@ -180,7 +180,7 @@ class VMac:
     def ctl_stream(self, method, path, body=None, max_events=None, timeout=60):
         """A server-sent-event response: -> (status, [parsed data objects])."""
         c = http.client.HTTPConnection("127.0.0.1", self.control["port"], timeout=timeout)
-        h = {"X-Swarm-Token": self.control["token"]}
+        h = {"X-Gumi-Token": self.control["token"]}
         data = None
         if body is not None:
             data, h["Content-Type"] = json.dumps(body).encode(), "application/json"
@@ -377,7 +377,7 @@ class World:
     """A set of virtual Macs in one temporary folder; kills everything it started on close()."""
 
     def __init__(self, model=MODEL, env=None):
-        self.root = tempfile.mkdtemp(prefix="swarm-beta-test-")
+        self.root = tempfile.mkdtemp(prefix="gumi-beta-test-")
         self.model = model
         self.env = dict(env or {})
         self.macs = []

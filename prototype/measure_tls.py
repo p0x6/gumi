@@ -16,9 +16,9 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from swarmchain import wire                                   # noqa: E402
-from swarmchain.harness import Fleet                          # noqa: E402
-from swarmchain.secure import TestNet                         # noqa: E402
+from gumichain import wire                                   # noqa: E402
+from gumichain.harness import Fleet                          # noqa: E402
+from gumichain.secure import TestNet                         # noqa: E402
 
 SIZES = [(512, "64 x float64 (stand-in model)"), (32768, "4096 x float64 (a 4096-wide model, one token)"),
          (1 << 20, "1 MB (a 128-token batch of those)")]

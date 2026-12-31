@@ -47,28 +47,28 @@ Where they disagree, 0.32.2 is what runs on the Mac.
    `tie_word_embeddings` to True when the key is absent, qwen3_5's to False. The engine now
    decides from the module tree (no `lm_head` anywhere means tied) and only reports a
    disagreeing config (`describe()["tie_note"]`).
-3. **`layer_end=None` crashed** (`int(None)`). The swarmchain convention ("to the last
-   layer") is used by `--layers 8:` and by `swarmchain run --check`. Resolved after the layer
+3. **`layer_end=None` crashed** (`int(None)`). The gumichain convention ("to the last
+   layer") is used by `--layers 8:` and by `gumichain run --check`. Resolved after the layer
    count is known.
 4. **Only the hybrid family loaded.** `model_type` `qwen2` (the smoke model) and `qwen3` are
    now accepted as the "plain" family: every layer attention, one `KVCache` per layer, rollback
    is `KVCache.trim` alone (no snapshots, no input log, no replay). Other types are refused
-   unless `SWARM_MLX_ALLOW_UNKNOWN=1`, and then only if the layers have no `is_linear` and the
+   unless `GUMI_MLX_ALLOW_UNKNOWN=1`, and then only if the layers have no `is_linear` and the
    model defines no `make_cache`.
 5. **Threads.** mlx gives every Python thread its own default GPU stream
    (`mlx/stream.cpp`, `default_stream_storage` is `thread_local`), and mlx-lm's server creates,
-   uses and frees the model and caches on one thread. The swarmchain worker loads the engine on
+   uses and frees the model and caches on one thread. The gumichain worker loads the engine on
    its main thread and calls it from per-connection threads. Whether that is safe could not be
    checked, so the engine now runs every MLX call on one thread of its own
-   (`_on_engine_thread`). `SWARM_MLX_THREAD=0` turns that off; `chat.py --diagnose` ends with a
+   (`_on_engine_thread`). `GUMI_MLX_THREAD=0` turns that off; `chat.py --diagnose` ends with a
    probe (in a separate process) that reports whether MLX works without it.
 6. **A model name that is not a folder** (`mlx-community/...`) is now resolved through
-   `swarmchain.text.resolve_model_dir`: `<bundle>/models/<name>` and the Hugging Face cache
+   `gumichain.text.resolve_model_dir`: `<bundle>/models/<name>` and the Hugging Face cache
    (`$HF_HOME/hub`, `<bundle>/models/hf/hub`), no network.
 
-Added, not fixes: `Engine.memory()`, a stats file per worker when `SWARM_ENGINE_STATS_DIR` is
+Added, not fixes: `Engine.memory()`, a stats file per worker when `GUMI_ENGINE_STATS_DIR` is
 set (load seconds, weight bytes, MLX active and peak memory; numbers only), more fields in
-`describe()`, and an optional `Tokenizer` class for `swarmchain run --prompt`.
+`describe()`, and an optional `Tokenizer` class for `gumichain run --prompt`.
 
 Reviewed and left alone because the 0.32.2 source agrees: `_Recording` subclass passed as
 `get_model_classes` (called as `get_model_classes(config=config)`); pruning by assigning `None`
@@ -87,7 +87,7 @@ position). That place is the coordinator, the single writer of the token list. T
 slice cannot do it through the present Engine interface: `unembed(hidden)` is not told the
 position, and a standby, a hedged replica and a replayed step must all draw the same number.
 
-Implemented in `swarmchain/text.py`: `pick_token(logits, temperature, top_p, seed, position)`
+Implemented in `gumichain/text.py`: `pick_token(logits, temperature, top_p, seed, position)`
 (softmax in float64, nucleus by stable sort, inverse CDF at a blake2b-derived uniform of
 `(seed, position)`), and `make_sampling_coordinator`, a `Coordinator` subclass that asks the
 last slice for `want="logits"` (the worker already answers that) and swaps in the sampled
@@ -127,11 +127,11 @@ None of this says anything about real MLX: lazy loading, memory, Metal, numerics
 ### First run on the Mac
 
 ```
-./swarm chat-selftest            # no MLX needed
-./swarm chat-diagnose            # smoke model; writes ~/swarm-results/chat-diagnose-<time>.json
-./swarm chat "Why is the sky blue?" --kill-after 10
-./swarm chat-diagnose --target   # then the 23 GB model
-./swarm chat --target "Why is the sky blue?"
+./gumi chat-selftest            # no MLX needed
+./gumi chat-diagnose            # smoke model; writes ~/gumi-results/chat-diagnose-<time>.json
+./gumi chat "Why is the sky blue?" --kill-after 10
+./gumi chat-diagnose --target   # then the 23 GB model
+./gumi chat --target "Why is the sky blue?"
 ```
 
 ## 1. Where the model lives and how it is built

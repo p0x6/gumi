@@ -6,7 +6,7 @@
     python3 prototype/measure_overhead.py --baseline-tree /path/to/older/prototype
                                                           # "before" from another checkout instead
 
-Two columns: "old path" is this same code with SWARM_SLOW_PATH=1 (three receive calls per
+Two columns: "old path" is this same code with GUMI_SLOW_PATH=1 (three receive calls per
 message and a writer-thread hop for every coordinator send, as before the speed work) and
 "now".  With --baseline-tree the first column is a real older checkout.
     python3 prototype/measure_overhead.py --only wifi --strace     # syscalls per token (needs strace)
@@ -22,9 +22,9 @@ last slice behind an artificial link of --hop-ms each way (default 4.65 ms, no j
 measured 9.3 ms round trip for an 8 KB message and a small reply).  The delay is the worker's
 own --in-delay-ms / --hop-delay-ms, applied only to the remote worker.
 
-Instrumentation is switched on by SWARM_PROF=1 (set by this script for the processes it
+Instrumentation is switched on by GUMI_PROF=1 (set by this script for the processes it
 starts; never on otherwise) and lives entirely in this file: it wraps functions of
-swarmchain.wire / worker / coordinator at start-up and counts with time.perf_counter.
+gumichain.wire / worker / coordinator at start-up and counts with time.perf_counter.
 The un-instrumented per-token time is measured first and reported next to it.
 """
 import argparse
@@ -235,8 +235,8 @@ def tcp_sockets():
 # --------------------------------------------------------------------------- worker launcher
 def worker_main(tree, argv):
     sys.path[:0] = [tree, HERE]
-    if os.environ.get("SWARM_PROF"):
-        from swarmchain import wire, worker
+    if os.environ.get("GUMI_PROF"):
+        from gumichain import wire, worker
         instrument_wire(wire)
         instrument_worker(worker)
 
@@ -251,8 +251,8 @@ def worker_main(tree, argv):
                 print("PROF " + json.dumps({"socks": tcp_sockets()}), flush=True)
         os._exit(0)
     threading.Thread(target=ctl, daemon=True).start()
-    from swarmchain.__main__ import main
-    sys.argv = ["swarmchain"] + argv
+    from gumichain.__main__ import main
+    sys.argv = ["gumichain"] + argv
     sys.exit(main())
 
 
@@ -276,9 +276,9 @@ class Wk:
 def spawn(tree, specs, model, prof, testnet=None, extra=()):
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
                MKL_NUM_THREADS="1")
-    env.pop("SWARM_PROF", None)
+    env.pop("GUMI_PROF", None)
     if prof:
-        env["SWARM_PROF"] = "1"
+        env["GUMI_PROF"] = "1"
     out = []
     for a, b in specs:
         cmd = [sys.executable, os.path.abspath(__file__), "--as-worker", tree, "worker", "--port", "0",
@@ -364,7 +364,7 @@ def run_layout(tree, lay, a, prof, strace=False, cprofile=False):
     """Runs in a fresh interpreter (see child_main): returns a dict of numbers."""
     key, n, standby, secure, direct, wifi = lay
     sys.path[:0] = [tree, HERE]
-    from swarmchain import wire, coordinator, harness
+    from gumichain import wire, coordinator, harness
     from engines.null_engine import Engine
     if prof:
         instrument_wire(wire)
@@ -372,7 +372,7 @@ def run_layout(tree, lay, a, prof, strace=False, cprofile=False):
     model = "null:layers=%d,d=%d,vocab=512,compute_us=%d" % (a.layers, a.hidden, a.compute_us)
     testnet = sec = None
     if secure:
-        from swarmchain.secure import TestNet
+        from gumichain.secure import TestNet
         testnet = TestNet()
         sec = testnet.identity("coordinator")
     sl = cuts(a.layers, n)
@@ -402,7 +402,7 @@ def run_layout(tree, lay, a, prof, strace=False, cprofile=False):
         tracers = []
         if strace:
             for pid in [os.getpid()] + [w.proc.pid for w in ws]:
-                f = "/tmp/swarm-strace-%d.txt" % pid
+                f = "/tmp/gumi-strace-%d.txt" % pid
                 tracers.append((pid, f, subprocess.Popen(["strace", "-f", "-c", "-q", "-p", str(pid), "-o", f],
                                                          stderr=subprocess.DEVNULL)))
             time.sleep(1.0)
@@ -469,9 +469,9 @@ def run_child(tree, key, a, prof, strace=False, cprofile=False, slow=False):
            "--compute-us", str(a.compute_us)]
     cmd += (["--prof"] if prof else []) + (["--strace"] if strace else []) + (["--cprofile"] if cprofile else [])
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-    env.pop("SWARM_SLOW_PATH", None)
+    env.pop("GUMI_SLOW_PATH", None)
     if slow:
-        env["SWARM_SLOW_PATH"] = "1"
+        env["GUMI_SLOW_PATH"] = "1"
     r = subprocess.run(cmd, stdout=subprocess.PIPE, env=env, timeout=a.timeout)
     for line in r.stdout.decode().splitlines():
         if line.startswith("RESULT "):

@@ -35,9 +35,9 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from swarmchain.harness import Fleet                         # noqa: E402
-from swarmchain.coordinator import Coordinator, Cfg          # noqa: E402
-from swarmchain.engine import reference_generate             # noqa: E402
+from gumichain.harness import Fleet                         # noqa: E402
+from gumichain.coordinator import Coordinator, Cfg          # noqa: E402
+from gumichain.engine import reference_generate             # noqa: E402
 
 LAYERS = [(0, 4), (4, 8), (8, 12)]
 MECHS = {   # name: (cfg kwargs, preloaded standbys?, floating spare?)

@@ -22,35 +22,35 @@ The Mac you set up first is the **coordinator**. You chat on it, and it has to s
   </Step>
   <Step title="Get the model, on the first Mac">
     ```bash
-    ./swarm get-model
+    ./gumi get-model
     ```
     It says how big the download is and asks before it starts. Run it again if it is interrupted.
   </Step>
   <Step title="Create the network, on the first Mac">
     ```bash
-    ./swarm init
-    ./swarm up
+    ./gumi init
+    ./gumi up
     ```
-    `init` prints an invite: one long line starting with `./swarm join swarm1:`. Leave `up` running.
+    `init` prints an invite: one long line starting with `./gumi join gumi1:`. Leave `up` running.
   </Step>
   <Step title="Join, on the second Mac">
     Paste the invite, then start it:
     ```bash
-    ./swarm join swarm1:...
-    ./swarm up
+    ./gumi join gumi1:...
+    ./gumi up
     ```
-    If it cannot reach the first Mac, it prints a line starting with `./swarm admit`. Type that on the first
+    If it cannot reach the first Mac, it prints a line starting with `./gumi admit`. Type that on the first
     Mac, in a second window. This is normal when a firewall blocks incoming connections.
   </Step>
   <Step title="Give the second Mac its files">
     Copy the `models` folder across, or fetch only the part it needs while `up` is running:
     ```bash
-    ./swarm get-model --for-plan
+    ./gumi get-model --for-plan
     ```
   </Step>
   <Step title="Chat, on the first Mac">
     ```bash
-    ./swarm chat
+    ./gumi chat
     ```
     The first answer waits while both Macs load their layers.
   </Step>
@@ -59,7 +59,7 @@ The Mac you set up first is the **coordinator**. You chat on it, and it has to s
 ## Check that it worked
 
 ```bash
-./swarm status
+./gumi status
 ```
 
 It shows both Macs, which layers each one holds, and the speed of the last answer. If it says
@@ -75,5 +75,5 @@ Two things matter most:
 
 ## Add another Mac
 
-Run `./swarm invite` on the first Mac and use the new invite on the next one. More than two real Macs has
+Run `./gumi invite` on the first Mac and use the new invite on the next one. More than two real Macs has
 not been tried yet, so please tell us how it goes.

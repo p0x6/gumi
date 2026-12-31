@@ -1,4 +1,4 @@
-"""Attested, hardened worker layer for the swarm.
+"""Attested, hardened worker layer for the gumi.
 
 A DEFENSIVE admission-control and integrity feature: a Mac only accepts work from, and only
 sends work to, other Macs that can prove they are genuine, unmodified, security-enabled Macs

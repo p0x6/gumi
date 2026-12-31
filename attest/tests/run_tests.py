@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the attestation / admission / membership layer.
 
-Run from the swarm folder:
+Run from the gumi folder:
 
     python3 attest/tests/run_tests.py
 
@@ -45,7 +45,7 @@ W = F.World()
 MANAGED_POL = P.NetworkPolicy("managed", policies={
     "managed": A.Policy(roots=W.mda_roots(), expected_mdm="acme-corp-mdm")})
 APP_POL = P.NetworkPolicy("app-attested", policies={
-    "app-attest": A.Policy(roots=W.app_roots(), expected_app_id="TEAMID.io.swarm.worker")})
+    "app-attest": A.Policy(roots=W.app_roots(), expected_app_id="TEAMID.io.gumi.worker")})
 
 
 def evidence_for(attestor, nonce, spki):
@@ -192,7 +192,7 @@ def test_downgrade():
     hm = W.make_managed_mac(device_id="mac-strong", mdm="acme-corp-mdm")
     # app network must also trust the managed back end for this to be attempted
     app_plus = P.NetworkPolicy("mixed", default_level=A.LEVEL_APP, policies={
-        "app-attest": A.Policy(roots=W.app_roots(), expected_app_id="TEAMID.io.swarm.worker"),
+        "app-attest": A.Policy(roots=W.app_roots(), expected_app_id="TEAMID.io.gumi.worker"),
         "managed": A.Policy(roots=W.mda_roots(), expected_mdm="acme-corp-mdm")})
     evm = evidence_for(A.ManagedDeviceAttestor(helper=hm), nonce, spki)
     r5 = AD.Admission(app_plus).admit("mac-strong", evm, nonce, spki)
@@ -218,7 +218,7 @@ def test_open_and_mixed():
     mixed = P.NetworkPolicy("mixed", default_level=A.LEVEL_APP,
                             per_node={"mac-secure": A.LEVEL_MANAGED},
                             policies={"app-attest": A.Policy(roots=W.app_roots(),
-                                                             expected_app_id="TEAMID.io.swarm.worker"),
+                                                             expected_app_id="TEAMID.io.gumi.worker"),
                                       "managed": A.Policy(roots=W.mda_roots(),
                                                           expected_mdm="acme-corp-mdm")})
     ha = W.make_app_attest_mac()
@@ -297,7 +297,7 @@ def test_membership_and_routing():
 
 def app_managed_policy():
     return P.NetworkPolicy("mixed", default_level=A.LEVEL_NONE, policies={
-        "app-attest": A.Policy(roots=W.app_roots(), expected_app_id="TEAMID.io.swarm.worker"),
+        "app-attest": A.Policy(roots=W.app_roots(), expected_app_id="TEAMID.io.gumi.worker"),
         "managed": A.Policy(roots=W.mda_roots(), expected_mdm="acme-corp-mdm")})
 
 

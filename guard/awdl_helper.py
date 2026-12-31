@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Privileged AWDL helper.  UNTESTED ON A MAC: never installed, never run as root.
 
-Runs as root (a LaunchDaemon, see com.swarm.awdl-helper.plist and README.md) because
+Runs as root (a LaunchDaemon, see com.gumi.awdl-helper.plist and README.md) because
 `ifconfig awdl0 down` needs root.  It is deliberately tiny.  Its whole surface:
 
-    a Unix socket (default /var/run/swarm-awdl-helper.sock, root:staff 0660) taking ONE line:
+    a Unix socket (default /var/run/gumi-awdl-helper.sock, root:staff 0660) taking ONE line:
 
         down <pid>     run  /sbin/ifconfig awdl0 down ; remember <pid> ; (re)start the dead-man timer
         up             run  /sbin/ifconfig awdl0 up
@@ -34,7 +34,7 @@ import time
 
 IFACE = "awdl0"                         # constant: never taken from a request
 IFCONFIG = "/sbin/ifconfig"             # absolute path, no shell
-SOCKET = "/var/run/swarm-awdl-helper.sock"
+SOCKET = "/var/run/gumi-awdl-helper.sock"
 DEADMAN_S = 30.0
 MAX_LINE = 32
 

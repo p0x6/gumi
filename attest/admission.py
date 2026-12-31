@@ -1,16 +1,16 @@
-"""The admission protocol: a challenge-response that composes with swarmnet's mutual TLS.
+"""The admission protocol: a challenge-response that composes with guminet's mutual TLS.
 
 It runs during enrolment and on every reconnect.  Each side sends a fresh nonce; the peer
-returns attestation evidence bound to BOTH that nonce AND its own swarmnet TLS device key, so the
+returns attestation evidence bound to BOTH that nonce AND its own guminet TLS device key, so the
 evidence cannot be replayed from another machine or relayed through a man in the middle.
 
 Channel binding.  The attestor interface signs one challenge (`local_evidence(nonce)` /
 `verify(evidence, nonce, policy)`).  This layer folds the TLS key into that challenge:
 
-    composite = SHA256( "swarm-attest-v1" || raw_nonce || peer_TLS_SPKI_DER )
+    composite = SHA256( "gumi-attest-v1" || raw_nonce || peer_TLS_SPKI_DER )
 
 The responder signs the composite built from ITS OWN TLS key; the verifier rebuilds the composite
-from the TLS key of the actual authenticated connection (swarmnet gives it the peer certificate).
+from the TLS key of the actual authenticated connection (guminet gives it the peer certificate).
 If the two keys differ -- a relay presenting someone else's evidence over its own TLS session --
 the composite differs and the assertion signature fails.  A replay from a past session fails
 because the raw nonce is fresh.

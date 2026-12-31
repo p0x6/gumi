@@ -25,9 +25,9 @@ import time
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 
-from swarmchain.harness import Fleet, set_net          # noqa: E402
-from swarmchain.coordinator import Coordinator, Cfg, Hang   # noqa: E402
-from swarmchain.engine import reference_generate       # noqa: E402
+from gumichain.harness import Fleet, set_net          # noqa: E402
+from gumichain.coordinator import Coordinator, Cfg, Hang   # noqa: E402
+from gumichain.engine import reference_generate       # noqa: E402
 import spechelp as spectest                             # noqa: E402  (tests/spechelp.py)
 
 SPLITS = {3: [(0, 4), (4, 8), (8, 12)], 2: [(0, 6), (6, 12)], 4: [(0, 3), (3, 6), (6, 9), (9, 12)]}
@@ -224,7 +224,7 @@ def directed_protocol(farm):
     """Talk to one worker over a raw socket: duplicates, conflicting input ids, stale epochs,
     gaps and rollback must each get the right answer."""
     import numpy as np
-    from swarmchain import wire
+    from gumichain import wire
     w = farm.get([(0, 4)])[0]
     set_net(w.addr)
     sock = wire.connect(w.addr)
@@ -566,7 +566,7 @@ def directed_spot_check(farm):
             ws = farm.get(SPLITS[3] + SPLITS[3])
             used = list(ws)
             if faulty:
-                bad = farm.fleet.spawn(SPLITS[3][1], env={"SWARMCHAIN_BUG": "corrupt_out"})
+                bad = farm.fleet.spawn(SPLITS[3][1], env={"GUMICHAIN_BUG": "corrupt_out"})
                 bad.leaving = True                  # never reused
                 used.append(bad)
                 farm.idle.setdefault(ws[1].layers, []).append(ws[1])
@@ -686,7 +686,7 @@ def selfcheck(seeds):
             ("pos_only_dedupe", "directed"), ("no_epoch_fence", "directed"),
             ("accept_stale", "random"), ("pos_only_dedupe", "random"), ("no_epoch_fence", "random")]
     for bug, mode in plan:
-        env = dict(os.environ, SWARMCHAIN_BUG=bug)
+        env = dict(os.environ, GUMICHAIN_BUG=bug)
         t = time.time()
         cmd = [sys.executable, me, "--seeds", str(seeds), "--stress", "--stop-on-fail", "--combos", "stress"]
         cmd += ["--directed-only"] if mode == "directed" else ["--no-directed"]
@@ -733,8 +733,8 @@ def main():
         p = a.combo.split(",")
         combos = [(int(p[0]), int(p[1]), int(p[2]), int(p[3]), p[4])]
     seeds, first = (1, a.seed) if a.seed is not None else (a.seeds, a.first_seed)
-    if os.environ.get("SWARMCHAIN_BUG"):
-        print("NOTE: running with injected bug:", os.environ["SWARMCHAIN_BUG"])
+    if os.environ.get("GUMICHAIN_BUG"):
+        print("NOTE: running with injected bug:", os.environ["GUMICHAIN_BUG"])
     if a.directed_only:
         combos = []
     nfail, runs = suite(seeds, first, combos, a.v, a.stress, a.stop_on_fail,

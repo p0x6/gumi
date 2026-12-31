@@ -18,11 +18,11 @@ import time
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 
-from swarmchain import wire                             # noqa: E402
-from swarmchain.harness import Fleet                    # noqa: E402
-from swarmchain.coordinator import Coordinator, Cfg, Conn   # noqa: E402
-from swarmchain.engine import reference_generate        # noqa: E402
-from swarmchain.draft import OracleDraft                # noqa: E402
+from gumichain import wire                             # noqa: E402
+from gumichain.harness import Fleet                    # noqa: E402
+from gumichain.coordinator import Coordinator, Cfg, Conn   # noqa: E402
+from gumichain.engine import reference_generate        # noqa: E402
+from gumichain.draft import OracleDraft                # noqa: E402
 import measure_overhead as mo                           # noqa: E402
 
 
@@ -252,7 +252,7 @@ def _nodelay(secure, direct):
     """Every TCP connection that touches a worker port, seen from both ends, has TCP_NODELAY."""
     testnet = sec = None
     if secure:
-        from swarmchain.secure import TestNet
+        from gumichain.secure import TestNet
         testnet = TestNet()
         sec = testnet.identity("coordinator")
     sl = [(0, 4), (4, 8), (8, 12)]

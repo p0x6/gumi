@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- UNTESTED ON A MAC.  LaunchDaemon for guard/awdl_helper.py.
+     Install (personal Mac, once):
+       sudo install -o root -g wheel -m 755 guard/awdl_helper.py /usr/local/libexec/gumi-awdl-helper
+       sudo install -o root -g wheel -m 644 guard/com.gumi.awdl-helper.plist /Library/LaunchDaemons/
+       sudo launchctl bootstrap system /Library/LaunchDaemons/com.gumi.awdl-helper.plist
+     Remove:
+       sudo launchctl bootout system/com.gumi.awdl-helper
+       sudo rm /Library/LaunchDaemons/com.gumi.awdl-helper.plist /usr/local/libexec/gumi-awdl-helper
+     Company fleets: deploy the same two files and the bootstrap command as a custom script /
+     package from the MDM (for example an Iru/Kandji Custom Script library item run as root). -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.gumi.awdl-helper</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>/usr/local/libexec/gumi-awdl-helper</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ProcessType</key><string>Background</string>
+</dict>
+</plist>

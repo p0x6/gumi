@@ -367,7 +367,7 @@ def main():
     b.add_argument("--size", type=int, default=16384, help="bytes per message")
     b.add_argument("--hedge-ms", type=float, default=30, help="delay counted as late")
     b.add_argument("--label", default="", help="name for this run, e.g. wifi-office-10am")
-    b.add_argument("--out", default="~/swarm-results")
+    b.add_argument("--out", default="~/gumi-results")
     args = ap.parse_args()
     listen(args) if args.cmd == "listen" else run(args)
 

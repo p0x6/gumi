@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Command line for the attestation layer.
 
-    python3 attest/cli.py test        # run the test suite (same as ./swarm attest-test)
+    python3 attest/cli.py test        # run the test suite (same as ./gumi attest-test)
     python3 attest/cli.py selftest    # end-to-end demo of the dev/fixture path on THIS machine
     python3 attest/cli.py status       # the attestation of each Mac, from the running node
 
@@ -63,7 +63,7 @@ def selftest():
     mem.record("mac-studio", r, name="mac-studio")
     # add an app-attested node under a mixed policy so routing has something to exclude
     mixed = P.NetworkPolicy("mixed", default_level=A.LEVEL_APP, policies={
-        "app-attest": A.Policy(roots=W.app_roots(), expected_app_id="TEAMID.io.swarm.worker"),
+        "app-attest": A.Policy(roots=W.app_roots(), expected_app_id="TEAMID.io.gumi.worker"),
         "managed": A.Policy(roots=W.mda_roots(), expected_mdm="acme-corp-mdm")})
     ra = AD.Admission(mixed).admit("macbook", eva, nonce, spki)
     mem.record("macbook", ra, name="macbook")
@@ -106,11 +106,11 @@ def _try_real_helper():
 
 def status():
     """Show each member's attestation from the running node's control API, if it exposes it."""
-    home = os.environ.get("SWARM_HOME") or os.path.expanduser("~/.swarm")
+    home = os.environ.get("GUMI_HOME") or os.path.expanduser("~/.gumi")
     ctl = os.path.join(home, "control.json")
     if not os.path.exists(ctl):
-        print("No running node found (%s is missing). Start one with ./swarm up." % ctl)
-        print("To exercise the attestation logic without a node, run: ./swarm attest-selftest")
+        print("No running node found (%s is missing). Start one with ./gumi up." % ctl)
+        print("To exercise the attestation logic without a node, run: ./gumi attest-selftest")
         return 1
     try:
         with open(ctl) as f:
@@ -124,7 +124,7 @@ def status():
     if not has_attest:
         print("The running node does not expose attestation fields yet.")
         print("They are described in attest/CONTROL_API_ADDED.md for the node build to merge.")
-        print("The attestation logic itself is exercised by: ./swarm attest-selftest")
+        print("The attestation logic itself is exercised by: ./gumi attest-selftest")
         return 0
     netpol = (data.get("attestation") or {}).get("policy")
     if netpol:
@@ -140,7 +140,7 @@ def status():
 def _get_status(port, token):
     import http.client
     conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=5)
-    conn.request("GET", "/api/status", headers={"X-Swarm-Token": token, "Host": "127.0.0.1:%d" % int(port)})
+    conn.request("GET", "/api/status", headers={"X-Gumi-Token": token, "Host": "127.0.0.1:%d" % int(port)})
     resp = conn.getresponse()
     body = resp.read()
     conn.close()

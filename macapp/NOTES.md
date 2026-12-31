@@ -22,7 +22,7 @@ If it complains at a *call site* ("call to main actor-isolated ... in a synchron
 nonisolated context", "capture of non-sendable ..."), send the message back; the usual fix is
 removing `@Sendable` from the parameter type of the function being called.
 
-**A2. `main.swift`: `let swarmDelegate: AppDelegate = AppDelegate()`.** If it says the
+**A2. `main.swift`: `let gumiDelegate: AppDelegate = AppDelegate()`.** If it says the
 initialiser is main-actor-isolated and cannot be called here: delete `main.swift`, and in
 `AppDelegate.swift` put `@main` on the line above `@MainActor`, and add inside the class:
 
@@ -50,11 +50,11 @@ exactly that.
 trim the right-click menu. If the override is rejected, delete the whole method (the menu
 then shows Reload etc.; harmless). The identifiers it keeps (`WKMenuItemIdentifierCopy`, ...)
 are WebKit's internal names: if the right-click menu is empty where Copy should be, that
-list is what needs adjusting (run with `SwarmDebug` to see the full menu).
+list is what needs adjusting (run with `GumiDebug` to see the full menu).
 
 **A6. `web.isInspectable = true`** (macOS 13.3+, inside `if #available`). If unknown to the
 SDK, delete those three lines. `configuration.preferences.setValue(true, forKey: "developerExtrasEnabled")`
-is a private key that has worked for years; delete if it throws at run time with SwarmDebug set.
+is a private key that has worked for years; delete if it throws at run time with GumiDebug set.
 
 **A7. `SMAppService` (LoginItemBridge.swift, the only file that imports ServiceManagement).**
 Used: `SMAppService.mainApp.status == SMAppService.Status.enabled`, `.register()`,
@@ -73,7 +73,7 @@ unless forced to: the old call is the one that reliably brings a menu-bar-only a
 
 **A11. SF Symbol names** (StatusMenuController.swift). Each state tries a list and falls back
 to a name that exists since macOS 11 (`circle`, `circle.fill`, `ellipsis.circle`,
-`pause.circle`, `exclamationmark.triangle`), then to the text "Swarm". Unsure names that are
+`pause.circle`, `exclamationmark.triangle`), then to the text "Gumi". Unsure names that are
 only *first choices*: `circle.hexagongrid.fill`, `circle.hexagongrid`, `circle.dashed`. A wrong
 name cannot break the build, only select the fallback.
 
@@ -94,8 +94,8 @@ SIGTERM after 3 s and SIGKILL after 8 s, and exits when the child has gone (hard
 The delays use `Task.sleep` because ordinary timers do not fire while an app is terminating.
 If Quit hangs: `pgrep -fl app-serve`, and send the log.
 
-**B2. Attached service.** If `~/.swarm/control.json` names a live process that answers, the
-app attaches instead of starting its own (for example `./swarm up` in Terminal). **Quit Swarm
+**B2. Attached service.** If `~/.gumi/control.json` names a live process that answers, the
+app attaches instead of starting its own (for example `./gumi up` in Terminal). **Quit Gumi
 then stops that service too** (SIGTERM, SIGKILL after 8 s), because the rule is that Quit
 leaves nothing running. "Quit and keep serving" is not implemented: the service exits when
 its parent goes away, by design.
@@ -116,20 +116,20 @@ state, this is the cause: use the built app.
 it is open. The icon updates every 2 s.
 
 **B6. Wi-Fi helper install.** Runs, as one `do shell script ... with administrator privileges`:
-`mkdir -p /usr/local/libexec`, `launchctl bootout system/com.swarm.awdl-helper` (ignored if
+`mkdir -p /usr/local/libexec`, `launchctl bootout system/com.gumi.awdl-helper` (ignored if
 not loaded), then the three commands from `guard/README.md` unchanged. The first two are
 additions: `/usr/local/libexec` does not exist on a fresh Apple Silicon Mac and `install`
 does not create it; and a second install would otherwise fail at `bootstrap`. Uninstall is
 the documented `bootout` and `rm` (with `-f`). **Install Wi-Fi Helper…** appears only when the
 service reports `awdl_helper: "missing"` (it reports that only while its node is running);
-**Uninstall Wi-Fi Helper…** appears whenever `/Library/LaunchDaemons/com.swarm.awdl-helper.plist`
+**Uninstall Wi-Fi Helper…** appears whenever `/Library/LaunchDaemons/com.gumi.awdl-helper.plist`
 exists. The helper itself has never run on a Mac (see `guard/README.md`); the plist uses
-`/usr/bin/python3`, present with Xcode installed. The helper script is copied from the swarm
+`/usr/bin/python3`, present with Xcode installed. The helper script is copied from the gumi
 folder, which you can write to, into a root-owned place: install only from a folder you trust.
 A signed release should use `SMAppService.daemon` instead (see `SIGNING.md`).
 
 **B7. The CONTROL line and the log.** The service's stdout and stderr go to
-`~/Library/Logs/Swarm/service.log`, except that the `CONTROL {...}` line is written as
+`~/Library/Logs/Gumi/service.log`, except that the `CONTROL {...}` line is written as
 `CONTROL port N` so the token is not stored in a log. The file rotates at 512 KB to
 `service.previous.log` (so about the last 1 MB is kept).
 
@@ -149,11 +149,11 @@ it is on screen the status polling waits. Harmless; it resumes when the alert is
 
 ## C. Contract with the service: what was assumed
 
-Checked against `node/CONTROL_API.md` and `node/swarmnode/control.py` as they stood when this
+Checked against `node/CONTROL_API.md` and `node/guminode/control.py` as they stood when this
 was finished; nothing in them contradicts the app. Everything the app assumes is in
-`Sources/Swarm/ServiceAPI.swift`.
+`Sources/Gumi/ServiceAPI.swift`.
 
-- Launch `./swarm app-serve --foreground`, stdin a pipe that stays open. (The launcher
+- Launch `./gumi app-serve --foreground`, stdin a pipe that stays open. (The launcher
   `exec`s Python, so the child's pid is the service's pid.)
 - Ready when stdout has `CONTROL {"port":N,"token":"..."}`; fallback: a `control.json` newer
   than the launch whose pid is alive (checked every second; gives up after 2 minutes).
@@ -167,7 +167,7 @@ was finished; nothing in them contradicts the app. Everything the app assumes is
 - Menu extras not in the brief: **Start Serving** (`POST /api/start`) when the state is
   `stopped`; the `state_detail` sentence as a second line for `error`, `ineligible`,
   `not_set_up`, `waiting_for_peers`, `stopped`. `POST /api/stop` is not used by the app.
-- A second control process for the same `SWARM_HOME` exits with status 5. The app attaches
+- A second control process for the same `GUMI_HOME` exits with status 5. The app attaches
   first, so it should not meet this; if it does, it shows as a failed start with that message
   in the log lines.
 - `GET /api/events` is not used; the app polls `/api/status` every 2 s and once on wake.
@@ -176,36 +176,36 @@ was finished; nothing in them contradicts the app. Everything the app assumes is
 
 Before each: `pgrep -fl app-serve` prints nothing; the app is not running.
 
-1. **No folder.** `defaults delete local.swarm.app SwarmProjectFolder`, copy `Swarm.app` alone
-   to the Desktop (away from the swarm folder; temporarily rename `~/Downloads/swarm` and
-   `~/swarm` if they exist), open it. Note: `build.sh` records the folder in the app, so for
-   this test also run `plutil -remove SwarmProjectFolder ~/Desktop/Swarm.app/Contents/Info.plist && codesign --force --deep --sign - ~/Desktop/Swarm.app`.
-   Expect: an open panel "Choose the Swarm folder". Cancel: menu says "Swarm folder not chosen".
+1. **No folder.** `defaults delete local.gumi.app GumiProjectFolder`, copy `Gumi.app` alone
+   to the Desktop (away from the gumi folder; temporarily rename `~/Downloads/gumi` and
+   `~/gumi` if they exist), open it. Note: `build.sh` records the folder in the app, so for
+   this test also run `plutil -remove GumiProjectFolder ~/Desktop/Gumi.app/Contents/Info.plist && codesign --force --deep --sign - ~/Desktop/Gumi.app`.
+   Expect: an open panel "Choose the Gumi folder". Cancel: menu says "Gumi folder not chosen".
    Choosing a wrong folder: an alert, and it asks again.
-2. **Folder but no setup.** Rename `.venv` to `.venv-off`, open the app. Expect: the Swarm Setup
+2. **Folder but no setup.** Rename `.venv` to `.venv-off`, open the app. Expect: the Gumi Setup
    window; Run Setup streams output; on success the dashboard opens. (Or rename back and quit.)
 3. **Normal start.** Open the app. Icon appears; menu first line goes Starting… then a state.
-   `pgrep -fl app-serve` shows one process. `ls -l ~/Library/Logs/Swarm/`.
-4. **Window.** Open Swarm…: dashboard appears, Dock icon appears. Close it: Dock icon goes.
+   `pgrep -fl app-serve` shows one process. `ls -l ~/Library/Logs/Gumi/`.
+4. **Window.** Open Gumi…: dashboard appears, Dock icon appears. Close it: Dock icon goes.
    Open again: same size and position.
 5. **Copy and paste in the web view**: Cmd-A, Cmd-C, Cmd-V, Cmd-X in a text field of the
    dashboard; right-click shows only Cut/Copy/Paste-type items.
 6. **Links.** An external link in the dashboard (if any) opens in the browser, not in the window.
 7. **Pause / Resume** from the menu; the first line and the icon follow within ~2 s.
-8. **Quit.** Quit Swarm, then `pgrep -fl app-serve` prints nothing within ~10 s. Repeat with
+8. **Quit.** Quit Gumi, then `pgrep -fl app-serve` prints nothing within ~10 s. Repeat with
    the window open and Cmd-Q.
 9. **Crash recovery.** `pkill -f app-serve`. Icon becomes a triangle, then it restarts after
    2 s. Kill it four times quickly: after the third retry it stops and the menu offers Try Again;
    the window shows the last log lines and a Try Again button.
-10. **Attach.** With the app running, run a second copy: `macapp/build/Swarm.app/Contents/MacOS/Swarm`
+10. **Attach.** With the app running, run a second copy: `macapp/build/Gumi.app/Contents/MacOS/Gumi`
     from Terminal should just bring the first to the front and exit. Then quit the app, run
-    `./swarm app-serve` in Terminal (without `--foreground`), open the app: `pgrep -fl app-serve`
-    still shows one process, and the dashboard works. Quit Swarm stops that Terminal one too (B2).
+    `./gumi app-serve` in Terminal (without `--foreground`), open the app: `pgrep -fl app-serve`
+    still shows one process, and the dashboard works. Quit Gumi stops that Terminal one too (B2).
 11. **Start at Login.** Tick it; check System Settings > General > Login Items; log out and in.
     Untick; it disappears. Toggle it in the dashboard's settings and check the menu follows.
 12. **Wi-Fi helper.** When the menu shows Install Wi-Fi Helper…: read the explanation, Install,
-    enter the password. Then `sudo launchctl print system/com.swarm.awdl-helper | head` and
-    `ls -l /usr/local/libexec/swarm-awdl-helper /var/run/swarm-awdl-helper.sock`. Cancel at the
+    enter the password. Then `sudo launchctl print system/com.gumi.awdl-helper | head` and
+    `ls -l /usr/local/libexec/gumi-awdl-helper /var/run/gumi-awdl-helper.sock`. Cancel at the
     password prompt: nothing happens, no error. Uninstall Wi-Fi Helper…: both files gone.
 13. **Sleep / wake.** Sleep the Mac for a minute, wake: menu is correct within a few seconds.
 14. **Show Logs** reveals `service.log` in Finder. **Choose Project Folder…** restarts the
@@ -217,13 +217,13 @@ Before each: `pgrep -fl app-serve` prints nothing; the app is not running.
 - Build failure: `macapp/build/build-log.txt` (whole file), plus `swift --version` and `sw_vers`.
 - Run-time problem:
 
-      log show --last 5m --predicate 'process == "Swarm"' > ~/Desktop/swarm-app-log.txt
-      cp ~/Library/Logs/Swarm/service.log ~/Desktop/
-      pgrep -fl "app-serve" > ~/Desktop/swarm-processes.txt
-      ls -l ~/.swarm/control.json >> ~/Desktop/swarm-processes.txt 2>&1
+      log show --last 5m --predicate 'process == "Gumi"' > ~/Desktop/gumi-app-log.txt
+      cp ~/Library/Logs/Gumi/service.log ~/Desktop/
+      pgrep -fl "app-serve" > ~/Desktop/gumi-processes.txt
+      ls -l ~/.gumi/control.json >> ~/Desktop/gumi-processes.txt 2>&1
 
-  Do **not** send `~/.swarm/control.json` itself: it holds the access token.
-- A crash: the newest `Swarm-*.ips` in `~/Library/Logs/DiagnosticReports/`.
+  Do **not** send `~/.gumi/control.json` itself: it holds the access token.
+- A crash: the newest `Gumi-*.ips` in `~/Library/Logs/DiagnosticReports/`.
 - To see the app's own complaints live, run it from Terminal:
-  `macapp/build/Swarm.app/Contents/MacOS/Swarm` (AppKit and WebKit print there).
+  `macapp/build/Gumi.app/Contents/MacOS/Gumi` (AppKit and WebKit print there).
 - Which step of section D failed and what you saw instead.

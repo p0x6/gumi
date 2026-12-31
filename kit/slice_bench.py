@@ -193,7 +193,7 @@ def main():
     ap.add_argument("--tokens", type=int, default=40, help="tokens timed per case (after warm-up)")
     ap.add_argument("--only", default="", help="comma-separated cases: " + ", ".join(CASES))
     ap.add_argument("--one", default="", help=argparse.SUPPRESS)
-    ap.add_argument("--out", default=os.path.expanduser("~/swarm-results"))
+    ap.add_argument("--out", default=os.path.expanduser("~/gumi-results"))
     args = ap.parse_args()
     if args.one:
         return one(args.one, args.model, args.tokens)
@@ -204,7 +204,7 @@ def main():
     for case in cases:
         free = system_memory_note()
         for thread in (["1", "0"] if case == "one-slice-bare" else ["1"]):
-            env = dict(os.environ, SWARM_MLX_THREAD=thread, PYTHONDONTWRITEBYTECODE="1")
+            env = dict(os.environ, GUMI_MLX_THREAD=thread, PYTHONDONTWRITEBYTECODE="1")
             label = case + ("" if thread == "1" else " (no engine thread)")
             if case == "one-slice-bare" and thread == "1":
                 label = case + " (engine thread)"

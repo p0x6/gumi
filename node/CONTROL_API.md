@@ -1,8 +1,8 @@
 # The local control API
 
 What the macOS app (and the dashboard page) talk to. Served by this Mac's node process on
-**127.0.0.1 only**. Implemented in `node/swarmnode/control.py`; the page is
-`node/swarmnode/dashboard.html`; tested by `control_api_first_run` and
+**127.0.0.1 only**. Implemented in `node/guminode/control.py`; the page is
+`node/guminode/dashboard.html`; tested by `control_api_first_run` and
 `control_api_reverse_join_and_parent_death` in `node/tests/run_tests.py`.
 
 **Tested on Linux only**, with virtual Macs and a stand-in model. The dashboard's script passes
@@ -12,36 +12,36 @@ What the macOS app (and the dashboard page) talk to. Served by this Mac's node p
 
 | command | what it does |
 |---|---|
-| `./swarm app-serve --foreground` | What the app launches as a child. Works before the Mac has created or joined a network. Starts the control server, prints one line on stdout, starts the node if the Mac is already set up. Never reads a prompt from stdin. |
-| `./swarm app-serve` | The same without the parent watch. `--no-start`: do not start the node. |
-| `./swarm up` | The terminal way: the node in the foreground plus the same control server (`--no-control` to leave it out). Exits if the node cannot start. |
-| `./swarm open` | Opens the dashboard of the running node in the default browser. `--print` prints the address instead. |
+| `./gumi app-serve --foreground` | What the app launches as a child. Works before the Mac has created or joined a network. Starts the control server, prints one line on stdout, starts the node if the Mac is already set up. Never reads a prompt from stdin. |
+| `./gumi app-serve` | The same without the parent watch. `--no-start`: do not start the node. |
+| `./gumi up` | The terminal way: the node in the foreground plus the same control server (`--no-control` to leave it out). Exits if the node cannot start. |
+| `./gumi open` | Opens the dashboard of the running node in the default browser. `--print` prints the address instead. |
 
 The one line on stdout when ready (app-serve only; nothing else is printed there, the node's
-own lines go to `$SWARM_HOME/run/node.log`, which never holds prompt text):
+own lines go to `$GUMI_HOME/run/node.log`, which never holds prompt text):
 
     CONTROL {"port": 8377, "token": "5f0c...48 hex characters"}
 
-The same is written to `$SWARM_HOME/control.json` (default `~/.swarm/control.json`), mode 0600,
+The same is written to `$GUMI_HOME/control.json` (default `~/.gumi/control.json`), mode 0600,
 and removed on a clean exit:
 
     {"port": 8377, "token": "5f0c...", "pid": 4242, "version": 1}
 
 - Port: 8377, or the next free one (up to 50 higher; then any). `--control-port N` asks for N first.
-- One control process per `SWARM_HOME`. A second `up` / `app-serve` exits with status 5 and a
+- One control process per `GUMI_HOME`. A second `up` / `app-serve` exits with status 5 and a
   message. `control.json` left by a crashed process is stale if its `pid` is not running.
 - **Leaving** (`--foreground`): the process stops the node and exits when (a) it gets SIGTERM /
   SIGINT / SIGHUP, (b) its parent's pid changes (the app died; checked once a second), or
   (c) its stdin is a *pipe* and reaches end of file. If stdin is `/dev/null` or a terminal, (c)
   does not apply. So: give it a pipe you keep open, or rely on (b).
-- Other options are those of `./swarm up` (`./swarm up --help`); the app needs none of them.
+- Other options are those of `./gumi up` (`./gumi up --help`); the app needs none of them.
 
 ## Rules for every request
 
 1. **Host** must be `127.0.0.1:<port>` or `localhost:<port>`. Otherwise `403 bad_host`.
 2. **Origin**, when present, must be `http://127.0.0.1:<port>` or `http://localhost:<port>`.
    Otherwise `403 cross_origin`. No CORS header is ever sent; `OPTIONS` is always 403.
-3. Every path under `/api/` needs the header **`X-Swarm-Token: <token>`**. Missing or wrong:
+3. Every path under `/api/` needs the header **`X-Gumi-Token: <token>`**. Missing or wrong:
    `401 bad_token`. (`GET /` needs no token: the page holds no secret.)
 4. **POST** needs `Content-Type: application/json` and a JSON object as body (`{}` when there
    is nothing to say). Otherwise `415 json_only` / `400 bad_json`.
@@ -70,7 +70,7 @@ send the token header) and falls back to polling `/api/status` when the stream d
 
 ## GET /api/status
 
-    curl -s -H "X-Swarm-Token: $T" http://127.0.0.1:8377/api/status
+    curl -s -H "X-Gumi-Token: $T" http://127.0.0.1:8377/api/status
 
 ```json
 {"version": 1,
@@ -80,7 +80,7 @@ send the token header) and falls back to polling `/api/status` when the stream d
         "chip": "Apple M5 Pro", "ram_bytes": 51539607552, "offered_bytes": 19327352832, "used_bytes": 11700000000,
         "layers": [0, 21], "guard_stage": 0, "guard_reasons": [], "awdl": "down", "awdl_helper": "installed",
         "on_ac": true, "model_present": true},
- "network": {"name": "swarm-3fa2", "id": "swarm-3fa2", "model": "Qwen3.6-35B-A3B-OptiQ-4bit", "n_layers": 40,
+ "network": {"name": "gumi-3fa2", "id": "gumi-3fa2", "model": "Qwen3.6-35B-A3B-OptiQ-4bit", "n_layers": 40,
              "members": 2, "online": 2},
  "nodes": [{"device_id": "mac-a-1a2b3c4d", "name": "mac-a", "online": true, "role": "coordinator", "layers": [0, 21],
             "spare_for": null, "offered_bytes": 19327352832, "used_bytes": 11700000000, "rtt_ms": 0.4, "awdl": "down",
@@ -108,13 +108,13 @@ send the token header) and falls back to polling `/api/status` when the stream d
 
 | value | meaning | `state_detail` example |
 |---|---|---|
-| `not_set_up` | no network created or joined on this Mac | "This Mac is not part of a swarm yet." (or the waiting-to-be-admitted sentence) |
+| `not_set_up` | no network created or joined on this Mac | "This Mac is not part of a group yet." (or the waiting-to-be-admitted sentence) |
 | `stopped` | set up, node not running | "This Mac's node is stopped." |
 | `starting` | node process is coming up | "Starting ..." |
-| `waiting_for_peers` | running, but the swarm cannot serve yet, or the coordinator is not reachable | first line of the reason, e.g. "Not enough memory: ... 4.6 GB is missing." |
+| `waiting_for_peers` | running, but the group cannot serve yet, or the coordinator is not reachable | first line of the reason, e.g. "Not enough memory: ... 4.6 GB is missing." |
 | `loading` | the coordinator is loading layers on the Macs | "Loading the model's layers ..." |
 | `serving` | this Mac holds layers of the running model | "Serving: <plan>" |
-| `standby` | the swarm serves; this Mac holds a spare copy, or nothing | "Standing by with a spare copy of layers 21–40." |
+| `standby` | the group serves; this Mac holds a spare copy, or nothing | "Standing by with a spare copy of layers 21–40." |
 | `paused` | the owner's pause is on | "Paused by you: ..." |
 | `ineligible` | the owner guard does not let this Mac serve | "Not serving right now because it is on battery." |
 | `error` | the node stopped by itself | what it said last |
@@ -143,9 +143,9 @@ Top level:
 
 | key | value |
 |---|---|
-| `conversations` | `{"active", "waiting", "kept", "max_active", "max_kept", "max_waiting", "state_bytes_est", "state_budget_bytes", "per_conversation_bytes", "per_token_bytes", "aggregate_tok_s", "answers", "tokens", "evicted", "list": [{"id", "active", "tokens", "state_bytes_est", "state_bytes_measured", "idle_s", "tok_s"}]}`. `active`: answers being generated now; `aggregate_tok_s`: tokens per second of all of them together over the last 3 s (0 when idle); `state_bytes_est` = `per_conversation_bytes` + `per_token_bytes` x tokens; `state_bytes_measured`: what the workers reported after that conversation's last answer (`null` before). `id` is the swarm's own short id (`c7`), never the session name a client chose. No text anywhere. |
+| `conversations` | `{"active", "waiting", "kept", "max_active", "max_kept", "max_waiting", "state_bytes_est", "state_budget_bytes", "per_conversation_bytes", "per_token_bytes", "aggregate_tok_s", "answers", "tokens", "evicted", "list": [{"id", "active", "tokens", "state_bytes_est", "state_bytes_measured", "idle_s", "tok_s"}]}`. `active`: answers being generated now; `aggregate_tok_s`: tokens per second of all of them together over the last 3 s (0 when idle); `state_bytes_est` = `per_conversation_bytes` + `per_token_bytes` x tokens; `state_bytes_measured`: what the workers reported after that conversation's last answer (`null` before). `id` is the group's own short id (`c7`), never the session name a client chose. No text anywhere. |
 | `plan.link_ms_per_token` | the measured network round trips a token costs with the plan in force, summed over the Macs of the chain (ms), or `null` |
-| `proposal` | `null`, or `{"text": "<plan>"}` while the swarm is not serving only because weight files are missing on some Mac: the plan that would work once they are fetched (see `nodes[].needs`) |
+| `proposal` | `null`, or `{"text": "<plan>"}` while the group is not serving only because weight files are missing on some Mac: the plan that would work once they are fetched (see `nodes[].needs`) |
 | `shards` | `null` (stand-in model, or layout unknown), or `{"weight_files", "whole_model_bytes", "not_loaded": {"<tensor name prefix>": bytes}, "slices": [{"node", "layers", "files", "file_bytes", "needed_bytes", "overhead_bytes"}]}`: per slice of the plan in force, how many weight files it needs, their bytes, the bytes of the layers themselves, and the difference |
 | `replans` | how many times the model has been laid out again since the coordinator started |
 | `health_limits` | the limits of the failure detection in force (`HEALTH.md`, "Settings"), or `null` with `--old-timeouts` |
@@ -171,34 +171,34 @@ Server-sent events. An `event: status` with the status JSON as `data:` whenever 
 (checked twice a second) and a comment line (`: still here`) every 15 s. The first event
 comes at once. The connection is closed by the server only when the process exits.
 
-    curl -sN -H "X-Swarm-Token: $T" http://127.0.0.1:8377/api/events
+    curl -sN -H "X-Gumi-Token: $T" http://127.0.0.1:8377/api/events
 
 ## POST /api/init
 
 Body `{"name"?: "mac-a", "model"?: "..."}`. Creates the network on this Mac, **starts the
 node** (it must run for others to join) and returns when it is ready:
 
-    {"invite": "swarm1:eyJ...", "expires_s": 1800, "started": true}
+    {"invite": "gumi1:eyJ...", "expires_s": 1800, "started": true}
 
 `409 already_set_up` if the Mac is already in a network. *Deviation from the contract: init
 also starts the node; `/api/start` afterwards is harmless.*
 
 ## POST /api/invite
 
-Coordinator only (`403 not_coordinator` elsewhere). `{"invite": "swarm1:...", "expires_s": 1800}`.
+Coordinator only (`403 not_coordinator` elsewhere). `{"invite": "gumi1:...", "expires_s": 1800}`.
 One Mac per invite.
 
 ## POST /api/join
 
-Body `{"invite": "swarm1:...", "name"?: "mac-b"}`. Tries every address in the invite.
+Body `{"invite": "gumi1:...", "name"?: "mac-b"}`. Tries every address in the invite.
 
-- Success: `{"joined": true, "started": true, "network": "swarm-3fa2"}`; the node is started.
+- Success: `{"joined": true, "started": true, "network": "gumi-3fa2"}`; the node is started.
 - The first Mac cannot be reached (its firewall blocks incoming connections):
   `503 founder_unreachable`, and **this Mac keeps waiting in the background** (10 minutes) for
   the first Mac to connect to it:
 
       {"error": {"code": "founder_unreachable", "admit_address": "192.168.1.10:7700",
-                 "text": "Could not reach the first Mac at ... on the first Mac choose Admit (or run ./swarm admit 192.168.1.10:7700). ..."}}
+                 "text": "Could not reach the first Mac at ... on the first Mac choose Admit (or run ./gumi admit 192.168.1.10:7700). ..."}}
 
   Show the text and the address. Status then has `join_pending.admit_address`; when the first
   Mac admits it, `join_pending` becomes null, the node starts and `state` moves on by itself.
@@ -221,7 +221,7 @@ the node is down (up to about 5 s). `409 cannot_start` when the Mac is not set u
 
 ## POST /api/pause, /api/resume
 
-The owner's pause switch of the guard (`$SWARM_HOME/guard-pause`): the Mac drops its layers
+The owner's pause switch of the guard (`$GUMI_HOME/guard-pause`): the Mac drops its layers
 within a second or two and holds nothing until resumed. `{"paused": true|false}`.
 
 ## GET /api/settings, POST /api/settings
@@ -231,7 +231,7 @@ within a second or two and holds nothing until resumed. `{"paused": true|false}`
     POST {"max_memory_bytes": 16000000000, "think": true}
          -> {"settings": {...all...}, "changed": [...], "applied_live": [...], "needs_restart": [...]}
 
-POST takes any subset. Stored in `$SWARM_HOME/settings.json`.
+POST takes any subset. Stored in `$GUMI_HOME/settings.json`.
 
 | setting | values | effect | when |
 |---|---|---|---|
@@ -260,7 +260,7 @@ A revoked Mac is dropped within a second or two and can never reconnect or renew
 ## POST /api/model/download
 
 Only on an explicit request. Starts downloading the network's model into `models/` in the
-bundle folder (the same as `./swarm get-model`) in the background:
+bundle folder (the same as `./gumi get-model`) in the background:
 `{"started": true, "running": true}`. Body `{}` = the whole model; `{"for_plan": true}` = only the
 weight files for the layers the plan (or `proposal`) gives this Mac (`nodes[].needs` says how
 much that is: show it and ask before calling this); `{"layers": [a, b]}` = only the files for
@@ -288,7 +288,7 @@ JSON object per `data:` line:
     data: {"done": true, "stats": {"finish": "stop", "prompt_tokens": 18, "completion_tokens": 120,
            "reused_tokens": 0, "first_token_s": 0.35, "tok_s": 28.9, "recoveries": [], "timing": [...]}}
 
-or, instead of `done`, `data: {"error": {"code": "swarm_unavailable", "text": "..."}}`. `note`
+or, instead of `done`, `data: {"error": {"code": "gumi_unavailable", "text": "..."}}`. `note`
 events are extra to the contract (plain words about a recovery in progress). A note starting with
 `reconnecting to` means the answer is waiting for a Mac that went quiet; it comes once per
 interruption and the deltas simply go on afterwards (show it small, or not at all). Errors known
@@ -311,6 +311,6 @@ that Mac can reach it and has the client role; otherwise the stream is a single 
 - The OpenAI-compatible endpoint is a separate server and port (`api.openai_url` in status),
   with its own optional API key; see `../BETA.md`.
 - Installing the AWDL helper needs an administrator password and is not offered over this API.
-  The app can run `./swarm awdl-helper install` in a terminal, or do the equivalent itself
+  The app can run `./gumi awdl-helper install` in a terminal, or do the equivalent itself
   (`guard/README.md` lists the three commands).
-- Roles (`./swarm role`) are not exposed.
+- Roles (`./gumi role`) are not exposed.

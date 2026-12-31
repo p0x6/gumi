@@ -27,12 +27,12 @@ cdk.out/
 
 # Measurements and logs: may name people's Macs
 /results/
-/swarm-results/
+/gumi-results/
 /prototype/out/
 *.log
 
 # Never commit: identities, keys and local settings
-.swarm/
+.gumi/
 *.pem
 *.key
 *.p12

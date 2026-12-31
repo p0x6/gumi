@@ -9,11 +9,11 @@ description: "Where things live, and the switches worth knowing."
 |---|---|
 | `models/` in the project folder | Downloaded models |
 | `models.env` | Which model is the default |
-| `~/.swarm` | This Mac's identity, keys and settings. **Never share it** |
-| `~/.swarm/history` | Usage numbers, on the first Mac |
-| `~/.swarm/guard.json` | Your own limits for the owner guard |
-| `~/.swarm/run` | Logs. They hold no conversation text |
-| `~/swarm-results` | Benchmark results. Numbers only |
+| `~/.gumi` | This Mac's identity, keys and settings. **Never share it** |
+| `~/.gumi/history` | Usage numbers, on the first Mac |
+| `~/.gumi/guard.json` | Your own limits for the owner guard |
+| `~/.gumi/run` | Logs. They hold no conversation text |
+| `~/gumi-results` | Benchmark results. Numbers only |
 
 ## Ports
 
@@ -30,12 +30,12 @@ If one is taken, the next free one is normally used.
 
 | Variable | Meaning |
 |---|---|
-| `SWARM_HOME` | Use another folder than `~/.swarm` |
-| `SWARM_API_KEY` | Same as `--api-key` |
-| `SWARM_HISTORY=0` | Record no usage numbers |
-| `SWARM_OFFLINE=1` | Never use the internet |
-| `SWARM_OLD_TIMEOUTS=1` | Same as `--old-timeouts` |
-| `SWARM_MAX_KEPT_CONVERSATIONS` | Conversations kept in memory (default 8) |
-| `SWARM_CONV_STATE_MB` | Memory for them, in MB (default 1024) |
+| `GUMI_HOME` | Use another folder than `~/.gumi` |
+| `GUMI_API_KEY` | Same as `--api-key` |
+| `GUMI_HISTORY=0` | Record no usage numbers |
+| `GUMI_OFFLINE=1` | Never use the internet |
+| `GUMI_OLD_TIMEOUTS=1` | Same as `--old-timeouts` |
+| `GUMI_MAX_KEPT_CONVERSATIONS` | Conversations kept in memory (default 8) |
+| `GUMI_CONV_STATE_MB` | Memory for them, in MB (default 1024) |
 
 Tuning switches for developers are in `node/README.md` and `node/HEALTH.md`.

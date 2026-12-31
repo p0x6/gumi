@@ -1,8 +1,8 @@
 import sys, time, signal
-sys.path.insert(0, "/home/claude/swarm/proto")
-from swarmchain.harness import Fleet
-from swarmchain.coordinator import Coordinator, Cfg
-from swarmchain.engine import reference_generate
+sys.path.insert(0, "/home/claude/gumi/proto")
+from gumichain.harness import Fleet
+from gumichain.coordinator import Coordinator, Cfg
+from gumichain.engine import reference_generate
 f = Fleet()
 L = [(0,4),(4,8),(8,12)]
 ws = f.spawn_many(L + L + [None])

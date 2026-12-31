@@ -1,11 +1,11 @@
-# XcodeGen spec: generates Swarm.xcodeproj, a normal macOS app target.
+# XcodeGen spec: generates Gumi.xcodeproj, a normal macOS app target.
 #   brew install xcodegen      (once)
-#   cd macapp && xcodegen generate && open Swarm.xcodeproj
+#   cd macapp && xcodegen generate && open Gumi.xcodeproj
 # The generated project is not checked in; regenerate it after adding files.
 # ./build.sh (Swift Package, no Xcode project) remains the scripted build.
-name: Swarm
+name: Gumi
 options:
-  bundleIdPrefix: local.swarm
+  bundleIdPrefix: local.gumi
   deploymentTarget:
     macOS: "13.0"
   createIntermediateGroups: true
@@ -15,16 +15,16 @@ settings:
     MACOSX_DEPLOYMENT_TARGET: "13.0"
     SWIFT_STRICT_CONCURRENCY: minimal
 targets:
-  Swarm:
+  Gumi:
     type: application
     platform: macOS
     sources:
-      - path: Sources/Swarm
+      - path: Sources/Gumi
     info:
       path: Resources/Info-Xcode.plist        # written by xcodegen from the keys below
       properties:
-        CFBundleName: Swarm
-        CFBundleDisplayName: Swarm
+        CFBundleName: Gumi
+        CFBundleDisplayName: Gumi
         CFBundleShortVersionString: "0.1.0"
         CFBundleVersion: "1"
         LSMinimumSystemVersion: "13.0"
@@ -34,14 +34,14 @@ targets:
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         NSHumanReadableCopyright: "Local build. Not for distribution."
-        # The folder that holds the `swarm` launcher: the parent of macapp/.
-        SwarmProjectFolder: "$(SRCROOT)/.."
+        # The folder that holds the `gumi` launcher: the parent of macapp/.
+        GumiProjectFolder: "$(SRCROOT)/.."
     entitlements:
-      path: Resources/Swarm.entitlements
+      path: Resources/Gumi.entitlements
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: local.swarm.app
-        PRODUCT_NAME: Swarm
+        PRODUCT_BUNDLE_IDENTIFIER: local.gumi.app
+        PRODUCT_NAME: Gumi
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_STYLE: Manual
         CODE_SIGN_IDENTITY: "-"                # ad-hoc: runs on the Mac that built it

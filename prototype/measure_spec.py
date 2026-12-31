@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pipelined speculation on an emulated two-Mac and three-Mac chain: ms per token against the
 draft's accuracy and the speculation depth, next to the chain without speculation and to
-the timing model (swarmchain/draft.py: spec_model, expected_ms, break_even).
+the timing model (gumichain/draft.py: spec_model, expected_ms, break_even).
 
     python3 measure_spec.py                    # both layouts, about 7 min
     python3 measure_spec.py --quick            # fewer tokens and cells, about 1.5 min
@@ -27,10 +27,10 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from swarmchain import wire                                   # noqa: E402
-from swarmchain.harness import Fleet                          # noqa: E402
-from swarmchain.coordinator import Coordinator, Cfg           # noqa: E402
-from swarmchain.draft import OracleDraft, spec_model, expected_ms, break_even, spec_period   # noqa: E402
+from gumichain import wire                                   # noqa: E402
+from gumichain.harness import Fleet                          # noqa: E402
+from gumichain.coordinator import Coordinator, Cfg           # noqa: E402
+from gumichain.draft import OracleDraft, spec_model, expected_ms, break_even, spec_period   # noqa: E402
 from engines.null_engine import Engine as NullEngine          # noqa: E402
 
 LAYOUTS = {2: [(0, 20), (20, 40)], 3: [(0, 14), (14, 27), (27, 40)]}

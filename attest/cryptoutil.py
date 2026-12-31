@@ -1,7 +1,7 @@
 """Small, self-contained OpenSSL wrappers for the attestation layer.
 
 This module depends only on the Python standard library and the `openssl` command line
-tool (as the rest of swarmnet's PKI does, see join/swarmnet/pki.py).  It is used for:
+tool (as the rest of guminet's PKI does, see join/guminet/pki.py).  It is used for:
 
   * generating and using P-256 keys (the shape the Secure Enclave uses);
   * ECDSA-SHA256 sign/verify over a byte string (the per-challenge *assertion* that gives
@@ -22,7 +22,7 @@ import tempfile
 
 # Domain tag mixed into every channel binding so an assertion made for this protocol can never
 # be mistaken for a signature made for anything else.
-BINDING_DOMAIN = b"swarm-attest-v1"
+BINDING_DOMAIN = b"gumi-attest-v1"
 
 # A private-enterprise OID under which the normalised attested claims travel in a certificate.
 # The REAL Apple extensions use Apple's own OIDs; the helper/verifier would map those.  Using a

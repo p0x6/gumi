@@ -16,7 +16,7 @@ or losing its network route for 10 s or more while awake. Brief wake-ups with
 the display still off (macOS waking itself for housekeeping) count as part of
 the time away, not as a return.
 
-    python3 signals_analyze.py                    newest log in ~/swarm-results
+    python3 signals_analyze.py                    newest log in ~/gumi-results
     python3 signals_analyze.py path/to/log.jsonl
     python3 signals_analyze.py --demo             made-up data, to see the output
 
@@ -498,7 +498,7 @@ def main():
     ap.add_argument("--net-loss", type=float, default=10.0, help="seconds without a network route that count as leaving")
     ap.add_argument("--demo", action="store_true", help="analyze made-up data instead of a real log")
     ap.add_argument("--label", default="")
-    ap.add_argument("--out", default="~/swarm-results")
+    ap.add_argument("--out", default="~/gumi-results")
     args = ap.parse_args()
 
     if args.demo:
@@ -511,7 +511,7 @@ def main():
             found = sorted(glob.glob(os.path.join(os.path.expanduser(args.out), "signals-live-*.jsonl")),
                            key=os.path.getmtime)
             if not found:
-                sys.exit("No live log found. Start one with: ./swarm signals-log")
+                sys.exit("No live log found. Start one with: ./gumi signals-log")
             paths = [found[-1]]
         print("Reading " + ", ".join(paths))
         lines, bad = read_lines(paths)

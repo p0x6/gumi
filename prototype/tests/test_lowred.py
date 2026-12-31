@@ -21,9 +21,9 @@ import time
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 
-from swarmchain.harness import Fleet, set_net          # noqa: E402
-from swarmchain.coordinator import Coordinator, Cfg    # noqa: E402
-from swarmchain.engine import reference_generate       # noqa: E402
+from gumichain.harness import Fleet, set_net          # noqa: E402
+from gumichain.coordinator import Coordinator, Cfg    # noqa: E402
+from gumichain.engine import reference_generate       # noqa: E402
 
 L = [(0, 4), (4, 8), (8, 12)]
 VERBOSE = "-v" in sys.argv
@@ -79,7 +79,7 @@ class Rig:
         return reference_generate(tokens, n, self.model)
 
     def wstats(self, w):
-        from swarmchain import wire
+        from gumichain import wire
         s = wire.connect(w.addr)
         try:
             s.settimeout(5)
@@ -380,8 +380,8 @@ def test_inexact_batched_replay_what_stays_correct():
 def test_over_mutual_tls_holder_serves_only_the_conversation():
     """Secure mode (needs the openssl command): the spare restores from the holder over mutual
     TLS, and an enrolled device that is not part of the conversation gets nothing from the holder."""
-    from swarmchain.secure import TestNet, Sec
-    from swarmchain import wire
+    from gumichain.secure import TestNet, Sec
+    from gumichain import wire
     tn = TestNet()
     fl = Fleet(worker_args=["--load-delay-ms", "30"], testnet=tn)
     try:

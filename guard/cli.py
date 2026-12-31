@@ -2,16 +2,16 @@
 """Owner guard command line. Standard library only; no model needed.
 
     python3 guard/cli.py selftest            on a Mac: try every reading, run the guard for 20 s,
-                                             save ~/swarm-results/guard-selftest-*.json
+                                             save ~/gumi-results/guard-selftest-*.json
     python3 guard/cli.py selftest --sleep-test   also time the hold on a real sleep (you sleep the Mac)
     python3 guard/cli.py watch               live state and decisions until Ctrl-C;
-                                             log in ~/swarm-results/guard-watch-<label>.jsonl
+                                             log in ~/gumi-results/guard-watch-<label>.jsonl
     python3 guard/cli.py watch --demo squeeze    replay a made-up trace (works anywhere)
     python3 guard/cli.py replay FILE         run the guard over a kit/signals_live.py log
     python3 guard/cli.py leads               warning lead time for each built-in departure trace
     python3 guard/cli.py thresholds          every default threshold
 
-Owner's switches while it runs:  touch ~/.swarm/guard-pause   (remove to resume)
+Owner's switches while it runs:  touch ~/.gumi/guard-pause   (remove to resume)
                                  kill -USR1 <pid>             (toggle pause)
 
 Records hardware and power state only: never application names, window titles,
@@ -363,8 +363,8 @@ def main(argv=None):
     def live_args(p, seconds):
         p.add_argument("--seconds", type=float, default=seconds, help="stop after this long (0 = until Ctrl-C)")
         p.add_argument("--label", default="", help="name for this Mac in the file name (the host name is never recorded)")
-        p.add_argument("--out", default="~/swarm-results")
-        p.add_argument("--config", default="", help="JSON file of threshold overrides (default ~/.swarm/guard.json)")
+        p.add_argument("--out", default="~/gumi-results")
+        p.add_argument("--config", default="", help="JSON file of threshold overrides (default ~/.gumi/guard.json)")
         p.add_argument("--no-native", action="store_true", help="command-line tools only (slower, no sleep notifications)")
         p.add_argument("--no-sleep-watch", action="store_true", help="do not register for sleep notifications")
         p.add_argument("--no-wifi", action="store_true", help="do not read Wi-Fi signal strength")

@@ -1,4 +1,4 @@
-# swarmchain prototype
+# gumichain prototype
 
 One language model run as a chain of layer slices. Each slice lives in its own OS process and
 talks over real TCP sockets. The chain keeps producing exactly the same tokens when processes
@@ -12,8 +12,8 @@ Added on 2026-12-29 (each has its own section below, and a dated section in `RES
 - **Direct data path** (`--direct`): each slice sends its output straight to the next slice
   instead of back through the coordinator. The relayed path is still the default and both are tested.
 - **Secure mode** (`--secure` / `--net-home`): every connection is mutual TLS from the secure-join
-  package in `../join` (`swarmnet`). Only enrolled, un-revoked devices can be a worker, a
-  coordinator or a client. Needs the `openssl` command, as `swarmnet` does. Plain TCP is still
+  package in `../join` (`guminet`). Only enrolled, un-revoked devices can be a worker, a
+  coordinator or a client. Needs the `openssl` command, as `guminet` does. Plain TCP is still
   the default.
 - **Backup coordinator** (`coord` subcommand): a second coordinator process takes over mid-answer
   when the first one dies or freezes; the client's stream resumes without a lost or repeated token.
@@ -41,7 +41,7 @@ Added on 2026-12-30 (own document: `SPECULATION.md`):
   only): the slices before the last one start on the next position with a guessed token
   while the last slice is still producing the real one; a right guess is kept, a wrong one is
   rolled back. Only confirmed tokens are ever released. Guesses come from a pluggable draft
-  (`swarmchain/draft.py`), from the first slice's early exit or from the last slice's
+  (`gumichain/draft.py`), from the first slice's early exit or from the last slice's
   multi-token head. **The two real-model drafts are untested on MLX and their accuracy on the
   real model is unknown; nothing about speed on real hardware is claimed.**
 
@@ -51,18 +51,18 @@ Results, measured numbers, bugs found and the list of what is not finished are i
 
 | file | what it is |
 |---|---|
-| `swarmchain/engine.py` | The engine interface, `StandInEngine` (numpy transformer with a KV cache and an overwritten recurrent state in every layer), `reference_generate` (single process, the ground truth), and the plug point `load_engine_class`. |
-| `swarmchain/wire.py` | Frame format: two 32-bit lengths, a JSON header, raw payload bytes. Arrays travel as raw bytes with `dtype` and `shape` in the header. |
-| `swarmchain/worker.py` | Worker process. Holds one slice for any number of sessions. |
-| `swarmchain/coordinator.py` | Client. Builds the chain, generates greedily, streams tokens with timestamps, runs all recovery. |
-| `swarmchain/secure.py` | Glue to `swarmnet` (mutual TLS, device identity, revocation list), and `TestNet`: a throw-away network on localhost for tests and the demo. |
-| `swarmchain/ha.py` | Coordinator fail-over: replication to a backup, take-over, fencing, the client that follows the answer. |
-| `swarmchain/harness.py` | Starts worker and coordinator processes on localhost, sends signals, cleans up. |
-| `swarmchain/supervised.py` | Owner-guard supervisor: runs `../guard` next to one worker and maps guard events to the worker's hooks; trace mode for Linux. |
+| `gumichain/engine.py` | The engine interface, `StandInEngine` (numpy transformer with a KV cache and an overwritten recurrent state in every layer), `reference_generate` (single process, the ground truth), and the plug point `load_engine_class`. |
+| `gumichain/wire.py` | Frame format: two 32-bit lengths, a JSON header, raw payload bytes. Arrays travel as raw bytes with `dtype` and `shape` in the header. |
+| `gumichain/worker.py` | Worker process. Holds one slice for any number of sessions. |
+| `gumichain/coordinator.py` | Client. Builds the chain, generates greedily, streams tokens with timestamps, runs all recovery. |
+| `gumichain/secure.py` | Glue to `guminet` (mutual TLS, device identity, revocation list), and `TestNet`: a throw-away network on localhost for tests and the demo. |
+| `gumichain/ha.py` | Coordinator fail-over: replication to a backup, take-over, fencing, the client that follows the answer. |
+| `gumichain/harness.py` | Starts worker and coordinator processes on localhost, sends signals, cleans up. |
+| `gumichain/supervised.py` | Owner-guard supervisor: runs `../guard` next to one worker and maps guard events to the worker's hooks; trace mode for Linux. |
 | `tests/test_guard.py` | The guard driving a real chain: planned hand-off on a 5 s warning, memory squeeze, brief wakes, pause file, risk placement. |
 | `tests/test_lowred.py` | Low-redundancy mode: kills and freezes at every slice, holder loss, busy spare, kill during a snapshot, false suspicion, inexact replay. |
 | `measure_lowred.py` | Recovery pause against context, snapshot interval and link speed; cost of the holders. |
-| `swarmchain/__main__.py` | CLI: `python3 -m swarmchain worker ...`, `run ...`, `coord ...` (coordinator as a replaceable server), `mknet ...` (throw-away network). |
+| `gumichain/__main__.py` | CLI: `python3 -m gumichain worker ...`, `run ...`, `coord ...` (coordinator as a replaceable server), `mknet ...` (throw-away network). |
 | `tests/test_invariant.py` | Randomized invariant test (relayed and direct), directed scenarios, injected-bug self-check. |
 | `tests/test_secure.py` | Secure mode: outsiders, revoked devices, impostors, and the invariant runs over TLS. |
 | `tests/test_ha.py` | Coordinator killed / frozen / killed together with a worker; stale coordinator fenced. |
@@ -72,7 +72,7 @@ Results, measured numbers, bugs found and the list of what is not finished are i
 | `measure_ha.py` | Pause seen by the client when the primary coordinator is killed or frozen. |
 | `examples/cli_demo_secure.sh` | The CLI demo over mutual TLS with the direct path; ends by showing an outsider being refused. |
 | `measure_rule.py` | Cost of the output rule and the lag bound. |
-| `swarmchain/draft.py` | Draft sources for speculation (oracle, repeat table, interface for a local model) and the timing model (`spec_model`, `break_even`). |
+| `gumichain/draft.py` | Draft sources for speculation (oracle, repeat table, interface for a local model) and the timing model (`spec_model`, `break_even`). |
 | `tests/test_spec.py` | Pipelined speculation: nothing unconfirmed released, stale branch fenced, stop / max_tokens, adaptive switch, guard stage, kill / freeze / take-over mid-speculation, a grid of depth x accuracy x sampling x standbys under faults. |
 | `measure_spec.py` | ms per token with speculation on an emulated two- and three-machine chain (`engines/sleep_engine.py`), against the model. |
 | `draft_diagnose.py` | What a model folder holds for drafts, from file headers alone; one file to send back. |
@@ -87,7 +87,7 @@ Results, measured numbers, bugs found and the list of what is not finished are i
 All commands from this directory (`proto/`).
 
 ```
-python3 -m swarmchain.engine                 # stand-in model self-check, 2 s
+python3 -m gumichain.engine                 # stand-in model self-check, 2 s
 python3 tests/test_invariant.py              # 9 directed checks + (32 relayed + 16 direct + 32 relayed with speculation) x 3 seeds, 3 to 5 min
 python3 tests/test_invariant.py --direct 1   # only the direct data path (0 = only relayed)
 python3 tests/test_secure.py                 # secure mode, 9 tests, about 80 s (needs the openssl command)
@@ -222,7 +222,7 @@ What keeps it safe:
 ## Secure mode (`--secure`, `--net-home DIR`, `--network NAME`)
 
 Every process (worker, coordinator, client of a `coord` server) is a device enrolled in a
-`swarmnet` network (see `../join/README.md`): it holds a private key and a certificate from the
+`guminet` network (see `../join/README.md`): it holds a private key and a certificate from the
 network's CA. In secure mode every listening socket and every outgoing connection, control and
 data alike (coordinator to worker, worker-to-worker pushes and pulls, coordinator to backup
 coordinator, client to coordinator), is TLS 1.3 with certificates required and checked on both
@@ -251,16 +251,16 @@ On top of "is a member", identity is bound as follows:
   is connected to.
 
 ```
-python3 -m swarmchain worker --port 7001 --layers 0:6 --net-home ~/.swarmnet --network mynet
-python3 -m swarmchain run --chain mac-a-1a2b3c4d@10.0.0.1:7001,... --net-home ~/.swarmnet --network mynet --direct ...
-python3 -m swarmchain mknet /tmp/net --names w1,w2,coord      # throw-away network on one machine (demo, tests)
+python3 -m gumichain worker --port 7001 --layers 0:6 --net-home ~/.guminet --network mynet
+python3 -m gumichain run --chain mac-a-1a2b3c4d@10.0.0.1:7001,... --net-home ~/.guminet --network mynet --direct ...
+python3 -m gumichain mknet /tmp/net --names w1,w2,coord      # throw-away network on one machine (demo, tests)
 ```
 
 ### Roles, renewal, pinning (added 2026-12-29, evening)
 
 `../join/THREAT_MODEL.md` has the full account, including what this does not protect.
 
-- **Roles.** On the founder: `python3 -m swarmnet role <device> coordinator,client` (roles:
+- **Roles.** On the founder: `python3 -m guminet role <device> coordinator,client` (roles:
   `coordinator`, `backup`, `client`; a device with none is worker-only). The list is signed
   with the CA key and travels with the revocation list. A worker refuses `hello`, session
   control and the harness messages (`net`, `load`, `stats`) from a device without the
@@ -288,8 +288,8 @@ the clear.
 ## Owner guard (`supervised`, added 2026-12-29, evening)
 
 ```
-python3 -m swarmchain supervised -- --port 7001 --layers 0:6                    # a Mac: live guard (NEVER RUN)
-python3 -m swarmchain supervised --trace docked --trace-start 391 -- --port 7001 --layers 0:6   # any OS
+python3 -m gumichain supervised -- --port 7001 --layers 0:6                    # a Mac: live guard (NEVER RUN)
+python3 -m gumichain supervised --trace docked --trace-start 391 -- --port 7001 --layers 0:6   # any OS
 ```
 
 The supervisor (standard library only) starts the worker as a child and drives it with JSON
@@ -316,10 +316,10 @@ Coordinator options (`Cfg`): `risk_shadow`, `risk_min` (0.30), `risk_margin` (0.
 ## Low-redundancy mode: one shared spare + checkpoint holders (added 2026-12-29, evening)
 
 ```
-python3 -m swarmchain worker --port 7001 --layers 0:4      # ... one per slice, no standbys
-python3 -m swarmchain worker --port 7009                   # the floating spare (no weights)
-python3 -m swarmchain worker --port 7010                   # a checkpoint holder (no weights, never loads any)
-python3 -m swarmchain run --chain ... --spare 127.0.0.1:7009 --holder 127.0.0.1:7010 \
+python3 -m gumichain worker --port 7001 --layers 0:4      # ... one per slice, no standbys
+python3 -m gumichain worker --port 7009                   # the floating spare (no weights)
+python3 -m gumichain worker --port 7010                   # a checkpoint holder (no weights, never loads any)
+python3 -m gumichain run --chain ... --spare 127.0.0.1:7009 --holder 127.0.0.1:7010 \
         --checkpoint 64 --suspect-ms 100 --preload --prompt "hello" --max-tokens 200 --check
 ```
 
@@ -351,8 +351,8 @@ python3 -m swarmchain run --chain ... --spare 127.0.0.1:7009 --holder 127.0.0.1:
 ## Backup coordinator (`coord`)
 
 ```
-python3 -m swarmchain coord --port 7300 --backup-role --direct --shadow --hedge            # backup
-python3 -m swarmchain coord --port 7301 --backup 127.0.0.1:7300 --chain ... --standby ... \
+python3 -m gumichain coord --port 7300 --backup-role --direct --shadow --hedge            # backup
+python3 -m gumichain coord --port 7301 --backup 127.0.0.1:7300 --chain ... --standby ... \
         --direct --shadow --hedge                                                          # primary
 ```
 and in Python: `HAClient([("127.0.0.1", 7301), ("127.0.0.1", 7300)]).generate(prompt_ids, n, on_token)`.
@@ -400,8 +400,8 @@ class Engine:
 To plug in a real model:
 
 ```
-python3 -m swarmchain worker --port 7001 --layers 0:8 --engine mlx --engine-module mypkg.mlx_engine --model /path/to/model
-python3 -m swarmchain run --chain ... --engine mlx --engine-module mypkg.mlx_engine --model /path/to/model --prompt "..."
+python3 -m gumichain worker --port 7001 --layers 0:8 --engine mlx --engine-module mypkg.mlx_engine --model /path/to/model
+python3 -m gumichain run --chain ... --engine mlx --engine-module mypkg.mlx_engine --model /path/to/model --prompt "..."
 ```
 
 `--engine-module` is an importable module with a class `Engine` (or `module:ClassName`). The MLX
@@ -448,21 +448,21 @@ access is needed. Copy this directory to both machines.
 On A (first half of the model, and the standby for B's half):
 
 ```
-python3 -m swarmchain worker --port 7001 --layers 0:6
-python3 -m swarmchain worker --port 7002 --layers 6:12 --standby
+python3 -m gumichain worker --port 7001 --layers 0:6
+python3 -m gumichain worker --port 7002 --layers 6:12 --standby
 ```
 
 On B (second half, and the standby for A's half):
 
 ```
-python3 -m swarmchain worker --port 7001 --layers 6:12
-python3 -m swarmchain worker --port 7002 --layers 0:6 --standby
+python3 -m gumichain worker --port 7001 --layers 6:12
+python3 -m gumichain worker --port 7002 --layers 0:6 --standby
 ```
 
 On either machine (the client):
 
 ```
-python3 -m swarmchain run --chain 10.0.0.1:7001,10.0.0.2:7001 \
+python3 -m gumichain run --chain 10.0.0.1:7001,10.0.0.2:7001 \
     --standby 10.0.0.2:7002,10.0.0.1:7002 --shadow --hedge \
     --prompt "hello" --max-tokens 200 --check
 ```
@@ -481,7 +481,7 @@ Things to try while it runs:
   the other half as standby), so with `--shadow --hedge` the run should continue on whichever
   machine the client is on. This has not been tried: nothing here was run on two machines.
 - Add `--hop-delay-ms 20 --stall-prob 0.02 --stall-ms 200` to the workers to imitate a slow link.
-- A third machine as a floating spare: `python3 -m swarmchain worker --port 7009` there, and
+- A third machine as a floating spare: `python3 -m gumichain worker --port 7009` there, and
   `--spare 10.0.0.3:7009` on the run command.
 
 Notes for more than one machine:

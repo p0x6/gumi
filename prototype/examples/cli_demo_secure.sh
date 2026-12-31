@@ -7,12 +7,12 @@
 # Run from the prototype/ directory:  sh examples/cli_demo_secure.sh
 set -e
 PYTHON="${PYTHON:-python3}"
-NET="$(mktemp -d "${TMPDIR:-/tmp}/swarmdemo.XXXXXX")"
+NET="$(mktemp -d "${TMPDIR:-/tmp}/gumidemo.XXXXXX")"
 PIDS=""
 trap 'kill -9 $PIDS 2>/dev/null; rm -rf "$NET"' EXIT
 echo ">>> creating a private network and enrolling 8 devices in $NET" >&2
-$PYTHON -m swarmchain mknet "$NET/net" --names w1,w2,w3,w4,w5,w6,w9,coord > "$NET/devices.txt"
-W="$PYTHON -m swarmchain worker --host 127.0.0.1 --hop-delay-ms 20 --network swarmdemo"
+$PYTHON -m gumichain mknet "$NET/net" --names w1,w2,w3,w4,w5,w6,w9,coord > "$NET/devices.txt"
+W="$PYTHON -m gumichain worker --host 127.0.0.1 --hop-delay-ms 20 --network gumidemo"
 $W --port 7201 --layers 0:4 --net-home "$NET/net/w1" > /dev/null & PIDS="$PIDS $!"
 $W --port 7202 --layers 4:8 --net-home "$NET/net/w2" > /dev/null & P2=$!; PIDS="$PIDS $P2"
 $W --port 7203 --layers 8:12 --net-home "$NET/net/w3" > /dev/null & PIDS="$PIDS $!"
@@ -25,24 +25,24 @@ sleep 2.5
 # Secure mode pins every worker: each address carries the device id expected there
 # (mknet printed "name device-id home" per device).  Only "coord" holds the coordinator role.
 id() { awk -v n="$1" '$1 == n { print $2 }' "$NET/devices.txt"; }
-$PYTHON -m swarmchain run \
+$PYTHON -m gumichain run \
     --chain "$(id w1)@127.0.0.1:7201,$(id w2)@127.0.0.1:7202,$(id w3)@127.0.0.1:7203" \
     --standby "$(id w4)@127.0.0.1:7204,$(id w5)@127.0.0.1:7205,$(id w6)@127.0.0.1:7206" \
     --spare "$(id w9)@127.0.0.1:7209" \
-    --net-home "$NET/net/coord" --network swarmdemo --direct \
-    --shadow --hedge --prompt "hello swarm" --max-tokens 60 --check "$@"
+    --net-home "$NET/net/coord" --network gumidemo --direct \
+    --shadow --hedge --prompt "hello gumi" --max-tokens 60 --check "$@"
 echo ">>> an ENROLLED device without the coordinator role (w6's identity) tries to run a chain:" >&2
-if $PYTHON -m swarmchain run \
+if $PYTHON -m gumichain run \
     --chain "$(id w1)@127.0.0.1:7201,$(id w5)@127.0.0.1:7205,$(id w3)@127.0.0.1:7203" \
-    --net-home "$NET/net/w6" --network swarmdemo --hello-s 2 \
-    --prompt "hello swarm" --max-tokens 5 --quiet > /dev/null 2>"$NET/role.err"; then
+    --net-home "$NET/net/w6" --network gumidemo --hello-s 2 \
+    --prompt "hello gumi" --max-tokens 5 --quiet > /dev/null 2>"$NET/role.err"; then
     echo ">>> UNEXPECTED: the workers obeyed a device that is not a coordinator" >&2; exit 1
 else
     echo ">>> refused, as it should be: $(tail -1 "$NET/role.err" | cut -c1-160)" >&2
 fi
 echo ">>> now the same command WITHOUT a certificate (plain TCP) against the same workers:" >&2
-if $PYTHON -m swarmchain run --chain 127.0.0.1:7201,127.0.0.1:7205,127.0.0.1:7203 \
-    --prompt "hello swarm" --max-tokens 5 --quiet > /dev/null 2>"$NET/plain.err"; then
+if $PYTHON -m gumichain run --chain 127.0.0.1:7201,127.0.0.1:7205,127.0.0.1:7203 \
+    --prompt "hello gumi" --max-tokens 5 --quiet > /dev/null 2>"$NET/plain.err"; then
     echo ">>> UNEXPECTED: the workers served a process with no certificate" >&2; exit 1
 else
     echo ">>> refused, as it should be: $(tail -1 "$NET/plain.err")" >&2

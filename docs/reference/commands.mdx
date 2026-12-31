@@ -3,24 +3,24 @@ title: "Commands"
 description: "The everyday ones. Add --help to any of them for every option."
 ---
 
-Run these from the project folder. `./swarm` alone lists everything, including tests and experiments.
+Run these from the project folder. `./gumi` alone lists everything, including tests and experiments.
 
 ## Set up
 
 | Command | What it does |
 |---|---|
 | `./setup.sh` | Makes the private Python environment |
-| `./swarm get-model` | Downloads the model. `--for-plan` fetches only this Mac's share; `--dry-run` only says what it would fetch |
-| `./swarm init` | First Mac: creates the network and prints an invite |
-| `./swarm join INVITE` | Other Macs: joins it |
+| `./gumi get-model` | Downloads the model. `--for-plan` fetches only this Mac's share; `--dry-run` only says what it would fetch |
+| `./gumi init` | First Mac: creates the network and prints an invite |
+| `./gumi join INVITE` | Other Macs: joins it |
 
 ## Run
 
 | Command | What it does |
 |---|---|
-| `./swarm up` | Starts this Mac. Ctrl-C stops it |
-| `./swarm chat` | Chats. Add a question in quotes for a single answer |
-| `./swarm open` | Opens the dashboard |
+| `./gumi up` | Starts this Mac. Ctrl-C stops it |
+| `./gumi chat` | Chats. Add a question in quotes for a single answer |
+| `./gumi open` | Opens the dashboard |
 
 Useful options for `up`:
 
@@ -42,20 +42,20 @@ Useful options for `chat`: `--system TEXT`, `--think`, `--temperature N`, `--max
 
 | Command | What it does |
 |---|---|
-| `./swarm status` | Every Mac: layers, memory, link, warnings. `--json` for programs |
-| `./swarm health` | How sure it is that each Mac is there |
-| `./swarm history` | Uptime, answers and speed over time |
-| `./swarm bench` | Measures speed with fixed prompts |
-| `./swarm info` | This Mac's chip, memory and addresses |
-| `./swarm check` | Checks this Mac. `quick`, `chat`, `model` or `speed` |
+| `./gumi status` | Every Mac: layers, memory, link, warnings. `--json` for programs |
+| `./gumi health` | How sure it is that each Mac is there |
+| `./gumi history` | Uptime, answers and speed over time |
+| `./gumi bench` | Measures speed with fixed prompts |
+| `./gumi info` | This Mac's chip, memory and addresses |
+| `./gumi check` | Checks this Mac. `quick`, `chat`, `model` or `speed` |
 
 ## Manage
 
 | Command | What it does |
 |---|---|
-| `./swarm invite` | A new invite |
-| `./swarm admit ADDRESS` | Lets in a Mac that is waiting to join |
-| `./swarm devices` | Lists members |
-| `./swarm revoke NAME` | Removes one for good |
-| `./swarm role NAME worker,client` | Lets that Mac chat |
-| `./swarm awdl-helper install` | Turns AirDrop's radio off while this Mac helps. Also `uninstall` and `status` |
+| `./gumi invite` | A new invite |
+| `./gumi admit ADDRESS` | Lets in a Mac that is waiting to join |
+| `./gumi devices` | Lists members |
+| `./gumi revoke NAME` | Removes one for good |
+| `./gumi role NAME worker,client` | Lets that Mac chat |
+| `./gumi awdl-helper install` | Turns AirDrop's radio off while this Mac helps. Also `uninstall` and `status` |

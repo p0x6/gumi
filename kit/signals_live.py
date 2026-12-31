@@ -580,7 +580,7 @@ def main():
     ap.add_argument("--interval", type=float, default=1.0, help="seconds between readings (default 1)")
     ap.add_argument("--heartbeat", type=float, default=10.0, help="seconds between heartbeat lines (default 10)")
     ap.add_argument("--label", default="", help="name for this Mac, e.g. laptop-3 (the host name is not recorded)")
-    ap.add_argument("--out", default="~/swarm-results")
+    ap.add_argument("--out", default="~/gumi-results")
     ap.add_argument("--file", default="", help="log file to append to (default: one file per label)")
     ap.add_argument("--wifi", choices=["auto", "native", "profiler", "off"], default="auto",
                     help="how to read Wi-Fi signal: library call, system_profiler every 2 minutes, or not at all")
@@ -656,7 +656,7 @@ def main():
     print(f"\nStopped. {ticks} readings, {lines['n']} lines written, {reader.spawns} commands run.")
     print(f"Processor time used, including commands: {cpu:.1f} s over {awake:.0f} s awake "
           f"= {100 * cpu / awake:.2f}% of one core.")
-    print(f"Next: ./swarm signals-report {path}")
+    print(f"Next: ./gumi signals-report {path}")
 
 
 if __name__ == "__main__":

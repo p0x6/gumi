@@ -7,7 +7,7 @@ to go away. Python 3.9+, standard library only. No model needed.
 **Status: the decision logic passes 93 checks on Linux. Nothing here has run
 on a Mac.** `macos.py` is marked UNTESTED; see NOTES.md for every assumption.
 
-## One-line commands (from the `swarm` folder)
+## One-line commands (from the `gumi` folder)
 
     python3 guard/tests/run_tests.py          # 93 checks + warning lead time per trace (any OS, ~10 s)
     python3 guard/cli.py selftest             # on a Mac: try every reading two ways, run 20 s, save JSON
@@ -15,16 +15,16 @@ on a Mac.** `macos.py` is marked UNTESTED; see NOTES.md for every assumption.
     python3 guard/cli.py watch                # on a Mac: live state and decisions until Ctrl-C
     python3 guard/cli.py watch --slice-gb 16  # same, pretending the worker holds 16 GiB
     python3 guard/cli.py watch --demo squeeze # made-up trace, any OS: docked lid brief-wakes idle squeeze flap lock battery
-    python3 guard/cli.py replay ~/swarm-results/signals-live-mac.jsonl --total-gb 48   # over a kit signals log
+    python3 guard/cli.py replay ~/gumi-results/signals-live-mac.jsonl --total-gb 48   # over a kit signals log
     python3 guard/cli.py leads                # lead-time table only
     python3 guard/cli.py thresholds           # every default
 
-Results go to `~/swarm-results/guard-selftest-*.json` and
-`~/swarm-results/guard-watch-<label>.jsonl`.
+Results go to `~/gumi-results/guard-selftest-*.json` and
+`~/gumi-results/guard-watch-<label>.jsonl`.
 
-Owner's switches: `touch ~/.swarm/guard-pause` (remove to resume),
-`kill -USR1 <pid>` (toggle pause), `touch ~/.swarm/guard-quit` (worker exits).
-Threshold overrides: `~/.swarm/guard.json`, e.g. `{"min_batt_pct": 40, "quiet_hours": [[540, 1020]]}`.
+Owner's switches: `touch ~/.gumi/guard-pause` (remove to resume),
+`kill -USR1 <pid>` (toggle pause), `touch ~/.gumi/guard-quit` (worker exits).
+Threshold overrides: `~/.gumi/guard.json`, e.g. `{"min_batt_pct": 40, "quiet_hours": [[540, 1020]]}`.
 
 ## First thing to do on a Mac (5 minutes)
 
@@ -54,7 +54,7 @@ the moment it stops.** Exactly:
 - **What you lose on this Mac while it is off: AirDrop, AirPlay to and from this Mac, Handoff
   and Universal Clipboard, Universal Control, Sidecar.** Ordinary Wi-Fi, Bluetooth and
   everything else are unaffected.
-- **To keep it on:** put `{"awdl": "leave_on"}` in `~/.swarm/guard.json`, or start the worker
+- **To keep it on:** put `{"awdl": "leave_on"}` in `~/.gumi/guard.json`, or start the worker
   with `--awdl leave_on`. Expect the stalls in the first row.
 - macOS sometimes brings `awdl0` back by itself. The guard looks every 10 s while serving and
   turns it off again; the log counts how often (`awdl_reapplied`).
@@ -65,12 +65,12 @@ as root and does nothing else (`awdl_helper.py`: it accepts two requests, "down"
 `AWDL left on: no helper` once and carries on; it never asks for a password.
 
     # personal Mac, once (asks for your password here, not later):
-    sudo install -o root -g wheel -m 755 guard/awdl_helper.py /usr/local/libexec/swarm-awdl-helper
-    sudo install -o root -g wheel -m 644 guard/com.swarm.awdl-helper.plist /Library/LaunchDaemons/
-    sudo launchctl bootstrap system /Library/LaunchDaemons/com.swarm.awdl-helper.plist
+    sudo install -o root -g wheel -m 755 guard/awdl_helper.py /usr/local/libexec/gumi-awdl-helper
+    sudo install -o root -g wheel -m 644 guard/com.gumi.awdl-helper.plist /Library/LaunchDaemons/
+    sudo launchctl bootstrap system /Library/LaunchDaemons/com.gumi.awdl-helper.plist
     # remove:
-    sudo launchctl bootout system/com.swarm.awdl-helper
-    sudo rm /Library/LaunchDaemons/com.swarm.awdl-helper.plist /usr/local/libexec/swarm-awdl-helper
+    sudo launchctl bootout system/com.gumi.awdl-helper
+    sudo rm /Library/LaunchDaemons/com.gumi.awdl-helper.plist /usr/local/libexec/gumi-awdl-helper
 
 Company fleets: deploy the same two files and the `launchctl bootstrap` line from the MDM as a
 root script or package (in Iru/Kandji, a Custom Script or Custom App library item).
@@ -101,5 +101,5 @@ preventing sleep: only the fact that the note is present is kept.
 | `cli.py` | `selftest`, `watch`, `replay`, `leads`, `thresholds` | demo and replay paths only |
 | `NOTES.md` | why each default, what is a guess, what is untested | |
 | `awdl.py` | route / interface readings and the helper's client | parsers against assumed formats; **calls untested** |
-| `awdl_helper.py`, `com.swarm.awdl-helper.plist` | the root helper that switches `awdl0`, and its LaunchDaemon | request handling with fakes; **never run as root, never installed** |
+| `awdl_helper.py`, `com.gumi.awdl-helper.plist` | the root helper that switches `awdl0`, and its LaunchDaemon | request handling with fakes; **never run as root, never installed** |
 | `INTEGRATION.md` | the hooks the worker and coordinator need, and what is implemented | |

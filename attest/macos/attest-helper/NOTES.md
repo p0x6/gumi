@@ -34,7 +34,7 @@ Fill in `SecCertificateCopyValues` + the real Apple OIDs, and have the provision
   (DeviceCheck). UNCERTAIN: availability on macOS is new (findings: macOS 27 for full apps in a
   user context; NOT daemons/system extensions). Guarded with `#available(macOS 27, *)`. Needs the
   `com.apple.developer.devicecheck.appattest-environment` entitlement and a provisioning profile,
-  so it works only inside the signed `Swarm.app`, never from a bare CLI build.
+  so it works only inside the signed `Gumi.app`, never from a bare CLI build.
 - **`CryptoKit.SHA256`**. Low risk (macOS 10.15+).
 - **`SecItemCopyMatching` with `kSecClassIdentity`**. UNCERTAIN: the query needs the label the MDM
   gave the identity; set `kSecAttrLabel` to the profile's certificate name. Returns nil with no
@@ -45,14 +45,14 @@ Fill in `SecCertificateCopyValues` + the real Apple OIDs, and have the provision
 - **`SecTrustCreateWithCertificates`, `SecTrustCopyCertificateChain`** (macOS 12+). UNCERTAIN: on
   older SDKs use `SecTrustGetCertificateAtIndex`. Only used to collect intermediates for the chain.
 - **`SecCertificateCopyData`**. Low risk (DER of a cert).
-- **`Bundle.main.bundleIdentifier` / Info.plist `SwarmTeamIdentifier`**. For the app id; override
-  with `SWARM_APP_ID` in a bare build. Must equal `policy.expected_app_id` on the verifier.
+- **`Bundle.main.bundleIdentifier` / Info.plist `GumiTeamIdentifier`**. For the app id; override
+  with `GUMI_APP_ID` in a bare build. Must equal `policy.expected_app_id` on the verifier.
 - **`ProcessInfo`, `Host.current()`, `FileManager`**. Low risk.
 
 ## What is deliberately simple
 
 - One JSON object on stdout, diagnostics on stderr, so the node parses stdout cleanly.
-- The attested App Attest key id is cached in `~/.swarm/appattest-keyid`; delete it to re-attest
+- The attested App Attest key id is cached in `~/.gumi/appattest-keyid`; delete it to re-attest
   from scratch.
 - No CBOR library is vendored. G1/G2 need one (e.g. SwiftCBOR) or a hand-written decoder of the
   fixed App Attest layout.

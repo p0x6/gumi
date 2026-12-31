@@ -130,7 +130,7 @@ class World:
     def mda_roots(self):
         return [self.mda_root_cert]
 
-    def make_app_attest_mac(self, app_id="TEAMID.io.swarm.worker", sip=True, security="full",
+    def make_app_attest_mac(self, app_id="TEAMID.io.gumi.worker", sip=True, security="full",
                             attested_at=None):
         claims = {"sip": sip, "security": security, "environment": "production"}
         leaf_cert, leaf_key = _issue(self.app_root_cert, self.app_root_key, app_id, claims=claims)
@@ -151,5 +151,5 @@ class World:
 
 
 def tls_spki():
-    """A throwaway TLS SubjectPublicKeyInfo DER (stands in for a swarmnet device key)."""
+    """A throwaway TLS SubjectPublicKeyInfo DER (stands in for a guminet device key)."""
     return C.spki_der(C.gen_ec_key())

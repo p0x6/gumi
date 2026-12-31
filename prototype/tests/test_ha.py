@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Coordinator fail-over: a backup coordinator takes over mid-answer (swarmchain/ha.py).
+"""Coordinator fail-over: a backup coordinator takes over mid-answer (gumichain/ha.py).
 
     python3 tests/test_ha.py              # about 2 minutes
     python3 tests/test_ha.py -k fenced -v
@@ -21,9 +21,9 @@ import traceback
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 
-from swarmchain.harness import Fleet, spawn_coord              # noqa: E402
-from swarmchain.engine import reference_generate               # noqa: E402
-from swarmchain.ha import HAClient, FENCED                     # noqa: E402
+from gumichain.harness import Fleet, spawn_coord              # noqa: E402
+from gumichain.engine import reference_generate               # noqa: E402
+from gumichain.ha import HAClient, FENCED                     # noqa: E402
 
 L = [(0, 4), (4, 8), (8, 12)]
 VERBOSE = False
@@ -196,7 +196,7 @@ def test_frozen_backup_stops_primary(tn=None):
 def test_failover_secure(tn=None):
     """The same over mutual TLS: the backup is a different enrolled device; workers let it take
     the session over only because the primary named it."""
-    from swarmchain.secure import TestNet
+    from gumichain.secure import TestNet
     tn = TestNet()
     try:
         for direct in (True, False):
@@ -217,8 +217,8 @@ def test_backup_listens_only_to_the_designated_primary(tn=None):
     device, and another device that does hold the coordinator role) connects to the backup and
     sends a false conversation and a stream of heartbeats.  The backup refuses both, keeps the
     real state, and its take-over is not held off; a device without the client role gets no answer."""
-    from swarmchain.secure import TestNet
-    from swarmchain import wire
+    from gumichain.secure import TestNet
+    from gumichain import wire
     tn = TestNet()
     try:
         prompt, n = [11, 22, 33], 26
@@ -262,7 +262,7 @@ def test_backup_listens_only_to_the_designated_primary(tn=None):
             assert answers and set(answers) == {"closed"}, "the backup answered an impostor: %s" % set(answers)
             assert pause < 5000, "take-over was held off: %.0f ms" % pause
             # a worker-only device is not a client either
-            from swarmchain.ha import HAClient
+            from gumichain.ha import HAClient
             try:
                 HAClient([c.backup.addr], sec=pleb, silence_s=1.0, give_up_s=3).generate(prompt, 2)
                 raise AssertionError("a device without the client role was served")

@@ -16,7 +16,7 @@ body:
   - type: textarea
     id: bench
     attributes:
-      label: Output of ./swarm bench
+      label: Output of ./gumi bench
       description: Numbers only. Check it for your Macs' names if those are private.
       render: text
   - type: textarea

@@ -1379,7 +1379,7 @@ def test_awdl_parsers_assumed_formats():
     assert awdl.route_is_wifi(["10.0.0.2"], run) is False
     assert awdl.route_is_wifi(["10.0.0.2", "192.168.1.10"], run) is True
     assert awdl.route_is_wifi([], run) is None
-    c = awdl.HelperClient("/nonexistent/swarm-awdl.sock")
+    c = awdl.HelperClient("/nonexistent/gumi-awdl.sock")
     assert c.available() is False                           # no helper: the guard just carries on
 
 

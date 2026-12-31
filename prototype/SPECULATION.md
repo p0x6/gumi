@@ -11,7 +11,7 @@ formula; the section "What to run on the Macs" turns them into measurements.
 |---|---|
 | **Built and tested here** | Speculation in the coordinator for the relayed path (`Cfg(spec=depth)`, off by default); draft sources (oracle, repeat table, a worker's hint, an interface for a local model); adaptive switch and depth; the timing model; `tests/test_spec.py` (14 tests), speculative runs in `tests/test_invariant.py`, link counts in `tests/test_onetrip.py`; `measure_spec.py`; `draft_diagnose.py`; `chat.py --spec`. |
 | **Built, tested only against the numpy stand-in for MLX** (bookkeeping, not numerics) | The two drafts in `engines/mlx_engine.py` (= `kit/mlx_engine.py`): the first slice's early exit and the last slice's multi-token head; `draft_measure.py`. **UNTESTED ON MLX.** |
-| **Not built** | More than one step in flight per slice (which is what would let the *link* overlap, see "What this does not do"); speculation on the direct worker-to-worker path and with checkpoint holders (both refuse `Cfg(spec)` in words); a small local draft model (interface only); wiring into `node/` (not this change's to edit: see the last section); a `--spec` flag on `python -m swarmchain run`. |
+| **Not built** | More than one step in flight per slice (which is what would let the *link* overlap, see "What this does not do"); speculation on the direct worker-to-worker path and with checkpoint holders (both refuse `Cfg(spec)` in words); a small local draft model (interface only); wiring into `node/` (not this change's to edit: see the last section); a `--spec` flag on `python -m gumichain run`. |
 | **Unknown until measured on a Mac** | The acceptance rate of either real draft on this model, their cost in ms, whether the model folder holds the head's tensors, and therefore whether any of this is worth switching on. |
 
 ## The idea in one picture
@@ -64,7 +64,7 @@ time plus both directions of its link plus software. This is `round_trip_ms` in
 produced token t+1, so by then the input is known. Consequences: the link to the last slice
 still carries exactly one request and one reply per token (tested), the last slice's Mac does
 no wasted work, and a sampler that takes the position from the length of the token list (as
-`node/swarmnode/chain.py` does) stays correct. The price: in the two-Mac layout the loop
+`node/guminode/chain.py` does) stays correct. The price: in the two-Mac layout the loop
 `L + c1 + L` of the last slice is the floor of this design. Going below it needs two steps in
 flight on the link at once, which is not built.
 
@@ -94,7 +94,7 @@ past the one being produced, so depth is 1 with this source.
 
 ## How it works in the coordinator
 
-`swarmchain/coordinator.py`, section "pipelined speculation". Switch: `Cfg(spec=depth)`
+`gumichain/coordinator.py`, section "pipelined speculation". Switch: `Cfg(spec=depth)`
 (0 = off, the default; nothing below runs then and the old code path is used unchanged).
 
 **Working log.** `tokens` / `iids` stay what they were: the released, confirmed log. After
@@ -329,7 +329,7 @@ triples the first slice's work; with the switch the damage is 12 guesses.
 
 ## The drafts
 
-`swarmchain/draft.py`. A draft is `draft(position, context) -> token | (ids, logits) | None`,
+`gumichain/draft.py`. A draft is `draft(position, context) -> token | (ids, logits) | None`,
 set with `coordinator.draft = ...`.
 
 | source | where it runs | cost | status |
@@ -424,29 +424,29 @@ same size; that the ids are identical is likely and unverified) and would plug i
 
 ## What to run on the Macs, in order
 
-All from the bundle folder. `./swarm chat-demo` and `./swarm serve-slice` pass their arguments
+All from the bundle folder. `./gumi chat-demo` and `./gumi serve-slice` pass their arguments
 through to `prototype/chat.py`, so they need no change; the two new tools have no launcher
 entry yet (lines to add are in the hand-over report), so they are given as python commands.
 `$PY` is the bundle's Python (`.venv/bin/python`), `$TARGET_MODEL` the model folder.
 
 1. **What is on disk** (either Mac, 2 seconds, no MLX):
    `cd prototype && $PY draft_diagnose.py --model "$TARGET_MODEL"`
-   Send `~/swarm-results/draft-diagnose-*.json`. It says whether the head is there.
+   Send `~/gumi-results/draft-diagnose-*.json`. It says whether the head is there.
 2. **How good are the drafts** (Mac A alone, the whole model in one process, a few minutes):
    `cd prototype && $PY draft_measure.py --model "$TARGET_MODEL"`
-   Send `~/swarm-results/draft-measure-*.json`. Acceptance of `lens`, `mtp` (if on disk) and
+   Send `~/gumi-results/draft-measure-*.json`. Acceptance of `lens`, `mtp` (if on disk) and
    `ngram`, chat and code separately, cost per guess, memory. If a step fails the file says
    which; the first run is also the first run of the engine's draft code on MLX.
    Add `--temperature 0.7 --top-p 0.9` once to see the rates under sampling.
-3. **Baseline with the new timing lines** (Mac B: `./swarm serve-slice 1 --slices 2 --target`;
-   Mac A): `./swarm chat-demo "Explain how a hash map works" --target --slices 2 --remote 1=<B>:7001 --max-tokens 300 --reference none`
+3. **Baseline with the new timing lines** (Mac B: `./gumi serve-slice 1 --slices 2 --target`;
+   Mac A): `./gumi chat-demo "Explain how a hash map works" --target --slices 2 --remote 1=<B>:7001 --max-tokens 300 --reference none`
    This now prints, per slice, round trip = worker (model, unembed) + link and framing. That
    is also the instrument for the 5 ms the two-Mac test could not explain.
 4. **Speculation**, only if step 2 shows an acceptance above about 30 % for some draft:
    the same command plus `--spec 1 --spec-draft lens` (or `mtp`, or `lens+ngram`).
    It prints guesses checked, the share that was right, steps thrown away, the break-even,
    and then runs the same prompt again on the same workers without speculation: the token ids
-   must be IDENTICAL (if not, that is a bug: send `~/swarm-results/chat-*.json`), and the two
+   must be IDENTICAL (if not, that is a bug: send `~/gumi-results/chat-*.json`), and the two
    medians in ms per token are the measurement.
 5. Optional: a code prompt, `--temperature 0.7`, and with three Macs `--spec 2`.
 
@@ -555,11 +555,11 @@ shrinks the link part.
 
 | file | what |
 |---|---|
-| `swarmchain/coordinator.py` | `Cfg.spec*`, working log, `_spec_plan`, `_spec_out`, `_spec_flush`, adaptive switch, `spec_numbers()` |
-| `swarmchain/draft.py` | draft sources; `spec_model`, `spec_period`, `expected_ms`, `break_even` |
-| `swarmchain/worker.py` (additive) | `_hint` (reply first, then the proposal), `_draft_trim`, `draft` in `hello_ack`, `rb_link` for the harness |
-| `swarmchain/engine.py` (additive) | the optional engine methods documented; stand-in versions of them |
-| `swarmchain/text.py` | sampler takes the position from the step; `_draft_pick`; `generate_text` sets the end of the answer |
+| `gumichain/coordinator.py` | `Cfg.spec*`, working log, `_spec_plan`, `_spec_out`, `_spec_flush`, adaptive switch, `spec_numbers()` |
+| `gumichain/draft.py` | draft sources; `spec_model`, `spec_period`, `expected_ms`, `break_even` |
+| `gumichain/worker.py` (additive) | `_hint` (reply first, then the proposal), `_draft_trim`, `draft` in `hello_ack`, `rb_link` for the harness |
+| `gumichain/engine.py` (additive) | the optional engine methods documented; stand-in versions of them |
+| `gumichain/text.py` | sampler takes the position from the step; `_draft_pick`; `generate_text` sets the end of the answer |
 | `engines/mlx_engine.py`, `kit/mlx_engine.py` | `draft_caps`, `draft_exit`, `draft_feed` / `draft_next` / `draft_trim`, `mtp_probe`, `safetensors_header` (identical files; UNTESTED ON MLX) |
 | `engines/sleep_engine.py` | the null model with a sleep per step, for `measure_spec.py` |
 | `tests/test_spec.py`, `tests/spechelp.py` | 14 tests; the samplers and references they share with the invariant test |

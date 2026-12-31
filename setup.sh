@@ -5,7 +5,7 @@
 # Nothing is installed outside this folder.
 set -euo pipefail
 cd "$(dirname "$0")"
-chmod +x swarm setup.sh 2>/dev/null || true
+chmod +x gumi setup.sh 2>/dev/null || true
 
 packages=(numpy)
 if [[ "$(uname -s)" == "Darwin" && "$(uname -m)" == "arm64" ]]; then
@@ -90,7 +90,7 @@ else
   if [[ -t 0 ]]; then
     read -r -p "Download and install uv from astral.sh now? [y/N] " answer
   else
-    answer="${SWARM_INSTALL_UV:-n}"
+    answer="${GUMI_INSTALL_UV:-n}"
   fi
   if [[ "$answer" =~ ^[Yy] ]]; then
     curl -LsSf https://astral.sh/uv/install.sh | sh
@@ -118,5 +118,5 @@ for name in ("numpy", "mlx_lm"):
             raise
 EOF
 echo
-echo "Ready. Try:  ./swarm demo      (a chain of processes surviving a kill)"
-echo "             ./swarm           (every command)"
+echo "Ready. Try:  ./gumi demo      (a chain of processes surviving a kill)"
+echo "             ./gumi           (every command)"

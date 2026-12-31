@@ -418,7 +418,7 @@ class PowerAssertion:
         io.IOPMAssertionRelease.restype = C.c_int
         io.IOPMAssertionRelease.argtypes = [C.c_uint32]
         self.kind = cf.CFStringCreateWithCString(None, b"PreventUserIdleSystemSleep", 0x08000100)
-        self.name = cf.CFStringCreateWithCString(None, b"swarm worker is serving", 0x08000100)
+        self.name = cf.CFStringCreateWithCString(None, b"gumi worker is serving", 0x08000100)
         self.id = None
 
     def set(self, want):

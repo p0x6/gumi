@@ -1,7 +1,7 @@
 {
   "$schema": "https://mintlify.com/docs.json",
   "theme": "mint",
-  "name": "Pooled LLM (working title)",
+  "name": "Gumi",
   "description": "Run an open-weight model that is too big for one Mac, on the spare memory of several.",
   "colors": { "primary": "#0F766E", "light": "#2DD4BF", "dark": "#0F766E" },
   "navigation": {

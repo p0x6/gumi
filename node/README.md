@@ -1,9 +1,9 @@
-# node/: the beta (`swarmnode`)
+# node/: the beta (`guminode`)
 
-The product layer behind `./swarm init | join | up | chat | status ...`. User documentation is
+The product layer behind `./gumi init | join | up | chat | status ...`. User documentation is
 `../BETA.md`; this file is for whoever works on the code.
 
-**Everything here was written and tested on Linux.** The model is a stand-in (swarmchain's
+**Everything here was written and tested on Linux.** The model is a stand-in (gumichain's
 numpy engine, and the MLX engine code against `prototype/engines/fake_mlx`), the owner guard's
 readings are a fixed always-eligible source, and the firewall is a switch. No line of this
 package has run on macOS. macOS-only paths are marked `macOS only, UNTESTED` (or `UNTESTED ON A
@@ -20,36 +20,36 @@ files with the real MLX engine.
 
 | this package | uses, unchanged in behaviour |
 |---|---|
-| `worker.py` `NodeWorker` | `swarmchain.worker.Worker` (subclass): a floating worker; adds reverse attach, node facts, budget-checked `load`, `unload`, renewal over the link |
-| `chain.py` `ChainCoordinator` | `swarmchain.coordinator.Coordinator` (subclass): connections through a dialler callback, top-k sampling, `NeedReplan`, per-answer timing, message counters, `repath()` / `path_dead()` (moving a connection to another network path) |
-| `service.py` `Conv` | one `ChainCoordinator` per kept conversation (swarmchain's Coordinator holds exactly one conversation and is single-threaded; that is not changed) |
-| `links.py`, `fetch.py`, `smooth.py` | nothing of swarmchain: interface kinds; partial downloads through `huggingface_hub`; steady output |
-| `agent.py` | `swarmchain.supervised.Supervisor` (subclass `Slot`), `guard.runner.GuardRunner` |
-| `enrol.py` | `swarmnet` founder / enrol; `netio.py` wraps `swarmchain.secure.Sec` |
-| `chatfmt.py`, `service.py` | `swarmchain.text` (tokenizer, chat template, sampler) |
+| `worker.py` `NodeWorker` | `gumichain.worker.Worker` (subclass): a floating worker; adds reverse attach, node facts, budget-checked `load`, `unload`, renewal over the link |
+| `chain.py` `ChainCoordinator` | `gumichain.coordinator.Coordinator` (subclass): connections through a dialler callback, top-k sampling, `NeedReplan`, per-answer timing, message counters, `repath()` / `path_dead()` (moving a connection to another network path) |
+| `service.py` `Conv` | one `ChainCoordinator` per kept conversation (gumichain's Coordinator holds exactly one conversation and is single-threaded; that is not changed) |
+| `links.py`, `fetch.py`, `smooth.py` | nothing of gumichain: interface kinds; partial downloads through `huggingface_hub`; steady output |
+| `agent.py` | `gumichain.supervised.Supervisor` (subclass `Slot`), `guard.runner.GuardRunner` |
+| `enrol.py` | `guminet` founder / enrol; `netio.py` wraps `gumichain.secure.Sec` |
+| `chatfmt.py`, `service.py` | `gumichain.text` (tokenizer, chat template, sampler) |
 
 Changes made outside this folder, all additive:
 
-- `prototype/swarmchain/text.py`: `top_k_of`, `pick_token_top_k`.
-- `prototype/swarmchain/worker.py`: `want="topk:K"` in `_out` (wire version 2); a worker accepts
+- `prototype/gumichain/text.py`: `top_k_of`, `pick_token_top_k`.
+- `prototype/gumichain/worker.py`: `want="topk:K"` in `_out` (wire version 2); a worker accepts
   an older coordinator (`check_version(..., older_ok=True)`).
-- `prototype/swarmchain/wire.py`: `VERSION = 2`.
-- `join/swarmnet/enroll.py`: `join(..., dial=)`: the TCP connection of an enrolment may be opened
-  by the founder; `join/swarmnet/founder.py`: `FounderService.for_dialled`, `serve_dialled`.
-- `swarm`: the beta commands; the old `chat` demo is now `chat-demo`; `SWARM_PYTHON`.
+- `prototype/gumichain/wire.py`: `VERSION = 2`.
+- `join/guminet/enroll.py`: `join(..., dial=)`: the TCP connection of an enrolment may be opened
+  by the founder; `join/guminet/founder.py`: `FounderService.for_dialled`, `serve_dialled`.
+- `gumi`: the beta commands; the old `chat` demo is now `chat-demo`; `GUMI_PYTHON`.
 
 The macOS app and the dashboard talk to `control.py` (the local control server, with
-`dashboard.html`); every endpoint is documented in `CONTROL_API.md`. `./swarm up` is that same
+`dashboard.html`); every endpoint is documented in `CONTROL_API.md`. `./gumi up` is that same
 control process with the node started and its lines on the terminal.
 
 ## Processes and connections
 
 ```
-Mac A (ran init): ./swarm up                         Mac B (ran join): ./swarm up
+Mac A (ran init): ./gumi up                         Mac B (ran join): ./gumi up
   node agent ── owner guard                             node agent ── owner guard
-   ├ coordinator service (threads)                       ├ worker slot 0  (swarmnode.worker)
+   ├ coordinator service (threads)                       ├ worker slot 0  (guminode.worker)
    │   links · planner · chain · jobs                    └ worker slot 1
-   │   enrolment service (swarmnet)
+   │   enrolment service (guminet)
    │   HTTP endpoint 127.0.0.1:8080
    ├ worker slot 0   (loopback to the service)
    └ worker slot 1
@@ -62,7 +62,7 @@ Mac A (ran init): ./swarm up                         Mac B (ran join): ./swarm u
   first (`hello`), exactly as on a connection it dialled. Over the link: `hello`, `node` (the
   Mac's facts: budget of the whole Mac, model files, AWDL, addresses), guard reports, `ping`
   (round trip, four times a second), `load` / `unload`, `dialback`, `status` (pushed every 2 s so
-  `./swarm status` works on a Mac that cannot reach the coordinator), `renew_req` / `renew_ack`.
+  `./gumi status` works on a Mac that cannot reach the coordinator), `renew_req` / `renew_ack`.
 - **Chain connection**: the Coordinator's own connection to each worker in the layout. If the
   link was dialled by the coordinator it dials again; if the worker dialled, the coordinator
   asks over the link (`dialback` + nonce) and the worker opens a second connection. Workers are
@@ -92,7 +92,7 @@ Mac A (ran init): ./swarm up                         Mac B (ran join): ./swarm u
   the plan, and nothing is planned meanwhile.
 - **Re-plan**: at idle when a Mac of the chain is gone, backing off (stage ≥ 2) or offers less
   than it holds; mid-answer only on `NeedReplan` (a slice with nobody left: at once
-  when its Mac said goodbye or was judged gone, else after `SWARM_GRACE_S`) or any chain error. The answer's tokens
+  when its Mac said goodbye or was judged gone, else after `GUMI_GRACE_S`) or any chain error. The answer's tokens
   so far are fed to the new chain and generation continues (sampling is keyed by position, so
   the continuation is the same).
 - **Prefix re-use** (`chatfmt.py`, `Service._feed`): the request's ids are compared with the
@@ -121,15 +121,15 @@ Mac A (ran init): ./swarm up                         Mac B (ran join): ./swarm u
   - **Limits that remain.** Interleaved, not batched: one engine step at a time per Mac. A
     floating spare told to load another slice drops every conversation's session on it. A
     conversation kept across a re-plan is replayed from its token list, not resumed
-    (`Coordinator(resume=)` exists in swarmchain but changes terms and is not used here). With
+    (`Coordinator(resume=)` exists in gumichain but changes terms and is not used here). With
     shadowing standbys every conversation is computed twice, as before. Revocation: the
-    service retires every Coordinator when a certificate is revoked (swarmchain's own check
+    service retires every Coordinator when a certificate is revoked (gumichain's own check
     answers only the first Coordinator that asks).
 - **Paths** (`Service._path_loop`, `links.py`): candidates per Mac are `out:<its address>` (the
   coordinator dials) and `in:<our address>` (the worker dials back, `dialback` with `via`).
   Each is pinged over a real mutual-TLS connection (6 exchanges, first dropped; median and
-  worst), every `SWARM_PROBE_S` (30) and when either side's interface list changes
-  (`SWARM_IFACE_S`, 3). The best is used by `_dial_data`; a change is applied by
+  worst), every `GUMI_PROBE_S` (30) and when either side's interface list changes
+  (`GUMI_IFACE_S`, 3). The best is used by `_dial_data`; a change is applied by
   `ChainCoordinator.repath()` in each Coordinator's own thread between answers (new connection
   dialled and greeted, then swapped in; the session survives because it belongs to the session
   id). A path that disappears: `_path_gone` -> `path_dead` -> the worker keeps its slice and is
@@ -156,45 +156,45 @@ Mac A (ran init): ./swarm up                         Mac B (ran join): ./swarm u
 
 ## History (numbers only)
 
-The coordinator appends JSON lines to `$SWARM_HOME/history/usage-YYYY-MM.jsonl` (folder 0700, files
+The coordinator appends JSON lines to `$GUMI_HOME/history/usage-YYYY-MM.jsonl` (folder 0700, files
 0600, newest 12 monthly files kept) for a future placement planner. Workers write nothing, and
 nothing is sent anywhere. Kinds: `answer` (model, asking Mac or `api`, token counts, times, the Macs
 that held slices; `new_tokens` = generated; `stop` is `replanned` when it finished after a re-plan),
 `node` (online / goodbye / offline / dropped), `plan` (slices and spares, on change) and `sample`
 (every 10 minutes, and at start and stop) and `blip` (a Mac went quiet or crashed: `HEALTH.md`). Never text, token ids, addresses or client session ids
 (`session` is the coordinator's own counter). Device ids and model names are recorded as they are.
-Off: `up --no-history`, `SWARM_HISTORY=0` or `"history": false` in `settings.json`. Read it with
-`./swarm history [--days N] [--json]`; delete it by deleting the folder.
+Off: `up --no-history`, `GUMI_HISTORY=0` or `"history": false` in `settings.json`. Read it with
+`./gumi history [--days N] [--json]`; delete it by deleting the folder.
 
 ## Environment switches
 
-`SWARM_HOME` (default `~/.swarm`), `SWARM_RESULTS_DIR`, `SWARM_API_KEY`, `SWARM_PYTHON` (launcher).
-Failure detection: `SWARM_HEALTH_*` and `SWARM_OLD_TIMEOUTS=1` (`HEALTH.md`).
-Only with the old time-outs: `SWARM_PING_S` (1), `SWARM_LINK_DEAD_S` (6), `SWARM_DETECT_MS` (5000
+`GUMI_HOME` (default `~/.gumi`), `GUMI_RESULTS_DIR`, `GUMI_API_KEY`, `GUMI_PYTHON` (launcher).
+Failure detection: `GUMI_HEALTH_*` and `GUMI_OLD_TIMEOUTS=1` (`HEALTH.md`).
+Only with the old time-outs: `GUMI_PING_S` (1), `GUMI_LINK_DEAD_S` (6), `GUMI_DETECT_MS` (5000
 with a real model).
-Tuning: `SWARM_SETTLE_S` (2), `SWARM_GRACE_S` (2), `SWARM_HANG_S` (120), `SWARM_LOAD_TIMEOUT_S` (900),
-`SWARM_RENEW_CHECK_S` (300), `SWARM_MAX_CONVERSATIONS` (4), `SWARM_MAX_KEPT_CONVERSATIONS` (8),
-`SWARM_CONV_STATE_MB` (1024), `SWARM_CONV_BASE_MB` (64), `SWARM_CONV_PER_TOKEN_KB` (20),
-`SWARM_SESSION_TTL_S` (1800), `SWARM_PROBE_S` (30), `SWARM_IFACE_S` (3), `SWARM_MODEL_CHECK_S` (5),
-`SWARM_WARM` (`0` = never warm the file cache).
-Tests only: `SWARM_TEST_BUDGET`, `SWARM_TEST_TICK`, `SWARM_TEST_INBOUND` (`refuse` | `blackhole`),
-`SWARM_TEST_ADDRS`, `SWARM_TEST_HOP_MS`, `SWARM_TEST_LOAD_DELAY_MS`, `SWARM_TEST_AWDL`, `SWARM_FAKE_MLX`,
-`SWARM_TEST_COMPUTE_MS` (the stand-in takes this long per step, inside the engine lock),
-`SWARM_TEST_IN_MS` (delay on requests), `SWARM_TEST_ADDR_MS` (delay per address prefix),
-`SWARM_TEST_IFACES` / `<SWARM_HOME>/test-ifaces` (pretend interfaces), `SWARM_TEST_HWPORTS`,
-`SWARM_TEST_NET` (a network that fails on command: `testnet.py`), `SWARM_TEST_HANG_FILE`,
-`SWARM_TEST_DISK_BPS` (a pretend disk and file cache), `SWARM_FETCH_TOTAL`.
-Debugging: `kill -USR2 <pid of up>` writes every thread's stack to `~/.swarm/run/stacks.log`;
-worker stderr is in `~/.swarm/run/worker-N.log`.
+Tuning: `GUMI_SETTLE_S` (2), `GUMI_GRACE_S` (2), `GUMI_HANG_S` (120), `GUMI_LOAD_TIMEOUT_S` (900),
+`GUMI_RENEW_CHECK_S` (300), `GUMI_MAX_CONVERSATIONS` (4), `GUMI_MAX_KEPT_CONVERSATIONS` (8),
+`GUMI_CONV_STATE_MB` (1024), `GUMI_CONV_BASE_MB` (64), `GUMI_CONV_PER_TOKEN_KB` (20),
+`GUMI_SESSION_TTL_S` (1800), `GUMI_PROBE_S` (30), `GUMI_IFACE_S` (3), `GUMI_MODEL_CHECK_S` (5),
+`GUMI_WARM` (`0` = never warm the file cache).
+Tests only: `GUMI_TEST_BUDGET`, `GUMI_TEST_TICK`, `GUMI_TEST_INBOUND` (`refuse` | `blackhole`),
+`GUMI_TEST_ADDRS`, `GUMI_TEST_HOP_MS`, `GUMI_TEST_LOAD_DELAY_MS`, `GUMI_TEST_AWDL`, `GUMI_FAKE_MLX`,
+`GUMI_TEST_COMPUTE_MS` (the stand-in takes this long per step, inside the engine lock),
+`GUMI_TEST_IN_MS` (delay on requests), `GUMI_TEST_ADDR_MS` (delay per address prefix),
+`GUMI_TEST_IFACES` / `<GUMI_HOME>/test-ifaces` (pretend interfaces), `GUMI_TEST_HWPORTS`,
+`GUMI_TEST_NET` (a network that fails on command: `testnet.py`), `GUMI_TEST_HANG_FILE`,
+`GUMI_TEST_DISK_BPS` (a pretend disk and file cache), `GUMI_FETCH_TOTAL`.
+Debugging: `kill -USR2 <pid of up>` writes every thread's stack to `~/.gumi/run/stacks.log`;
+worker stderr is in `~/.gumi/run/worker-N.log`.
 
 ## Tests
 
     python3 node/tests/run_tests.py            # everything, about 15 minutes on 2 cores
-    python3 node/tests/run_tests.py --fast     # the subset in ./swarm test, a little over 2 minutes
+    python3 node/tests/run_tests.py --fast     # the subset in ./gumi test, a little over 2 minutes
     python3 node/tests/run_tests.py --list
     python3 node/tests/bench_concurrency.py    # throughput against conversations at once, real Macs' timings injected
 
-`tests/vmac.py` runs each virtual Mac as real `swarmnode` processes with its own `SWARM_HOME`.
+`tests/vmac.py` runs each virtual Mac as real `guminode` processes with its own `GUMI_HOME`.
 `tests/fakehub.py` is a stand-in for the Hugging Face hub on localhost that the real
 `huggingface_hub` library downloads from (`HF_ENDPOINT`).
 
@@ -203,7 +203,7 @@ worker stderr is in `~/.swarm/run/worker-N.log`.
 | suite | command | result |
 |---|---|---|
 | beta end to end | `python3 node/tests/run_tests.py` | **252 of 252 checks in 28 tests** (about 255 s) |
-| beta, fast subset (in `./swarm test`) | `python3 node/tests/run_tests.py --fast` | 151 of 151 checks in 14 tests (71 to 78 s) |
+| beta, fast subset (in `./gumi test`) | `python3 node/tests/run_tests.py --fast` | 151 of 151 checks in 14 tests (71 to 78 s) |
 
 Throughput with the real Macs' timings injected into the stand-in (8 ms of computing per slice
 per token, one step at a time per Mac; 4.65 ms each way between the coordinator's Mac and

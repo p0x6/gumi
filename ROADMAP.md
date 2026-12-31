@@ -74,5 +74,5 @@ Automatic decisions to build on top:
 - Windows and Linux: native clients sharing the protocol and, later, a Rust core; each platform with its
   own engine. Chains of one platform first: numbers differ between engines
 - `bench` adds up each conversation's own speed; it should also print tokens delivered per second
-- `./swarm update`: signed releases, checked before use, back to the old version if the new one fails.
+- `./gumi update`: signed releases, checked before use, back to the old version if the new one fails.
   The signing key never sits on the coordinator

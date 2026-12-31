@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Secure mode: workers and coordinator talk over swarmnet mutual TLS (../join).
+"""Secure mode: workers and coordinator talk over guminet mutual TLS (../join).
 
     python3 tests/test_secure.py            # about 1.5 minutes
     python3 tests/test_secure.py -k revoked
@@ -21,11 +21,11 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "tests"))
 
 import numpy as np                                            # noqa: E402
-from swarmchain import wire                                   # noqa: E402
-from swarmchain.harness import Fleet, set_net                 # noqa: E402
-from swarmchain.coordinator import Coordinator, Cfg           # noqa: E402
-from swarmchain.engine import reference_generate              # noqa: E402
-from swarmchain.secure import TestNet, Sec                    # noqa: E402
+from gumichain import wire                                   # noqa: E402
+from gumichain.harness import Fleet, set_net                 # noqa: E402
+from gumichain.coordinator import Coordinator, Cfg           # noqa: E402
+from gumichain.engine import reference_generate              # noqa: E402
+from gumichain.secure import TestNet, Sec                    # noqa: E402
 import test_invariant as inv                                  # noqa: E402
 
 L = [(0, 4), (4, 8), (8, 12)]
@@ -217,7 +217,7 @@ def test_identity_binding(tn):
         port = w1.addr[1]
         fl.kill(w1)
         w1.proc.wait(timeout=5)
-        p = subprocess.Popen([sys.executable, "-m", "swarmchain", "worker", "--port", str(port), "--host", "127.0.0.1",
+        p = subprocess.Popen([sys.executable, "-m", "gumichain", "worker", "--port", str(port), "--host", "127.0.0.1",
                               "--layers", "4:8", "--net-home", m.home, "--network", tn.name],
                              env=fl.env, stdout=subprocess.PIPE, cwd=HERE)
         procs.append(p)
@@ -327,7 +327,7 @@ def test_roles_worker_only_device_cannot_coordinate(tn):
         co.close()
         # a member cannot promote itself: a list it writes is not signed by the CA
         import json as _json
-        from swarmnet import roles
+        from guminet import roles
         forged = _json.dumps({"payload": _json.dumps({"network": tn.name, "version": 99, "issued": 0,
                                                       "roles": {pleb.device_id: ["coordinator"]}}), "sig": "AAAA"})
         s = pleb.connect(ws[0].addr)
@@ -414,7 +414,7 @@ def test_certificates_renew_before_they_expire(tn_unused):
     (new key each time) and the chain keeps answering correctly well past the first expiry.
     Connections opened under a certificate are closed when it expires and re-made with the new
     one.  A device revoked at the start cannot renew: it is left with an expired certificate."""
-    from swarmnet import enroll
+    from guminet import enroll
     life = 16.0
     tn = TestNet(cert_lifetime_s=life)
     fl = Fleet(worker_args=ARGS + ["--crl-sync-s", "2"], testnet=tn)

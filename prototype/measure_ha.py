@@ -20,7 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "tests"))
 import test_ha as T                                           # noqa: E402
-from swarmchain.engine import reference_generate              # noqa: E402
+from gumichain.engine import reference_generate              # noqa: E402
 
 TAKEOVER_MS, SILENCE_S, RUNS, N = 300, 0.5, 5, 30
 

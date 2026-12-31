@@ -1,7 +1,7 @@
 # Per-token overhead of the chain: what was measured, what changed, what is left
 
-Work is in `/home/claude/swarm/speedwork/swarm` (baseline `eddb527`); the patch is
-`/home/claude/swarm/speedwork/speed.patch`. All numbers below are from a shared 2-core Linux
+Work is in `/home/claude/gumi/speedwork/gumi` (baseline `eddb527`); the patch is
+`/home/claude/gumi/speedwork/speed.patch`. All numbers below are from a shared 2-core Linux
 machine with a null model (`prototype/engines/null_engine.py`: hidden size 2048, float32 rows
 of 8,192 bytes, a few microseconds of compute). Nothing here ran on a Mac or on MLX.
 
@@ -99,7 +99,7 @@ ms above the link delay sits, and it is the pattern the Macs run in.
 | `forward_tokens` (optional engine method, used when present): embed and forward as one trip to the MLX engine thread instead of two | `mlx_engine.py` (both copies, identical), worker `_apply` | not measurable here; one thread round trip per token on the first slice. Bit-identical by construction and checked against the fake MLX. **Untested on real MLX.** |
 | Timing split, always on, two `perf_counter` calls per step: worker `fwd_s`, `engine_s`, `unembed_s`, `fwd_n` in its stats; `Coordinator.timing()` | worker, coordinator | the breakdown on real Macs |
 | `wire.VERSION` (1) stated in `hello` and `hello_ack`; a mismatch is refused by either side with a sentence | wire, worker hello, coordinator hello_ack | old and new processes still interoperate today (the frame format did not change); the next incompatible change raises the number |
-| `SWARM_SLOW_PATH=1` restores the old receive and send paths | `wire.py` | before/after on any machine without a second checkout |
+| `GUMI_SLOW_PATH=1` restores the old receive and send paths | `wire.py` | before/after on any machine without a second checkout |
 
 Total: 11 to 27 % less chain overhead in the relayed plain-TCP layouts on localhost (most with
 standbys, where the coordinator sends most), about 5 % on mTLS, within noise in direct mode,
@@ -151,13 +151,13 @@ prediction moves by 0.1 to 0.4 ms.
    `link_and_framing_ms` of the remote slice is well above 9.3 + 1, it is the link.
    `chat.py` does not print this yet: it filters `worker_stats()` to a fixed key list.
 2. The chain without a model across the real link (from `prototype/`). On Mac B:
-   `python3 -m swarmchain worker --engine null --engine-module engines.null_engine --model null:layers=40,d=2048 --layers 20:40 --port 7001`,
+   `python3 -m gumichain worker --engine null --engine-module engines.null_engine --model null:layers=40,d=2048 --layers 20:40 --port 7001`,
    on Mac A the same with `--layers 0:20 --port 7000`, then
-   `python3 -m swarmchain run --chain 127.0.0.1:7000,<B>:7001 --engine null --engine-module engines.null_engine --model null:layers=40,d=2048 --prompt-ids 1,2,3 --max-tokens 300`.
+   `python3 -m gumichain run --chain 127.0.0.1:7000,<B>:7001 --engine null --engine-module engines.null_engine --model null:layers=40,d=2048 --prompt-ids 1,2,3 --max-tokens 300`.
    The gap per token is link plus software and nothing else. Expect 9.3 + 1 to 2 ms.
 3. `python3 prototype/measure_overhead.py --quick` on one Mac: the chain's software cost on
    macOS, old path against new.
-4. `SWARM_MLX_THREAD=0` if `chat.py --diagnose` says calling MLX from another thread is safe:
+4. `GUMI_MLX_THREAD=0` if `chat.py --diagnose` says calling MLX from another thread is safe:
    removes two thread wake-ups per engine call (four calls per token before this patch,
    three after).
 

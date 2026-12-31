@@ -1,4 +1,4 @@
-# swarmnet: a private, mutually authenticated network for a few Macs
+# guminet: a private, mutually authenticated network for a few Macs
 
 One Mac creates a network and gets an invite code. Other Macs join with a code.
 After that, every connection between members is TLS 1.3 with a certificate
@@ -6,15 +6,15 @@ required and verified on **both** sides, and a signed revocation list checked on
 every handshake. There is no central service and nothing needs the internet.
 
 - Python 3.8+ standard library and the `openssl` command-line tool. No packages.
-- About 1,900 lines in `swarmnet/`, 700 lines of tests in `tests/run_tests.py`.
+- About 1,900 lines in `guminet/`, 700 lines of tests in `tests/run_tests.py`.
 - **Status: every test and the demo pass on Linux. Nothing here has been run on
   macOS.** See [Not tested on macOS](#not-tested-on-macos) and `RESULTS.md`.
 - What it does and does not protect against: `THREAT_MODEL.md`.
 
 ```
-cd /home/claude/swarm/join
+cd /home/claude/gumi/join
 python3 tests/run_tests.py      # 22 tests, about 25 s
-python3 -m swarmnet demo        # 3 processes on localhost + 4 rejected cases
+python3 -m guminet demo        # 3 processes on localhost + 4 rejected cases
 ```
 
 ## Two-Mac walkthrough
@@ -26,12 +26,12 @@ whose `ssl` module has TLS 1.3 (python.org or Homebrew; see the macOS notes).
 **Mac A (the founder)**
 
 ```
-python3 -m swarmnet create --name studio
-python3 -m swarmnet serve            # leave running
+python3 -m guminet create --name studio
+python3 -m guminet serve            # leave running
 ```
 
 `create` makes the network CA and this Mac's own key and certificate under
-`~/.swarmnet/swarm/`, and prints an invite: one line starting `swarmnet1:`.
+`~/.guminet/gumi/`, and prints an invite: one line starting `guminet1:`.
 It is good for one device for 15 minutes (`--ttl` seconds to change).
 The invite contains the founder's address (by default this Mac's Bonjour name,
 `<name>.local`, port 7443), the SHA-256 fingerprint of the CA certificate, and
@@ -41,35 +41,35 @@ it is used or expires, whoever holds it can join.
 **Mac B**
 
 ```
-python3 -m swarmnet join 'swarmnet1:eyJ...'
-python3 -m swarmnet status
+python3 -m guminet join 'guminet1:eyJ...'
+python3 -m guminet status
 ```
 
 `join -` reads the invite from stdin instead, which keeps it out of the process
-list. For each further Mac, run `python3 -m swarmnet invite` on A.
+list. For each further Mac, run `python3 -m guminet invite` on A.
 
 **Check the link** (a small mutual-TLS echo service, not part of the real system):
 
 ```
-B$ python3 -m swarmnet listen                     # port 7444, advertised over Bonjour
-A$ python3 -m swarmnet ping                       # finds B with dns-sd
-A$ python3 -m swarmnet ping --peer mac-b.local:7444    # or name it yourself
+B$ python3 -m guminet listen                     # port 7444, advertised over Bonjour
+A$ python3 -m guminet ping                       # finds B with dns-sd
+A$ python3 -m guminet ping --peer mac-b.local:7444    # or name it yourself
 OK mac-b.local:7444 is macb-1a2b3c4d: macb-1a2b3c4d received from studio-9f8e7d6c: hello
 ```
 
-**Remove a device** (on A): `python3 -m swarmnet devices`, then
-`python3 -m swarmnet revoke macb-1a2b3c4d`. Other members refuse it as soon as
-they have the new list: `python3 -m swarmnet sync`, or the hourly `maintain()`
+**Remove a device** (on A): `python3 -m guminet devices`, then
+`python3 -m guminet revoke macb-1a2b3c4d`. Other members refuse it as soon as
+they have the new list: `python3 -m guminet sync`, or the hourly `maintain()`
 below. Read "Revocation" before relying on this.
 
 **Keep it alive.** Certificates last 7 days (`create --days N`). `python3 -m
-swarmnet renew` gets a new key and certificate and works only while the old
+guminet renew` gets a new key and certificate and works only while the old
 certificate is still valid; after that the device needs a new invite
 (`join --force`). The founder's `serve` must be reachable for `renew` and `sync`.
 
 ### Offline: two Macs and a Thunderbolt cable
 
-Nothing in swarmnet contacts the internet. With a Thunderbolt cable between two
+Nothing in guminet contacts the internet. With a Thunderbolt cable between two
 Macs, macOS creates a "Thunderbolt Bridge" interface and, with no DHCP server,
 each end gives itself a link-local address (169.254.x.y, and an IPv6 fe80::
 address). Bonjour names work on that link, so the walkthrough above should work
@@ -79,14 +79,14 @@ If the name does not resolve, use the address directly. Look it up on A with
 `ifconfig bridge0` (or System Settings, Network, Thunderbolt Bridge), then:
 
 ```
-B$ python3 -m swarmnet join 'swarmnet1:eyJ...' --peer 169.254.20.7:7443
-B$ python3 -m swarmnet ping --peer 169.254.20.7:7444
-B$ python3 -m swarmnet ping --peer '[fe80::1234%bridge0]:7444'     # IPv6 form
+B$ python3 -m guminet join 'guminet1:eyJ...' --peer 169.254.20.7:7443
+B$ python3 -m guminet ping --peer 169.254.20.7:7444
+B$ python3 -m guminet ping --peer '[fe80::1234%bridge0]:7444'     # IPv6 form
 ```
 
 `--peer` on `join` is safe to use with any address: the address is never what
 is trusted, the fingerprint and secret inside the invite are. For a fixed
-setup, put addresses in `~/.swarmnet/swarm/peers.txt`, one `host:port` per line.
+setup, put addresses in `~/.guminet/gumi/peers.txt`, one `host:port` per line.
 
 Two things go wrong more easily offline:
 - **Clocks.** Certificates and the revocation list carry dates. Offline Macs
@@ -100,29 +100,29 @@ Two things go wrong more easily offline:
 ## Using it from the larger prototype
 
 ```python
-import socket, swarmnet
+import socket, guminet
 
 # Worker side: accept only enrolled, unrevoked devices.
-listener = swarmnet.wrap_listener(socket.create_server(("", 9000)),
+listener = guminet.wrap_listener(socket.create_server(("", 9000)),
                                   on_reject=lambda addr, why: print("rejected", addr, why))
 conn, addr = listener.accept()              # blocks; returns an ssl.SSLSocket
-who = swarmnet.peer_device_id(conn)         # e.g. "macb-1a2b3c4d", from its verified certificate
+who = guminet.peer_device_id(conn)         # e.g. "macb-1a2b3c4d", from its verified certificate
 data = conn.recv(65536)                     # then use it like any socket
 
 # Caller side.
-conn = swarmnet.connect("mac-b.local", 9000, expect_device="macb-1a2b3c4d")
+conn = guminet.connect("mac-b.local", 9000, expect_device="macb-1a2b3c4d")
 conn.sendall(payload)
 
 # Finding candidates (UNTRUSTED addresses; trust starts when connect() returns).
-for peer in swarmnet.find_peers(extra=["10.0.0.7:9000"]):
+for peer in guminet.find_peers(extra=["10.0.0.7:9000"]):
     try:
-        conn = swarmnet.connect(peer.host, peer.port, expect_device=peer.claimed_id)
-    except swarmnet.SwarmnetError:
+        conn = guminet.connect(peer.host, peer.port, expect_device=peer.claimed_id)
+    except guminet.GuminetError:
         continue
 
 # Once an hour in every long-running process: fetch the revocation list,
 # renew the certificate when half its life is gone.
-swarmnet.maintain()
+guminet.maintain()
 ```
 
 Rules for the caller:
@@ -139,7 +139,7 @@ Rules for the caller:
    `connect()` accepts *any* member at that address. Every member is equally
    trusted by the TLS layer; which device may do what is the caller's decision,
    made on `peer_device_id()`.
-3. **Call `maintain()` regularly** (or run `swarmnet sync` from cron/launchd).
+3. **Call `maintain()` regularly** (or run `guminet sync` from cron/launchd).
    A member that never syncs does not learn about revocations.
 4. **Reconnect now and then.** Revocation and expiry are checked when a
    connection is made. A connection that is already open stays open. Close
@@ -152,19 +152,19 @@ Rules for the caller:
    slow stranger must not delay everyone, call `listener.accept_tcp()` in your
    loop and `listener.handshake(conn, addr)` in a thread.
 7. Networks are selected by `network="name"` / `home="path"` arguments, or
-   `SWARMNET_NETWORK` / `SWARMNET_HOME`; with one network present none is needed.
+   `GUMINET_NETWORK` / `GUMINET_HOME`; with one network present none is needed.
 
-For the code in `/home/claude/swarm/proto/swarmchain` as it stood when this was
-written (read, not modified, and not run together with swarmnet):
+For the code in `/home/claude/gumi/proto/gumichain` as it stood when this was
+written (read, not modified, and not run together with guminet):
 
 - `worker.py`: wrap the listening socket once,
-  `self.listener = swarmnet.wrap_listener(self.lsock)`, and in `serve()` replace
+  `self.listener = guminet.wrap_listener(self.lsock)`, and in `serve()` replace
   `self.lsock.accept()` with `self.listener.accept_tcp()`, doing
   `sock = self.listener.handshake(sock, addr)` first thing inside the
-  per-connection thread (it raises `swarmnet.Rejected`). Record
-  `swarmnet.peer_device_id(sock)` on the connection.
+  per-connection thread (it raises `guminet.Rejected`). Record
+  `guminet.peer_device_id(sock)` on the connection.
 - `wire.py`: in `connect(addr)` replace `socket.create_connection(...)` with
-  `swarmnet.connect(host, port, timeout=timeout)`. `sendall`, `recv_into` and
+  `guminet.connect(host, port, timeout=timeout)`. `sendall`, `recv_into` and
   `setsockopt(TCP_NODELAY)` work unchanged on the returned socket (an 8 MB
   payload each way is in the tests).
 - One thing to check there: an `ssl.SSLSocket` should not be read by one thread
@@ -212,7 +212,7 @@ request are ignored, so a request for CA powers yields an ordinary certificate).
    its own key, chains to the pinned CA and names the promised device id; a
    failed join leaves no files behind.
 
-**Mutual TLS.** `swarmnet/tls.py`. TLS 1.3 only; the network CA is the only
+**Mutual TLS.** `guminet/tls.py`. TLS 1.3 only; the network CA is the only
 trust anchor; `CERT_REQUIRED` on both sides; OpenSSL's own CRL check
 (`VERIFY_CRL_CHECK_LEAF`) plus `VERIFY_X509_STRICT`; no session tickets, so
 every connection is a full handshake with full checks; hostnames are not
@@ -231,9 +231,9 @@ days, when its last certificate expires. **Until a member has the new list it
 still accepts the revoked device**; the test suite asserts this window so it
 is not forgotten.
 
-**Discovery is untrusted, by design.** `swarmnet/discovery.py` merges
+**Discovery is untrusted, by design.** `guminet/discovery.py` merges
 `--peer` arguments, `peers.txt`, and (macOS) Bonjour via the built-in `dns-sd`
-command: `dns-sd -R <device id> _swarmnet._tcp local <port> net=<tag>` to
+command: `dns-sd -R <device id> _guminet._tcp local <port> net=<tag>` to
 advertise a listener, `dns-sd -B` and `dns-sd -L` to browse and resolve. (The
 founder's `serve` port is not advertised; members remember its address.)
 Anything on the same network can advertise anything. A discovered address is
@@ -245,7 +245,7 @@ name), host names and a tag derived from the CA fingerprint.
 ## Files
 
 ```
-~/.swarmnet/<network>/        0700
+~/.guminet/<network>/        0700
     ca.pem  crl.pem           public
     device.pem                this device's private key + certificate, 0600
     config.json  peers.txt
@@ -273,7 +273,7 @@ check these first:
 | Item | Why it may differ | State |
 |---|---|---|
 | `dns-sd` advertise / browse / resolve (`discovery.py`) | The command exists only on macOS. Written from the dns-sd(1) man page and the format strings in Apple's `dns-sd.c`. The parser tests use hand-written sample text, not captured output. | **Never run** |
-| The `openssl` tool | macOS ships LibreSSL as `/usr/bin/openssl`. The suite passes with LibreSSL 3.9.2 on Linux (it found one real incompatibility, now fixed), but not with the exact build Apple ships. Set `SWARMNET_OPENSSL` to use another binary. | Tested with a different LibreSSL version only |
+| The `openssl` tool | macOS ships LibreSSL as `/usr/bin/openssl`. The suite passes with LibreSSL 3.9.2 on Linux (it found one real incompatibility, now fixed), but not with the exact build Apple ships. Set `GUMINET_OPENSSL` to use another binary. | Tested with a different LibreSSL version only |
 | Python's `ssl` module | To my knowledge Apple's own `/usr/bin/python3` is linked against an old LibreSSL without TLS 1.3. The code detects that and stops with a clear message; use python.org or Homebrew Python. | Unverified |
 | Default invite address | `scutil --get LocalHostName` + `.local`. | Never run |
 | Thunderbolt Bridge, link-local addresses, `.local` over the cable | Described from how macOS normally behaves. | Never run |

@@ -21,9 +21,9 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from swarmchain.harness import Fleet, set_net          # noqa: E402
-from swarmchain.coordinator import Coordinator, Cfg    # noqa: E402
-from swarmchain.engine import reference_generate       # noqa: E402
+from gumichain.harness import Fleet, set_net          # noqa: E402
+from gumichain.coordinator import Coordinator, Cfg    # noqa: E402
+from gumichain.engine import reference_generate       # noqa: E402
 
 L = [(0, 4), (4, 8), (8, 12)]
 RPAD = 21500000          # fixed-size state per slice in the "real-sized" rows: 64.4 MB / 3 slices
@@ -183,7 +183,7 @@ def cmd_overhead(a, f):
             snaps = sum(v.get("ck_snaps", 0) for v in ws.values())
             held = 0
             if co.holders:
-                from swarmchain import wire
+                from gumichain import wire
                 s = wire.connect(co.holders[0].addr)
                 wire.send_msg(s, {"t": "stats"})
                 held = wire.recv_msg(s)[0]["stats"]["held_nbytes"]

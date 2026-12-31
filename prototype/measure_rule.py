@@ -14,9 +14,9 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from swarmchain.harness import Fleet, set_net               # noqa: E402
-from swarmchain.coordinator import Coordinator, Cfg         # noqa: E402
-from swarmchain.engine import reference_generate            # noqa: E402
+from gumichain.harness import Fleet, set_net               # noqa: E402
+from gumichain.coordinator import Coordinator, Cfg         # noqa: E402
+from gumichain.engine import reference_generate            # noqa: E402
 
 L = [(0, 4), (4, 8), (8, 12)]
 VARIANTS = [("rule off", dict()), ("output rule on", dict(output_rule=True)),

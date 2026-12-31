@@ -8,9 +8,9 @@ localhost, with real TCP sockets and the real `openssl` tool.
 |---|---|
 | `python3 tests/run_tests.py`, Python 3.13.18, OpenSSL 3.0.13 CLI | 22 passed, 0 failed |
 | same, Python 3.11.18 and 3.12.3 | 22 passed, 0 failed (each) |
-| same, with `SWARMNET_OPENSSL` pointing at a LibreSSL 3.9.2 CLI built from source | 22 passed, 0 failed |
-| `python3 -m swarmnet demo` (OpenSSL CLI) | 7 passed, 0 failed, exit status 0 |
-| `python3 -m swarmnet demo` (LibreSSL 3.9.2 CLI) | 7 passed, 0 failed, exit status 0 |
+| same, with `GUMINET_OPENSSL` pointing at a LibreSSL 3.9.2 CLI built from source | 22 passed, 0 failed |
+| `python3 -m guminet demo` (OpenSSL CLI) | 7 passed, 0 failed, exit status 0 |
+| `python3 -m guminet demo` (LibreSSL 3.9.2 CLI) | 7 passed, 0 failed, exit status 0 |
 
 In every run Python's own `ssl` module was linked against OpenSSL 3.5; only the
 command-line tool was swapped for LibreSSL. macOS ships a LibreSSL `openssl`
@@ -119,7 +119,7 @@ PASS  test_founder_only_operations  (0.3s)
 ## Test output (LibreSSL 3.9.2 CLI)
 
 ```
-$ SWARMNET_OPENSSL=/tmp/libressl/inst/bin/openssl python3 tests/run_tests.py
+$ GUMINET_OPENSSL=/tmp/libressl/inst/bin/openssl python3 tests/run_tests.py
 python 3.13.18 | ssl: OpenSSL 3.5.9 29 Sep 2026 | cli: LibreSSL 3.9.2 | linux
 PASS  test_enrolment_happy_path  (0.5s)
 PASS  test_tls13_and_context_settings  (0.1s)
@@ -152,33 +152,33 @@ PASS  test_founder_only_operations  (0.1s)
 Long lines (invites) are shortened by the demo itself.
 
 ```
-$ python3 -m swarmnet demo; echo "exit status $?"
-== 1. Founder creates the network (state under /tmp/swarmnet-demo-fx42sbqy)
-  [founder] $ swarmnet --network demo create --name founder --host 127.0.0.1 --port 50629
-  [founder]   Created network 'demo' in /tmp/swarmnet-demo-fx42sbqy/founder/demo
+$ python3 -m guminet demo; echo "exit status $?"
+== 1. Founder creates the network (state under /tmp/guminet-demo-fx42sbqy)
+  [founder] $ guminet --network demo create --name founder --host 127.0.0.1 --port 50629
+  [founder]   Created network 'demo' in /tmp/guminet-demo-fx42sbqy/founder/demo
   [founder]   This device: founder-7f707b60 (founder; holds the CA key)
-  [founder]   Now run:  python3 -m swarmnet serve     (leave it running)
+  [founder]   Now run:  python3 -m guminet serve     (leave it running)
   [founder]   Invite (one device, valid 15 min) - give it to the other Mac privately:
-  [founder]   swarmnet1:eyJleHAiOjE3OTg1Njg4MjYsImZwIjoiVGtxbkE0b21YMUowRF...
+  [founder]   guminet1:eyJleHAiOjE3OTg1Njg4MjYsImZwIjoiVGtxbkE0b21YMUowRF...
 PASS  founder created network and started its service
 
 == 2. Two devices join, each with its own one-time invite
-  [bravo] $ swarmnet join swarmnet1:eyJleHAiOjE3OT... --name bravo
+  [bravo] $ guminet join guminet1:eyJleHAiOjE3OT... --name bravo
   [bravo]   Joined network 'demo' as bravo-280011ea
   [bravo]   Certificate valid until 2027-01-05 18:12:07 UTC (+7.0 days)
-  [founder] $ swarmnet invite
-  [founder]   swarmnet1:eyJleHAiOjE3OTg1Njg4MjcsImZwIjoiVGtxbkE0b21YMUowRF...
-  [charlie] $ swarmnet join swarmnet1:eyJleHAiOjE3OT... --name charlie
+  [founder] $ guminet invite
+  [founder]   guminet1:eyJleHAiOjE3OTg1Njg4MjcsImZwIjoiVGtxbkE0b21YMUowRF...
+  [charlie] $ guminet join guminet1:eyJleHAiOjE3OT... --name charlie
   [charlie]   Joined network 'demo' as charlie-f57b63b3
   [charlie]   Certificate valid until 2027-01-05 18:12:07 UTC (+7.0 days)
 PASS  bravo and charlie enrolled with invites
 
 == 3. Messages over mutual TLS (three processes: founder, bravo, charlie)
-  [founder] $ swarmnet ping --peer 127.0.0.1:39687 --message hello from founder
+  [founder] $ guminet ping --peer 127.0.0.1:39687 --message hello from founder
   [founder]   OK 127.0.0.1:39687 is bravo-280011ea: bravo-280011ea received from founder-7f707b60: hello from founder
-  [bravo] $ swarmnet ping --peer 127.0.0.1:36023 --message hello from bravo
+  [bravo] $ guminet ping --peer 127.0.0.1:36023 --message hello from bravo
   [bravo]   OK 127.0.0.1:36023 is charlie-f57b63b3: charlie-f57b63b3 received from bravo-280011ea: hello from bravo
-  [charlie] $ swarmnet ping --peer 127.0.0.1:39687 --message hello from charlie
+  [charlie] $ guminet ping --peer 127.0.0.1:39687 --message hello from charlie
   [charlie]   OK 127.0.0.1:39687 is bravo-280011ea: bravo-280011ea received from charlie-f57b63b3: hello from charlie
 PASS  members exchanged messages; each side named the other from its certificate
 
@@ -188,32 +188,32 @@ PASS  members exchanged messages; each side named the other from its certificate
 PASS  client with no certificate is rejected
 
 == 5. Rejected: client with a certificate from a different CA
-  [mallory] $ swarmnet --network demo create --name mallory --host 127.0.0.1 --port 42921
-  [mallory]   Created network 'demo' in /tmp/swarmnet-demo-fx42sbqy/mallory/demo
+  [mallory] $ guminet --network demo create --name mallory --host 127.0.0.1 --port 42921
+  [mallory]   Created network 'demo' in /tmp/guminet-demo-fx42sbqy/mallory/demo
   [mallory]   This device: mallory-23365a40 (founder; holds the CA key)
-  [mallory]   Now run:  python3 -m swarmnet serve     (leave it running)
+  [mallory]   Now run:  python3 -m guminet serve     (leave it running)
   [mallory]   Invite (one device, valid 15 min) - give it to the other Mac privately:
-  [mallory]   swarmnet1:eyJleHAiOjE3OTg1Njg4MjgsImZwIjoiaEdNZm1INEhXMXVnVl...
+  [mallory]   guminet1:eyJleHAiOjE3OTg1Njg4MjgsImZwIjoiaEdNZm1INEhXMXVnVl...
   [attacker] client saw: SSLError: TLSV1_ALERT_UNKNOWN_CA
   [bravo]   REJECTED 127.0.0.1: certificate verification failed: unable to get local issuer certificate
 PASS  client with a certificate from a different CA is rejected
 
 == 6. Rejected: revoked device
-  [founder] $ swarmnet revoke charlie
+  [founder] $ guminet revoke charlie
   [founder]   Revoked charlie-f57b63b3. Members reject it once they have t...
-  [bravo] $ swarmnet sync
+  [bravo] $ guminet sync
   [bravo]   Revocation list updated
-  [charlie] $ swarmnet ping --peer 127.0.0.1:39687 --message still here?
+  [charlie] $ guminet ping --peer 127.0.0.1:39687 --message still here?
   [charlie]   REJECTED 127.0.0.1:39687: sslv3 alert certificate revoked
   [bravo]   REJECTED 127.0.0.1: certificate verification failed: certificate revoked
-  [charlie] $ swarmnet renew
+  [charlie] $ guminet renew
   [charlie]   REJECTED: founder connection failed: sslv3 alert certificate revoked
-  [founder] $ swarmnet ping --peer 127.0.0.1:39687 --message others still work
+  [founder] $ guminet ping --peer 127.0.0.1:39687 --message others still work
   [founder]   OK 127.0.0.1:39687 is bravo-280011ea: bravo-280011ea received from founder-7f707b60: others still work
 PASS  revoked device is rejected by a member and cannot renew; others unaffected
 
 == 7. Rejected: reused invite
-  [delta] $ swarmnet join swarmnet1:eyJleHAiOjE3OT... --name delta
+  [delta] $ guminet join guminet1:eyJleHAiOjE3OT... --name delta
   [delta]   REJECTED: founder refused: invite has already been used
 PASS  an invite that was already used cannot enrol a second device
 

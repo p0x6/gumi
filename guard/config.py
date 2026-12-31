@@ -24,8 +24,8 @@ class GuardConfig:
     require_network: bool = True
     lid_closed_needs_ext_display: bool = True
     quiet_hours: list = field(default_factory=list)   # [[start_min, end_min], ...] local minutes after midnight
-    pause_file: str = "~/.swarm/guard-pause"          # file exists -> paused (owner's switch)
-    quit_file: str = "~/.swarm/guard-quit"            # file exists -> stage 4 (exit)
+    pause_file: str = "~/.gumi/guard-pause"          # file exists -> paused (owner's switch)
+    quit_file: str = "~/.gumi/guard-quit"            # file exists -> stage 4 (exit)
     ineligible_unload_s: float = 120.0    # "soft" ineligible this long -> unload weights
     exit_after_unloaded_s: float = 600.0  # unloaded this long with no prospect -> exit the worker (0 = never)
 
@@ -123,7 +123,7 @@ class GuardConfig:
     # ------------------------------------------------------------ AWDL (Wi-Fi stalls)
     awdl: str = "off_while_serving"       # or "leave_on": never touch the awdl0 interface
     awdl_recheck_s: float = 10.0          # how often to look whether macOS brought awdl0 back up
-    awdl_helper_socket: str = "/var/run/swarm-awdl-helper.sock"   # the privileged helper (see awdl_helper.py)
+    awdl_helper_socket: str = "/var/run/gumi-awdl-helper.sock"   # the privileged helper (see awdl_helper.py)
 
     # ------------------------------------------------------------ 5. sleep
     handoff_window_s: float = 2.0         # how long system sleep may be delayed for the goodbye
@@ -157,8 +157,8 @@ class GuardConfig:
 
     @classmethod
     def load(cls, path=None):
-        """Defaults, overridden by a JSON file if it exists (default ~/.swarm/guard.json)."""
-        path = os.path.expanduser(path or "~/.swarm/guard.json")
+        """Defaults, overridden by a JSON file if it exists (default ~/.gumi/guard.json)."""
+        path = os.path.expanduser(path or "~/.gumi/guard.json")
         if not os.path.exists(path):
             return cls()
         with open(path) as f:

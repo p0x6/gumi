@@ -31,16 +31,16 @@ Sign (release), from `macapp/SIGNING.md`'s step 2, with an entitlements file tha
 App Attest environment and NONE of the weakening entitlements above:
 
     codesign --force --options runtime --timestamp \
-      --entitlements macapp/Resources/Swarm.entitlements \
+      --entitlements macapp/Resources/Gumi.entitlements \
       --sign "Developer ID Application: YOUR NAME (TEAMID)" \
-      macapp/build/Swarm.app
+      macapp/build/Gumi.app
 
 Then notarise and staple (SIGNING.md steps 3–5). Notarisation is what lets the app open on other
 Macs without a Gatekeeper warning; a user who sees a tampered copy refused is the point.
 
 Verify no debug entitlement slipped in:
 
-    codesign -d --entitlements :- macapp/build/Swarm.app | grep -i get-task-allow   # expect: nothing
+    codesign -d --entitlements :- macapp/build/Gumi.app | grep -i get-task-allow   # expect: nothing
 
 ## 2. The attested key must live where only the app can assert it
 

@@ -17,7 +17,7 @@ in flight.
 
     python3 burst_bench.py --model /path/to/model [--gaps 0,10,25] [--tokens 60]
 
-Stop any running swarm node on this Mac first: this loads half the model itself.
+Stop any running gumi node on this Mac first: this loads half the model itself.
 Only timings are saved (no text, no token ids).
 """
 import argparse
@@ -32,7 +32,7 @@ WARMUP, PROMPT_LEN = 8, 21
 
 
 def one(model_path, gap_ms, mode, n_tokens, warm_size):
-    os.environ["SWARM_MLX_THREAD"] = "0"            # everything on this thread, so keep-warm can share it
+    os.environ["GUMI_MLX_THREAD"] = "0"            # everything on this thread, so keep-warm can share it
     import numpy as np
     import mlx.core as mx
     sys.path.insert(0, HERE)
@@ -91,7 +91,7 @@ def main():
     ap.add_argument("--tokens", type=int, default=60)
     ap.add_argument("--warm-size", type=int, default=256, help="keep-warm: side of the small matrix multiplied in the gap")
     ap.add_argument("--one", default="", help=argparse.SUPPRESS)
-    ap.add_argument("--out", default=os.path.expanduser("~/swarm-results"))
+    ap.add_argument("--out", default=os.path.expanduser("~/gumi-results"))
     a = ap.parse_args()
     if a.one:
         gap, mode = a.one.split(":")

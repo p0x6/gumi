@@ -9,18 +9,18 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-from swarmchain import wire                                             # noqa: E402
-from swarmchain.coordinator import Coordinator                          # noqa: E402
-from swarmchain.draft import OracleDraft, NGramDraft, FirstOf           # noqa: E402
-from swarmchain.engine import StandInEngine, reference_generate         # noqa: E402
-from swarmchain.text import (pick_token, pick_token_top_k, top_k_of,    # noqa: E402
+from gumichain import wire                                             # noqa: E402
+from gumichain.coordinator import Coordinator                          # noqa: E402
+from gumichain.draft import OracleDraft, NGramDraft, FirstOf           # noqa: E402
+from gumichain.engine import StandInEngine, reference_generate         # noqa: E402
+from gumichain.text import (pick_token, pick_token_top_k, top_k_of,    # noqa: E402
                              make_sampling_coordinator)
 
 TOPK = 8
 
 
 def topk_coordinator(temperature, top_p, seed, k=TOPK):
-    """Samples from the last slice's k most likely tokens.  Written the way node/swarmnode/chain.py
+    """Samples from the last slice's k most likely tokens.  Written the way node/guminode/chain.py
     does it, including taking the position from len(self.tokens): that stays right with
     speculation because the last slice only ever runs released positions."""
     class TopK(Coordinator):

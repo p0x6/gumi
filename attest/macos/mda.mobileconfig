@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- UNTESTED TEMPLATE. An MDM configuration profile skeleton for (1) provisioning a Managed
-     Device Attestation identity via ACME device-attest-01, and (2) locking the Swarm app in place.
+     Device Attestation identity via ACME device-attest-01, and (2) locking the Gumi app in place.
 
      YOU DO NOT HAND-EDIT THIS FOR A REAL FLEET. Build the equivalent in your MDM's console
      (Iru, Kandji, Jamf, Mosyle, Intune): the ACME payload below is how the device gets a
@@ -24,10 +24,10 @@
 <dict>
   <key>PayloadType</key><string>Configuration</string>
   <key>PayloadVersion</key><integer>1</integer>
-  <key>PayloadIdentifier</key><string>io.swarm.attestation</string>
+  <key>PayloadIdentifier</key><string>io.gumi.attestation</string>
   <key>PayloadUUID</key><string>REPLACE-WITH-A-UUID-0000</string>
-  <key>PayloadDisplayName</key><string>Swarm Device Attestation</string>
-  <key>PayloadDescription</key><string>Provisions a hardware-attested identity and locks the Swarm worker.</string>
+  <key>PayloadDisplayName</key><string>Gumi Device Attestation</string>
+  <key>PayloadDescription</key><string>Provisions a hardware-attested identity and locks the Gumi worker.</string>
   <key>PayloadScope</key><string>System</string>
   <key>PayloadContent</key>
   <array>
@@ -35,10 +35,10 @@
     <!-- 1) ACME device-attest-01 identity (the Managed Device Attestation certificate). -->
     <dict>
       <key>PayloadType</key><string>com.apple.security.acme</string>
-      <key>PayloadIdentifier</key><string>io.swarm.attestation.acme</string>
+      <key>PayloadIdentifier</key><string>io.gumi.attestation.acme</string>
       <key>PayloadUUID</key><string>REPLACE-WITH-A-UUID-0001</string>
       <key>PayloadVersion</key><integer>1</integer>
-      <key>PayloadDisplayName</key><string>Swarm Attestation Identity</string>
+      <key>PayloadDisplayName</key><string>Gumi Attestation Identity</string>
       <!-- REPLACE with your MDM's ACME directory URL. -->
       <key>DirectoryURL</key><string>https://acme.YOURMDM.example.com/directory</string>
       <key>KeySize</key><integer>256</integer>
@@ -56,14 +56,14 @@
 
     <!-- 2) Lock the app in place / keep the Mac supervised and users non-admin. This is a
          skeleton: real keys differ by MDM and by whether you manage the app as a PKG, VPP app or
-         a managed login item. The POINT is that an ordinary user cannot replace the Swarm binary
+         a managed login item. The POINT is that an ordinary user cannot replace the Gumi binary
          or gain admin. REPLACE with your MDM's app-management + restrictions payloads. -->
     <dict>
       <key>PayloadType</key><string>com.apple.applicationaccess</string>
-      <key>PayloadIdentifier</key><string>io.swarm.attestation.restrictions</string>
+      <key>PayloadIdentifier</key><string>io.gumi.attestation.restrictions</string>
       <key>PayloadUUID</key><string>REPLACE-WITH-A-UUID-0002</string>
       <key>PayloadVersion</key><integer>1</integer>
-      <key>PayloadDisplayName</key><string>Swarm Restrictions</string>
+      <key>PayloadDisplayName</key><string>Gumi Restrictions</string>
       <!-- Examples (REPLACE/trim to your policy): disallow the user turning SIP off requires the
            Mac to be in full security at install (an Apple Silicon setting, not an MDM key), and
            keeping users off admin is done via the account-creation / Setup Assistant policy, not

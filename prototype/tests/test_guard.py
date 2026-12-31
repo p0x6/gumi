@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Owner-guard hooks, end to end on Linux: a worker under the guard supervisor
-(swarmchain/supervised.py), the guard driven by its own synthetic traces (../guard/traces.py),
+(gumichain/supervised.py), the guard driven by its own synthetic traces (../guard/traces.py),
 a real chain of worker processes generating tokens, output compared with the single-process
 reference.
 
@@ -22,10 +22,10 @@ import time
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 
-from swarmchain.harness import Fleet, set_net          # noqa: E402
-from swarmchain.coordinator import Coordinator, Cfg    # noqa: E402
-from swarmchain.engine import reference_generate       # noqa: E402
-from swarmchain import wire                            # noqa: E402
+from gumichain.harness import Fleet, set_net          # noqa: E402
+from gumichain.coordinator import Coordinator, Cfg    # noqa: E402
+from gumichain.engine import reference_generate       # noqa: E402
+from gumichain import wire                            # noqa: E402
 
 LAYERS = [(0, 4), (4, 8), (8, 12)]
 GiB = 1024 ** 3
@@ -39,7 +39,7 @@ class Rig:
     """Three slices; the primary of slice `victim` runs under the guard supervisor."""
 
     def __init__(self, trace, sup_args, victim=1, standbys=True, spare=False, guard_cfg=None, **cfg):
-        self.tmp = tempfile.mkdtemp(prefix="swarm-guard-test-")
+        self.tmp = tempfile.mkdtemp(prefix="gumi-guard-test-")
         self.pause_file = os.path.join(self.tmp, "pause")
         self.evlog = os.path.join(self.tmp, "events.jsonl")
         gc = dict(guard_cfg if guard_cfg is not None else FAST, pause_file=self.pause_file,
