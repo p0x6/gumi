@@ -20,6 +20,17 @@ Runs the quick version of every suite with a stand-in model. Separate parts:
 A **virtual Mac** is a set of real processes with real encrypted connections and its own settings folder. Its model, memory
 readings and network faults are pretend.
 
+## What runs on GitHub
+
+| Check | When | What it does |
+|---|---|---|
+| Quick tests, on Linux and macOS | Every pull request | `scripts/dev test`, then a clean install with two virtual Macs |
+| Commit messages, Docs | Every pull request | The rules in CONTRIBUTING.md; the docs build and have no broken links |
+| Mac app builds; Sandbox and owner guard | Every pull request | Things only a Mac can check |
+| Full tests | After a merge, or by hand | Every end-to-end test |
+
+None of them runs the real model: it does not fit on GitHub's machines. That is still tested on real Macs before a release.
+
 ## On a real Mac
 
 `scripts/dev check quick` needs no large download and saves its output in `results/`. `check chat` tries real text through a tiny
