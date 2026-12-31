@@ -1525,6 +1525,39 @@ def fake_mlx_hybrid_multi_turn(c):
 
 
 @test(fast=True)
+def answers_cannot_control_the_terminal(c):
+    """Text from a model or another Mac is shown, never obeyed: no control codes reach the Terminal, on any
+    path, and a request to let the model use tools is refused."""
+    import io
+    from guminode import agent, cli, client, terminal
+    evil = "ok\x1b]52;c;ZXZpbA==\x07\x1b[2J\x1b[1A\rfake\x9b31m\x00\u202egnp.exe\tend\nnext é 日本 👍"
+    safe = terminal.clean(evil)
+    c.ok(safe == "ok\u241b]52;c;ZXZpbA==\u241b[2J\u241b[1Afake31mgnp.exe\tend\nnext é 日本 👍", "control codes are taken out, text stays", safe)
+    c.ok("".join(terminal.clean(ch) for ch in evil) == safe, "the same when the text arrives in pieces")
+    frames = [dict(t="piece", text=evil), dict(t="note", text="reconnecting" + evil), dict(t="piece", text=evil), dict(t="done")]
+    real_req, real_err = client.request, sys.stderr
+    class Tty(io.StringIO):
+        def isatty(self):
+            return True
+    try:
+        for name, out, no_smooth in (("steady", Tty(), False), ("direct", Tty(), True), ("piped", io.StringIO(), True)):
+            client.request = lambda *a, **k: iter([dict(f) for f in frames])
+            sys.stderr = io.StringIO()
+            a = argparse.Namespace(insecure=False, no_smooth=no_smooth, json=False)
+            cli._ask([], {}, a, out)
+            shown = out.getvalue() + sys.stderr.getvalue()
+            c.ok(out.getvalue() == safe + safe and not terminal._BAD.search(shown), "%s chat output is clean" % name, shown)
+    finally:
+        client.request, sys.stderr = real_req, real_err
+    said = io.StringIO()
+    ag = agent.Agent.__new__(agent.Agent)
+    ag.out, ag.tty, ag.line, ag.last_line, ag.plock = said, False, "", "", threading.RLock()
+    ag.say("mac " + evil)
+    ag.show("status " + evil)
+    c.ok(not terminal._BAD.search(said.getvalue()) and "fake" in said.getvalue(), "names and messages from other Macs are clean too")
+
+
+@test(fast=True)
 def planner_unit(c):
     """The planner by itself."""
     from guminode import plan as P

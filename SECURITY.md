@@ -25,6 +25,7 @@ Only the latest version is supported. Nothing here has had an independent securi
 - A removed Mac that can still take part.
 - One conversation's content reaching another.
 - Prompts, answers or token ids being written to disk.
+- A prompt, or a model's answer, that makes any Mac do something other than show text.
 - A member making another Mac run code, open files or connect to addresses it should not.
 - The local control page or API being reachable from another machine or a website.
 

@@ -10,6 +10,7 @@ import time
 
 from . import home
 from .home import fmt_gb
+from .terminal import clean, print
 
 home.add_paths()
 
@@ -605,11 +606,11 @@ def _ask(messages, opts, a, out):
         if t == "piece":
             text.append(h["text"])
             if not smooth:
-                out.write(h["text"])
+                out.write(clean(h["text"]))
                 out.flush()
         elif t == "note":
             quiet = h["text"].startswith("reconnecting")    # in the line, not a paragraph of its own
-            sys.stderr.write((" [%s] " if quiet else "\n[%s]\n") % h["text"])
+            sys.stderr.write((" [%s] " if quiet else "\n[%s]\n") % clean(h["text"]))
             sys.stderr.flush()
         elif t == "error":
             raise client.ClientError(h.get("message") or "the coordinator reported an error")
@@ -644,7 +645,7 @@ def _smoothed(frames, out):
     while True:
         now = time.monotonic()
         for piece in sm.due(now):
-            out.write(piece)
+            out.write(clean(piece))
             out.flush()
         if ended and sm.empty():
             break

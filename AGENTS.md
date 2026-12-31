@@ -53,6 +53,10 @@ Tests use a stand-in model and "virtual Macs" (separate processes on one machine
 6. **Raise `VERSION` in `prototype/gumichain/wire.py`** when old and new versions could no longer
    understand each other.
 
+7. **Model output is never acted on.** Nothing may run, open, evaluate or write to a file what a model wrote, or use it to choose a
+   command, address or path. No built-in tools for the model. Show it only through `terminal.clean()` in a Terminal and as plain text
+   (`textContent`) in a page. The same goes for names and messages from other Macs.
+
 ## Say only what is true
 
 - "Works on a Mac" means someone ran it on a Mac. Otherwise write "tested in simulation".

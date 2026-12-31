@@ -21,6 +21,7 @@ import threading
 import time
 
 from . import home, model as M, netio
+from .terminal import clean
 from .home import fmt_gb
 
 home.add_paths()
@@ -158,6 +159,7 @@ class Agent:
 
     # ---- printing: lines above, one status line that is rewritten
     def say(self, text):
+        text = clean(text)
         self.last_said = text
         with self.plock:
             if self.tty and self.line:
@@ -168,6 +170,7 @@ class Agent:
             self.out.flush()
 
     def show(self, line):
+        line = clean(line)
         with self.plock:
             if self.tty:
                 self.line = line[:max(20, (os.get_terminal_size().columns if self.tty else 200) - 1)]

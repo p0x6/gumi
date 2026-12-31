@@ -4,6 +4,7 @@
 
 - `gumi` is now an installed command: run `./install.sh` once, then `gumi` from any folder. New: `gumi update`, `gumi reset`,
   `gumi info`. The old `./gumi` in the project folder is gone; developer tools are in `scripts/dev`.
+- Control codes in answers, names and messages are no longer passed to the Terminal.
 - Models are kept in `~/.gumi/models`. Move an existing `models` folder there.
 
 ## 0.1-beta3
