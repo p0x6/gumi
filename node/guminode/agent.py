@@ -73,7 +73,7 @@ class Slot(SV.Supervisor):
         self.link = (False, None, "starting")
 
     def start_child(self):
-        cmd = [self.python, "-m", "guminode.worker"] + self.args + ["--ctl-stdin", "--start-unloaded"]
+        cmd = [self.python, "-X", "faulthandler", "-m", "guminode.worker"] + self.args + ["--ctl-stdin", "--start-unloaded"]
         if self.port is not None:           # a restart keeps the port the coordinator knows
             i = cmd.index("--port")
             cmd[i + 1] = str(self.port)
@@ -89,7 +89,13 @@ class Slot(SV.Supervisor):
         # deadlock on a lock another thread held.  The worker arranges its own death-with-parent.)
         errlog.close()
         threading.Thread(target=self._reader, args=(self.child,), daemon=True).start()
-        if not self.ready.wait(60):
+        end = time.time() + 60
+        while not self.ready.wait(0.1) and time.time() < end:
+            code = self.child.poll()
+            if code is not None and not self.ready.wait(0.5):
+                raise RuntimeError("the worker process stopped while starting: %s (see %s/worker-%d.log)" % (
+                    home.how_it_ended(code), self.agent.home.run, self.slot))
+        if not self.ready.is_set():
             raise RuntimeError("the worker process did not start (see %s/worker-%d.log)" % (self.agent.home.run, self.slot))
         self.layers, self.bytes = None, 0
         self.send("pause_intake")           # nothing new until the guard says so

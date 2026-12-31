@@ -21,6 +21,7 @@ import json
 import os
 import platform
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -189,6 +190,16 @@ def sh(cmd, timeout=3.0):
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout
     except Exception:
         return ""
+
+
+def how_it_ended(code):
+    """A process's exit status in words."""
+    if code >= 0:
+        return "exit code %d" % code
+    try:
+        return "killed by " + signal.Signals(-code).name
+    except ValueError:
+        return "killed by signal %d" % -code
 
 
 def rss_bytes(pid=None):

@@ -1556,12 +1556,12 @@ def sandbox_is_checked_and_used(c):
         env = {}
         if not mac:
             log = os.path.join(w.root, "wrapped")
-            leaky, tight = os.path.join(w.root, "leaky"), os.path.join(w.root, "tight")
+            leaky, tight, deadly = (os.path.join(w.root, x) for x in ("leaky", "tight", "deadly"))
             with open(leaky, "w") as f:
                 f.write('#!/bin/sh\nshift 2\nexec "$@"\n')
             with open(tight, "w") as f:
-                f.write('#!/bin/sh\nshift 2\necho "$3 tmp=$TMPDIR" >> "%s"\n'
-                        '[ "$3" = guminode.sandbox ] && { echo "SANDBOX-CHECK []"; exit 0; }\nexec "$@"\n' % log)
+                f.write('#!/bin/sh\nshift 2\necho "$5 tmp=$TMPDIR" >> "%s"\n'
+                        '[ "$5" = guminode.sandbox ] && { echo "SANDBOX-CHECK []"; exit 0; }\nexec "$@"\n' % log)
             os.chmod(leaky, 0o755)
             os.chmod(tight, 0o755)
             p = a.run("up", "--sandbox", GUMI_TEST_SANDBOX=leaky)
@@ -1570,6 +1570,14 @@ def sandbox_is_checked_and_used(c):
                  and "master key" in out, "a sandbox that lets things through is noticed, and nothing starts", out)
             p = a.run("up", "--sandbox")
             c.ok(p.returncode == 6 and "needs macOS" in p.stdout + p.stderr, "elsewhere it says it needs macOS", p.stdout + p.stderr)
+            with open(deadly, "w") as f:                # the check passes, then the model process dies
+                f.write('#!/bin/sh\nshift 2\n[ "$5" = guminode.sandbox ] && { echo "SANDBOX-CHECK []"; exit 0; }\nkill -9 $$\n')
+            os.chmod(deadly, 0o755)
+            t = time.time()
+            p = a.run("up", "--sandbox", GUMI_TEST_SANDBOX=deadly)
+            out = p.stdout + p.stderr
+            c.ok(p.returncode != 0 and time.time() - t < 15 and "stopped while starting: killed by SIGKILL" in out,
+                 "a model process that dies while starting is reported at once, with the reason", out)
             env = dict(GUMI_TEST_SANDBOX=tight)
         a.up("--sandbox", **env)
         w.wait_status(a, serving(1, 1), what="serving in the sandbox")

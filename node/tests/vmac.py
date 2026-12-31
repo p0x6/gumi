@@ -262,6 +262,10 @@ class VMac:
             except OSError:
                 pass
         time.sleep(0.7)
+        if sys.platform == "darwin" and "--sandbox" in self.proc.args:       # what did macOS refuse?
+            r = subprocess.run(["/usr/bin/log", "show", "--last", "2m", "--style", "compact", "--predicate",
+                                'eventMessage CONTAINS "deny" AND sender == "Sandbox"'], capture_output=True, text=True)
+            out.append("---- refused by the sandbox\n" + "\n".join(sorted({l.split("Sandbox:")[-1] for l in r.stdout.splitlines()})[-40:]))
         try:
             with open(os.path.join(self.home, "run", "stacks.log")) as f:
                 out.append("---- agent stacks (children: %s)\n%s" % (kids, f.read()[-6000:]))
