@@ -5,23 +5,23 @@ description: "Invites, members and permissions. All of this is done on the first
 
 | To do this | Run |
 |---|---|
-| Invite another Mac | `./gumi invite` |
-| Let in a Mac that cannot reach this one | `./gumi admit ADDRESS`, using the address it shows |
-| See who is a member | `./gumi devices` |
-| Remove a Mac for good | `./gumi revoke NAME` |
-| Let another Mac chat too | `./gumi role NAME worker,client` |
+| Invite another Mac | `gumi invite` |
+| Let in a Mac that cannot reach this one | `gumi admit ADDRESS`, using the address it shows |
+| See who is a member | `gumi devices` |
+| Remove a Mac for good | `gumi revoke NAME` |
+| Let another Mac chat too | `gumi role NAME worker,client` |
 
 An invite works once and expires after 30 minutes. Send it privately: whoever uses it first is in.
 
 ## If the first Mac is lost
 
-It holds the network's key, so treat the network as compromised. On every other Mac, stop `up` and delete `~/.gumi`.
+It holds the network's key, so treat the network as compromised. On every other Mac, stop `up` and run `gumi reset`.
 Then create a new network with `init` and `join`.
 
 ## Usage
 
 ```bash
-./gumi history --days 7
+gumi history --days 7
 ```
 
 Shows uptime, answers and speeds. Numbers only: see [Privacy](/privacy#what-is-recorded).
@@ -29,7 +29,7 @@ Shows uptime, answers and speeds. Numbers only: see [Privacy](/privacy#what-is-r
 ## The dashboard
 
 ```bash
-./gumi open
+gumi open
 ```
 
 Opens a page on this Mac with its state, the other Macs, a chat box and settings. It cannot be reached from other machines.

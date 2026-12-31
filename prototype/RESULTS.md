@@ -365,7 +365,7 @@ with a real model.
 
 A larger direct-mode sweep (`--direct 1 --no-directed --seeds 8 --first-seed 100`, 128 runs) passed
 128 of 128 on the step-1 build; it was not repeated after the later fixes listed under "Bugs found".
-`./gumi test` itself was not run here (it wants the `.venv` that `setup.sh` makes); the commands
+`scripts/dev test` itself was not run here (it wants the `.venv` that `setup.sh` makes); the commands
 it calls were run directly with the system Python.
 
 New directed checks in `test_invariant.py`:
@@ -422,7 +422,7 @@ still drives relayed mode only); the invariant runs show it recovers, not how fa
 
 Built: `--secure` on worker, `run` and `coord`; all connections over `guminet` mutual TLS;
 device-id binding as described in the README; revoked peers dropped from open connections;
-`mknet` and `examples/cli_demo_secure.sh` (`./gumi demo-secure`). `./gumi demo` was left plain:
+`mknet` and `examples/cli_demo_secure.sh` (`scripts/dev demo-secure`). `scripts/dev demo` was left plain:
 the secure demo needs the `openssl` command and eight enrolments first, and it has not been run on
 macOS (where `openssl` is LibreSSL), so making it the default would put an untested dependency in
 front of the first thing a new user runs.
@@ -566,7 +566,7 @@ Secure mode:
 - Every `pull` opens a new TLS connection (about 2 ms). Not pooled.
 - Reader and writer threads share one TLS socket per connection. That is common practice with
   Python's `ssl` but one close race was found (above).
-- Not run on macOS / LibreSSL, not run across machines. `./gumi demo` is still plain.
+- Not run on macOS / LibreSSL, not run across machines. `scripts/dev demo` is still plain.
 
 Backup coordinator:
 - **One backup, one fail-over.** After taking over, the new coordinator has no backup and does not

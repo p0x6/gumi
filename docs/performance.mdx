@@ -16,7 +16,7 @@ All numbers on this page come from two real Macs unless marked otherwise: an M5 
 **One Mac is faster when the model fits.** Splitting is for models that do not.
 
 The four-conversation figure is tokens delivered divided by time, over the undisturbed part of a 500-run test.
-`./gumi bench` currently prints a higher "together" figure, because it adds up each conversation's own speed.
+`gumi bench` currently prints a higher "together" figure, because it adds up each conversation's own speed.
 
 ## Where the time goes
 
@@ -39,7 +39,7 @@ up on either Mac, ordinary Wi-Fi stalls.
 It can be up even when AirDrop is switched off. To have it turned off while the Mac is helping:
 
 ```bash
-./gumi awdl-helper install
+gumi awdl-helper install
 ```
 
 It asks for your password and shows what it will do first. AirDrop, AirPlay, Handoff, Universal Clipboard, Universal
@@ -54,8 +54,8 @@ During part of the 500-run test, the owner was training another model on the M5 
 ## Measure yours
 
 ```bash
-./gumi bench
-./gumi bench --conversations 1,2,4
+gumi bench
+gumi bench --conversations 1,2,4
 ```
 
 It saves numbers only, in `~/gumi-results`. Please share them with the "Report from a real Mac" form.

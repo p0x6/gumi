@@ -6,7 +6,7 @@ Code: `guminode/health.py` (the judge), `chain.py` (what a conversation does), `
 
 ## Before
 
-(As of commit eb7a9b8. `./gumi up --old-timeouts` still behaves this way.)
+(As of commit eb7a9b8. `gumi up --old-timeouts` still behaves this way.)
 
 **Who watches whom.** Only the coordinator watches. There were two independent clocks:
 
@@ -107,7 +107,7 @@ holds nothing.
 
 - `probe_observe` = 1: the checks run (every `probe_s`, or every 15 s) and nothing is ever done about
   them. Every one is written to `~/.gumi/run/engine-check.log` on the first Mac with how long it
-  took, and what would have been done; the numbers are also in `./gumi health --json`
+  took, and what would have been done; the numbers are also in `gumi health --json`
   (`engine_check`). Start with this.
 - `probe_s` = 15 (and `probe_observe` 0): the same, and a stuck worker is told to exit; its node starts another.
 
@@ -133,7 +133,7 @@ over the standing link, and never with `--insecure`.
 ### Settings
 
 `"health": {"grace_s": 20}` in `~/.gumi/settings.json` on the first Mac, or `GUMI_HEALTH_GRACE_S=20`.
-Read when `up` starts. `./gumi up --old-timeouts` (or `GUMI_OLD_TIMEOUTS=1`, or
+Read when `up` starts. `gumi up --old-timeouts` (or `GUMI_OLD_TIMEOUTS=1`, or
 `"old_timeouts": true`) switches all of it off. A value that makes no sense (zero, negative, not a
 number, a lower bound above its upper bound) is not used, and `up` says so; 0 is allowed for
 `probe_s`, `probe_observe` and `rejoin_wait_s`.
@@ -159,15 +159,15 @@ AWDL on; a token step is about 35 ms.
 
 ### What you can look at
 
-`./gumi health` (state, last heard, jitter, limits, layouts rebuilt), the `health` column of
-`./gumi status`, the dashboard's Network tab, `nodes[].health` in the control API.
+`gumi health` (state, last heard, jitter, limits, layouts rebuilt), the `health` column of
+`gumi status`, the dashboard's Network tab, `nodes[].health` in the control API.
 
 History: one `blip` record per incident and Mac: device id, start, `duration_s`, `deepest`, `cause`,
 `outcome` (`resumed`, `failed_over`, `replanned`, or `gone`: it went and nothing had to be or could
 be done), `tokens_replayed` (positions computed again anywhere, also by a spare that got ready and
 was not needed). A Mac whose standing link was fine but whose connection for a conversation could not
 be brought back is recorded as `gone`, `replanned` too. No text, no addresses. `--no-history` switches it off with the rest.
-`./gumi history` sums them up under "Short interruptions".
+`gumi history` sums them up under "Short interruptions".
 
 ## What is NOT proven, or not covered
 

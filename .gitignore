@@ -47,3 +47,7 @@ cdk.out/
 *.swp
 *.zip
 *.tar.gz
+
+# Packages
+/build/
+*.egg-info/

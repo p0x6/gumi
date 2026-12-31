@@ -5,7 +5,7 @@
 # Nothing is installed outside this folder.
 set -euo pipefail
 cd "$(dirname "$0")"
-chmod +x gumi setup.sh 2>/dev/null || true
+chmod +x scripts/dev setup.sh 2>/dev/null || true
 
 packages=(numpy)
 if [[ "$(uname -s)" == "Darwin" && "$(uname -m)" == "arm64" ]]; then
@@ -118,5 +118,6 @@ for name in ("numpy", "mlx_lm"):
             raise
 EOF
 echo
-echo "Ready. Try:  ./gumi demo      (a chain of processes surviving a kill)"
-echo "             ./gumi           (every command)"
+echo "Ready. Try:  scripts/dev demo      (a chain of processes surviving a kill)"
+echo "             scripts/dev help      (every developer command)"
+echo "             scripts/dev up        (gumi, with the code in this folder)"

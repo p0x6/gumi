@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gumi"
+description = "Run an open-weight model that is too big for one Mac, on the spare memory of several"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dynamic = ["version"]
+dependencies = [
+  "numpy>=1.26",
+  # The engine is written against this mlx-lm; a new minor version needs `scripts/dev check model` first.
+  "mlx-lm>=0.32.2,<0.33; sys_platform == 'darwin' and platform_machine == 'arm64'",
+  "huggingface_hub>=0.30; sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
+
+[project.scripts]
+gumi = "guminode.cli:main"
+
+[tool.setuptools]
+packages = ["guminode", "gumichain", "guminet", "guard", "kit"]
+
+[tool.setuptools.dynamic]
+version = { attr = "guminode.VERSION" }
+
+[tool.setuptools.package-dir]
+guminode = "node/guminode"
+gumichain = "prototype/gumichain"
+guminet = "join/guminet"
+guard = "guard"
+kit = "kit"
+
+[tool.setuptools.package-data]
+guminode = ["dashboard.html"]
+guard = ["com.gumi.awdl-helper.plist"]

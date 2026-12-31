@@ -1,4 +1,4 @@
-"""The coordinator service: runs inside `./gumi up` on the Mac that created the network.
+"""The coordinator service: runs inside `gumi up` on the Mac that created the network.
 
     links      one standing connection per worker process of every Mac (whoever opened it)
     planner    lays the model out over the Macs that are there, and again when that changes
@@ -1395,7 +1395,7 @@ class Service:
             if ok_model and info.get("model_fp") != self.model["fp"]:
                 ok_model, why = False, "has different model files than the coordinator (%s)" % info.get("model_id")
             elif not ok_model:
-                why = "model files not complete: %s (run ./gumi get-model there)" % (info.get("model_why") or "missing")
+                why = "model files not complete: %s (run gumi get-model there)" % (info.get("model_why") or "missing")
                 # with no files at all it could still fetch the ones a plan gives it
                 could = self.manifest is not None and info.get("model_fp") in (None, self.model["fp"])
             stage = g.get("stage", 3)
@@ -1573,7 +1573,7 @@ class Service:
         lines = []
         for d, n in prop["needs"].items():
             if n["missing_files"]:
-                lines.append("  %s needs %d more weight file%s for layers %d–%d: %s. On that Mac: ./gumi get-model --for-plan" % (
+                lines.append("  %s needs %d more weight file%s for layers %d–%d: %s. On that Mac: gumi get-model --for-plan" % (
                     n["name"], len(n["missing_files"]), "" if len(n["missing_files"]) == 1 else "s", n["layers"][0],
                     n["layers"][1], fmt_gb(n["missing_bytes"])))
         return ("\n" + "\n".join(lines)) if lines else ""
@@ -2381,10 +2381,10 @@ class Service:
             stage = g.get("stage", 3)
             need = ((self.proposal or {}).get("needs") or {}).get(device) if co is None else None
             if need and need["missing_files"]:
-                warn.append("needs %s of weight files for layers %d–%d (./gumi get-model --for-plan there)" % (
+                warn.append("needs %s of weight files for layers %d–%d (gumi get-model --for-plan there)" % (
                     fmt_gb(need["missing_bytes"]), need["layers"][0], need["layers"][1]))
             elif not info.get("has_model"):
-                warn.append("model files not complete (run ./gumi get-model there)")
+                warn.append("model files not complete (run gumi get-model there)")
             elif info.get("model_fp") != self.model["fp"]:
                 warn.append("different model files than the coordinator")
             if info.get("awdl_up") and not info.get("awdl_helper"):

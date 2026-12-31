@@ -23,7 +23,7 @@ It does not yet notice when you need the graphics chip, for example for video wo
 It offers part of what is free, never a share of the total. To set the limit yourself:
 
 ```bash
-./gumi up --budget-gb 12
+gumi up --budget-gb 12
 ```
 
 ## Pause it
@@ -37,13 +37,13 @@ Ctrl-C in the `up` window stops it completely.
 
 ## Remove it
 
-Stop it, then delete the project folder and `~/.gumi`. If you installed the AirDrop helper, first run
-`./gumi awdl-helper uninstall`.
+Stop it, run `uv tool uninstall gumi`, then delete `~/.gumi`. If you installed the AirDrop helper, first run
+`gumi awdl-helper uninstall`.
 
 ## Run without the guard
 
 ```bash
-./gumi up --no-guard --budget-gb 12
+gumi up --no-guard --budget-gb 12
 ```
 
 The Mac then keeps helping whatever you are doing. Use it for testing, or on a Mac nobody works on.

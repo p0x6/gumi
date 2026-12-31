@@ -18,7 +18,7 @@ body:
   - type: textarea
     id: status
     attributes:
-      label: Output of ./gumi status
+      label: Output of gumi status
       description: It contains your Macs' names and local addresses. Remove them if you prefer.
       render: text
   - type: input

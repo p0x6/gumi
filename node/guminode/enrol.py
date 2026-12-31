@@ -6,7 +6,7 @@ adds what the beta needs around that:
 
   * the invite also carries every address of the first Mac, its two ports and the model name;
   * `join` tries each address; if none answers (the first Mac's firewall blocks incoming
-    connections) the joiner LISTENS instead and the first Mac dials it (`./gumi admit`).
+    connections) the joiner LISTENS instead and the first Mac dials it (`gumi admit`).
     The enrolment protocol and all its checks are unchanged: only who opens the TCP
     connection differs.  The joiner still verifies the CA against the fingerprint in the
     invite and the founder's proof of the invite secret before it accepts anything.
@@ -42,7 +42,7 @@ def decode_invite(text):
     text = "".join(str(text).split())
     if not text.startswith(PREFIX):
         raise EnrolError("that is not a group invite (it should start with %s). Copy the whole line that "
-                         "`./gumi init` or `./gumi invite` printed." % PREFIX)
+                         "`gumi init` or `gumi invite` printed." % PREFIX)
     try:
         raw = text[len(PREFIX):]
         d = json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
@@ -56,7 +56,7 @@ def decode_invite(text):
 def init(hm, name=None, network=None, model=None, node_port=None, enrol_port=None, cert_days=None):
     enroll, founder, store, errors = _sn()
     if hm.node():
-        raise EnrolError("this Mac is already set up (%s). To start again, delete that folder." % hm.dir)
+        raise EnrolError("this Mac is already set up (%s). To start again, run `gumi reset` first." % hm.dir)
     name = store.clean_name(name or home.default_name())
     import secrets
     network = network or "gumi-" + secrets.token_hex(2)
@@ -81,7 +81,7 @@ def new_invite(hm, ttl=DEFAULT_TTL):
     enroll, founder, store, errors = _sn()
     node = hm.node()
     if not node or node.get("role") != "coordinator":
-        raise EnrolError("only the Mac that ran `./gumi init` can invite others")
+        raise EnrolError("only the Mac that ran `gumi init` can invite others")
     up = hm.running() or {}
     addrs = home.local_addresses()
     ep = up.get("enrol_port") or node["enrol_port"]
@@ -103,12 +103,12 @@ def start_founder_service(net, port, log=None):
 
 
 def admit(hm, address, log=None, timeout=20.0):
-    """First Mac: dial a joiner that is waiting in `./gumi join` and enrol it.  Returns the new
+    """First Mac: dial a joiner that is waiting in `gumi join` and enrol it.  Returns the new
     device id."""
     enroll, founder, store, errors = _sn()
     node = hm.node()
     if not node or node.get("role") != "coordinator":
-        raise EnrolError("only the Mac that ran `./gumi init` can admit others")
+        raise EnrolError("only the Mac that ran `gumi init` can admit others")
     try:
         host, port = home.hostport(address, home.DEFAULT_NODE_PORT)
     except ValueError as e:
@@ -133,7 +133,7 @@ def admit(hm, address, log=None, timeout=20.0):
                 time.sleep(0.2)
                 continue
             raise EnrolError(
-                "cannot connect to %s:%d (%s).\nIs `./gumi join` still waiting on that Mac, and is this the "
+                "cannot connect to %s:%d (%s).\nIs `gumi join` still waiting on that Mac, and is this the "
                 "address it printed? If that Mac's firewall blocks incoming connections too, neither Mac can "
                 "reach the other: allow incoming connections for Python on ONE of them (System Settings > "
                 "Network > Firewall) and try again." % (host, port, e))
@@ -141,7 +141,7 @@ def admit(hm, address, log=None, timeout=20.0):
         svc.serve_dialled(conn, (host, port))
     if not got:
         raise EnrolError("the Mac at %s:%d answered but did not enrol (%s). Is the invite it was given still "
-                         "valid? Make a new one with ./gumi invite." % (host, port, err or "no enrolment request"))
+                         "valid? Make a new one with gumi invite." % (host, port, err or "no enrolment request"))
     dev = got[0]
     name = (svc.founder.devices().get(dev) or {}).get("name")
     hm.note_peer(dev, "%s:%d" % (host, port), name=name, enrolled=int(time.time()))
@@ -164,10 +164,10 @@ def join(hm, invite_text, name=None, model=None, node_port=None, listen=False, w
     (fallback=False: raises Unreachable instead, so the caller can decide)."""
     enroll, founder, store, errors = _sn()
     if hm.node():
-        raise EnrolError("this Mac is already set up (%s). To join another network, delete that folder first." % hm.dir)
+        raise EnrolError("this Mac is already set up (%s). To join another network, run `gumi reset` first." % hm.dir)
     d = decode_invite(invite_text)
     if d.get("exp") and time.time() > d["exp"]:
-        raise EnrolError("this invite has expired. On the first Mac run `./gumi invite` for a fresh one.")
+        raise EnrolError("this invite has expired. On the first Mac run `gumi invite` for a fresh one.")
     name = store.clean_name(name or home.default_name())
     node_port = node_port or home.pick_port(home.DEFAULT_NODE_PORT)
     hm.ensure()
@@ -221,7 +221,7 @@ def _join_listening(hm, d, name, node_port, wait_s, say, enroll, errors):
     say("")
     say("On the first Mac%s, run:" % (" (%s)" % d["name"] if d.get("name") else ""))
     say("")
-    say("    ./gumi admit %s:%d" % (mine[0], port))
+    say("    gumi admit %s:%d" % (mine[0], port))
     say("")
     if len(mine) > 1:
         say("(if that address does not work, this Mac also has: %s)" % ", ".join(mine[1:]))
@@ -243,7 +243,7 @@ def _join_listening(hm, d, name, node_port, wait_s, say, enroll, errors):
             except errors.Rejected as e:
                 if "already been used" in str(e) or "expired" in str(e) or "unknown invite" in str(e):
                     raise EnrolError("the first Mac refused the invite: %s. Make a new one there with "
-                                     "./gumi invite." % e)
+                                     "gumi invite." % e)
                 last = e                                     # a stray connection: keep waiting
             except errors.GuminetError as e:
                 last = e

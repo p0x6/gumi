@@ -10,7 +10,7 @@ Rules:
   - text is shown slightly slower than it arrives while the reserve is below its target and
     faster when it is above, so the delay never grows beyond about 1.5 x the target;
   - when the answer ends, what is left is shown within `max_end_delay` (150 ms), however much;
-  - off: Smoother(enabled=False) passes everything through at once (`./gumi chat --no-smooth`).
+  - off: Smoother(enabled=False) passes everything through at once (`gumi chat --no-smooth`).
 
 The same rule is written again in dashboard.html (function Smoother) for the chat pane.
 `simulate` runs it on a virtual clock: that is how the numbers in BETA.md were measured.

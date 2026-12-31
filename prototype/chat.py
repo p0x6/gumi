@@ -113,7 +113,7 @@ def make_cuts(n_layers, slices, cuts=None):
 # =========================================================================== workers
 class Remote:
     """A worker already running on another machine (started there with
-    `./gumi serve-slice`).  This side only knows its address."""
+    `scripts/dev serve-slice`).  This side only knows its address."""
     standby = False
 
     def __init__(self, addr, layers, standby=False):
@@ -143,7 +143,7 @@ def check_reachable(addr, layers, timeout=5.0):
     except OSError as ex:
         raise SystemExit(
             "cannot reach the worker for layers %d:%d at %s:%d (%s).\n"
-            "  Is `./gumi serve-slice` still running on that Mac, and does it show this address and port?\n"
+            "  Is `scripts/dev serve-slice` still running on that Mac, and does it show this address and port?\n"
             "  Does that Mac's firewall allow incoming connections (System Settings > Network > Firewall)?\n"
             "  Are both Macs on the same network, and does the network let devices talk to each other?"
             % (layers[0], layers[1], addr[0], addr[1], ex))
@@ -1438,9 +1438,9 @@ def main(argv=None):
     ap.add_argument("--cuts", default=None, help="explicit layer boundaries, e.g. 8,16 (instead of --slices)")
     ap.add_argument("--standbys", default="auto", help="all | none | auto | comma list of slice indexes that get a standby")
     ap.add_argument("--remote", action="append", default=[], metavar="SLICE=HOST:PORT",
-                    help="this slice's worker is already running on another Mac (./gumi serve-slice there); repeatable")
+                    help="this slice's worker is already running on another Mac (scripts/dev serve-slice there); repeatable")
     ap.add_argument("--remote-standby", action="append", default=[], metavar="SLICE=HOST:PORT",
-                    help="a standby for this slice is running on another Mac (./gumi serve-slice --standby there); repeatable")
+                    help="a standby for this slice is running on another Mac (scripts/dev serve-slice --standby there); repeatable")
     ap.add_argument("--serve-slice", type=int, default=None, metavar="INDEX",
                     help="do not chat: serve slice INDEX of --slices for a chat started on another Mac")
     ap.add_argument("--port", type=int, default=7001, help="--serve-slice: port to listen on")
@@ -1486,7 +1486,7 @@ def main(argv=None):
     if a.engine == "standin" and a.model is None:
         a.model = "standin:layers=12,d=32,heads=4,vocab=512,mlp=64,seed=0"
     if a.model is None:
-        ap.error("no model: pass --model, or set SMOKE_MODEL / TARGET_MODEL (./gumi does)")
+        ap.error("no model: pass --model, or set SMOKE_MODEL / TARGET_MODEL (gumi does)")
     if a.diagnose:
         return cmd_diagnose(a)
     if a.serve_slice is not None:

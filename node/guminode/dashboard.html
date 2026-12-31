@@ -64,7 +64,7 @@ pre.code { background:var(--bar); padding:8px 10px; border-radius:8px; white-spa
 <main>
 <div id="notoken" class="card hide">
   <p class="state">This page needs its key</p>
-  <p>Open it from the Gumi app, or run <code>./gumi open</code> in Terminal. (The address must end in <code>#token=...</code>.)</p>
+  <p>Open it from the Gumi app, or run <code>gumi open</code> in Terminal. (The address must end in <code>#token=...</code>.)</p>
 </div>
 
 <section id="tab-home">
@@ -129,7 +129,7 @@ pre.code { background:var(--bar); padding:8px 10px; border-radius:8px; white-spa
     <div id="coord-only">
       <div class="row"><button class="b" id="btn-invite">Invite a Mac</button></div>
       <div id="invite-out" class="hide">
-        <p class="small mute">On the other Mac, choose "Join with an invite" and paste this (or run <code>./gumi join</code> with it). It works once, for 30 minutes. Send it privately: whoever uses it first is in.</p>
+        <p class="small mute">On the other Mac, choose "Join with an invite" and paste this (or run <code>gumi join</code> with it). It works once, for 30 minutes. Send it privately: whoever uses it first is in.</p>
         <pre class="code" id="invite-text"></pre>
         <button class="b quiet" id="btn-copy">Copy</button>
       </div>
@@ -163,7 +163,7 @@ pre.code { background:var(--bar); padding:8px 10px; border-radius:8px; white-spa
     <div class="set"><label><input type="checkbox" id="s-ac"> Only while plugged in</label>
       <p>Off: this Mac also serves on battery (above 50%), which drains it quickly.</p></div>
     <div class="set"><label><input type="checkbox" id="s-awdl"> Turn AWDL off while serving over Wi-Fi</label>
-      <p>Roughly doubles the group's speed over Wi-Fi. It turns off AirDrop, AirPlay, Handoff and Universal Control on this Mac while it is serving over Wi-Fi, and needs the helper installed once (<code>./gumi awdl-helper install</code>). Off: those keep working and the group is slower.</p></div>
+      <p>Roughly doubles the group's speed over Wi-Fi. It turns off AirDrop, AirPlay, Handoff and Universal Control on this Mac while it is serving over Wi-Fi, and needs the helper installed once (<code>gumi awdl-helper install</code>). Off: those keep working and the group is slower.</p></div>
     <div class="set"><label>Quiet hours (this Mac serves nothing)</label>
       <div class="row"><input type="number" id="s-q0" min="0" max="24" placeholder="from, hour 0-24" style="flex:1"><input type="number" id="s-q1" min="0" max="24" placeholder="to" style="flex:1"></div>
       <p>For example 9 to 17 keeps the Mac to yourself during the working day. Leave both empty for none.</p></div>

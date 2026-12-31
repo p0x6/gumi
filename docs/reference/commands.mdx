@@ -3,24 +3,23 @@ title: "Commands"
 description: "The everyday ones. Add --help to any of them for every option."
 ---
 
-Run these from the project folder. `./gumi` alone lists everything, including tests and experiments.
+`gumi` alone lists them all.
 
 ## Set up
 
 | Command | What it does |
 |---|---|
-| `./setup.sh` | Makes the private Python environment |
-| `./gumi get-model` | Downloads the model. `--for-plan` fetches only this Mac's share; `--dry-run` only says what it would fetch |
-| `./gumi init` | First Mac: creates the network and prints an invite |
-| `./gumi join INVITE` | Other Macs: joins it |
+| `gumi get-model` | Downloads the model. `--for-plan` fetches only this Mac's share; `--dry-run` only says what it would fetch |
+| `gumi init` | First Mac: creates the network and prints an invite |
+| `gumi join INVITE` | Other Macs: joins it |
 
 ## Run
 
 | Command | What it does |
 |---|---|
-| `./gumi up` | Starts this Mac. Ctrl-C stops it |
-| `./gumi chat` | Chats. Add a question in quotes for a single answer |
-| `./gumi open` | Opens the dashboard |
+| `gumi up` | Starts this Mac. Ctrl-C stops it |
+| `gumi chat` | Chats. Add a question in quotes for a single answer |
+| `gumi open` | Opens the dashboard |
 
 Useful options for `up`:
 
@@ -38,24 +37,33 @@ Useful options for `up`:
 
 Useful options for `chat`: `--system TEXT`, `--think`, `--temperature N`, `--max-tokens N`, `--session NAME`.
 
+## Look after it
+
+| Command | What it does |
+|---|---|
+| `gumi update` | Gets the newest version. Stop `gumi up` first, and update every Mac |
+| `gumi reset` | Leaves the network: deletes this Mac's identity, settings and history. Models stay |
+| `gumi --version` | Which version this is |
+
+To remove Gumi: `uv tool uninstall gumi`, then delete `~/.gumi`.
+
 ## Look
 
 | Command | What it does |
 |---|---|
-| `./gumi status` | Every Mac: layers, memory, link, warnings. `--json` for programs |
-| `./gumi health` | How sure it is that each Mac is there |
-| `./gumi history` | Uptime, answers and speed over time |
-| `./gumi bench` | Measures speed with fixed prompts |
-| `./gumi info` | This Mac's chip, memory and addresses |
-| `./gumi check` | Checks this Mac. `quick`, `chat`, `model` or `speed` |
+| `gumi status` | Every Mac: layers, memory, link, warnings. `--json` for programs |
+| `gumi health` | How sure it is that each Mac is there |
+| `gumi history` | Uptime, answers and speed over time |
+| `gumi bench` | Measures speed with fixed prompts |
+| `gumi info` | This Mac's chip, memory and addresses |
 
 ## Manage
 
 | Command | What it does |
 |---|---|
-| `./gumi invite` | A new invite |
-| `./gumi admit ADDRESS` | Lets in a Mac that is waiting to join |
-| `./gumi devices` | Lists members |
-| `./gumi revoke NAME` | Removes one for good |
-| `./gumi role NAME worker,client` | Lets that Mac chat |
-| `./gumi awdl-helper install` | Turns AirDrop's radio off while this Mac helps. Also `uninstall` and `status` |
+| `gumi invite` | A new invite |
+| `gumi admit ADDRESS` | Lets in a Mac that is waiting to join |
+| `gumi devices` | Lists members |
+| `gumi revoke NAME` | Removes one for good |
+| `gumi role NAME worker,client` | Lets that Mac chat |
+| `gumi awdl-helper install` | Turns AirDrop's radio off while this Mac helps. Also `uninstall` and `status` |

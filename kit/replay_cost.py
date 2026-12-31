@@ -12,7 +12,7 @@ It measures the WHOLE model. A slice holding a fraction of the layers costs
 that fraction of every time and size printed; the ratios stay the same.
 
 NOT YET RUN ON A MAC: written against the mlx-lm API. Try it first with a
-small model (./gumi smoke).
+small model (scripts/dev smoke).
 """
 import argparse
 import json

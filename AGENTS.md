@@ -10,11 +10,12 @@ One language model, split by layers across several Macs. Python, with a Swift ma
 
 ```bash
 ./setup.sh                                  # private Python environment in .venv
-./gumi test                                # everything that runs without a Mac or a model
+scripts/dev test                                # everything that runs without a Mac or a model
 python3 node/tests/run_tests.py --fast      # the product, about 2.5 minutes
 python3 node/tests/run_tests.py             # all of it, 15 minutes or more
 python3 node/tests/run_tests.py --list      # names; run one with --only NAME
 python3 guard/tests/run_tests.py            # the owner guard, seconds
+scripts/test-install.sh                     # installs gumi like a user would and runs two "Macs"
 cd docs && npx mint validate                # the documentation site
 ```
 
@@ -25,7 +26,8 @@ Tests use a stand-in model and "virtual Macs" (separate processes on one machine
 
 | To change | Look in |
 |---|---|
-| Commands and their options | `gumi` (launcher), `node/guminode/cli.py` |
+| The `gumi` command | `node/guminode/cli.py`, `pyproject.toml`, `install.sh` |
+| Developer commands | `scripts/dev` |
 | Which Mac gets which layers | `node/guminode/plan.py` (pure functions) |
 | Building, rebuilding, conversations | `node/guminode/service.py` |
 | Is a Mac gone? | `node/guminode/health.py`, `chain.py`, `node/HEALTH.md` |

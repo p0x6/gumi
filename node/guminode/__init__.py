@@ -1,4 +1,4 @@
-"""guminode: the beta product layer.  `./gumi init | join | up | chat | status ...`
+"""guminode: the beta product layer.  `gumi init | join | up | chat | status ...`
 
 Built on the pieces that already exist in this bundle and changes none of their behaviour:
   prototype/gumichain   the chain (Coordinator, Worker, text path, owner-guard supervisor)

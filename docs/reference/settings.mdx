@@ -7,8 +7,7 @@ description: "Where things live, and the switches worth knowing."
 
 | Place | What is there |
 |---|---|
-| `models/` in the project folder | Downloaded models |
-| `models.env` | Which model is the default |
+| `~/.gumi/models` | Downloaded models |
 | `~/.gumi` | This Mac's identity, keys and settings. **Never share it** |
 | `~/.gumi/history` | Usage numbers, on the first Mac |
 | `~/.gumi/guard.json` | Your own limits for the owner guard |
@@ -31,6 +30,8 @@ If one is taken, the next free one is normally used.
 | Variable | Meaning |
 |---|---|
 | `GUMI_HOME` | Use another folder than `~/.gumi` |
+| `GUMI_MODELS` | Keep models somewhere else, for example on an external disk |
+| `GUMI_DEFAULT_MODEL` | The model used when none is named |
 | `GUMI_API_KEY` | Same as `--api-key` |
 | `GUMI_HISTORY=0` | Record no usage numbers |
 | `GUMI_OFFLINE=1` | Never use the internet |

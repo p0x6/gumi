@@ -3,13 +3,13 @@ title: "Models"
 description: "Download, choose and store them."
 ---
 
-Models are not part of the project. They are downloaded from Hugging Face into `models/`, which git ignores, and each has its
+Models are not part of the project. They are downloaded from Hugging Face into `~/.gumi/models`, and each has its
 own license.
 
 ## Get the default model
 
 ```bash
-./gumi get-model
+gumi get-model
 ```
 
 About 23 GB. It says the size and asks first, resumes if interrupted, and checks every file.
@@ -19,31 +19,31 @@ About 23 GB. It says the size and asks first, resumes if interrupted, and checks
 A Mac that is not the first one only needs the files for its own layers. While `up` is running on it:
 
 ```bash
-./gumi get-model --for-plan
+gumi get-model --for-plan
 ```
 
-Add `--dry-run` to see the size without downloading. Or copy the `models` folder from another Mac.
+Add `--dry-run` to see the size without downloading. Or copy `~/.gumi/models` from another Mac.
 
 ## Use another model
 
 ```bash
-./gumi get-model mlx-community/SOME-MODEL-4bit
-./gumi init --model mlx-community/SOME-MODEL-4bit
+gumi get-model mlx-community/SOME-MODEL-4bit
+gumi init --model mlx-community/SOME-MODEL-4bit
 ```
 
-The model is chosen when the network is created, and every Mac must have the same files. To change the default, edit
-`TARGET_MODEL` in `models.env`.
+The model is chosen when the network is created, and every Mac must have the same files. To change the default,
+set `GUMI_DEFAULT_MODEL`.
 
 It must be an MLX build from the Qwen 3.5 or 3.6 families, or a plain Qwen 2 or 3 model. Only the default has been tested at full size.
 
 ## Check it
 
 ```bash
-./gumi check model
+scripts/dev check model
 ```
 
-Compares the model's output when split with its output when whole. It needs the whole model and about 25 GB of free memory.
+From a clone of the repository. Compares the model's output when split with its output when whole. It needs the whole model and about 25 GB of free memory.
 
 ## Work offline
 
-Once downloaded, `GUMI_OFFLINE=1 ./gumi up` never uses the internet.
+Once downloaded, `GUMI_OFFLINE=1 gumi up` never uses the internet.

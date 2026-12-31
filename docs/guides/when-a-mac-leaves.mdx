@@ -17,7 +17,7 @@ The behaviour on this page has been tested in simulation. Tests on real Macs are
 | Someone presses Ctrl-C, or their Mac needs its memory back | It says goodbye and hands over at once. |
 | Another Mac has a spare copy of the layers | It takes over after about 3 seconds. |
 | The Mac comes back | It is taken in again automatically. |
-| **The first Mac stops** | **Everything stops.** Run `./gumi up` there again and the others reconnect. |
+| **The first Mac stops** | **Everything stops.** Run `gumi up` there again and the others reconnect. |
 
 An answer is never continued from wrong or missing data. If it cannot be continued correctly, it stops.
 
@@ -28,13 +28,13 @@ seconds of silence, depending on how steady its connection normally is. A refuse
 stopped, so that Mac counts as gone at once. A Mac likely to leave, for example on battery, is given less time.
 
 ```bash
-./gumi health
+gumi health
 ```
 
 ## Go back to the simple rule
 
 ```bash
-./gumi up --old-timeouts
+gumi up --old-timeouts
 ```
 
 Use this on the first Mac. Any Mac that is silent for a few seconds then counts as gone.

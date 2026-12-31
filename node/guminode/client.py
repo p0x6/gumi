@@ -1,4 +1,4 @@
-"""Client side of the coordinator's node port: used by `./gumi chat` and `./gumi status`."""
+"""Client side of the coordinator's node port: used by `gumi chat` and `gumi status`."""
 import os
 import time
 
@@ -37,7 +37,7 @@ def connect(hm=None, insecure=None, timeout=3.0):
         except OSError as e:
             raise ClientError("cannot reach %s:%d: %s" % (host, port, e))
     if node is None:
-        raise ClientError("this Mac is not part of a group yet (./gumi init on the first Mac, ./gumi join on the others)")
+        raise ClientError("this Mac is not part of a group yet (gumi init on the first Mac, gumi join on the others)")
     from gumichain.secure import Sec
     try:
         sec = Sec(hm.net_home, node["network"])
@@ -52,8 +52,8 @@ def connect(hm=None, insecure=None, timeout=3.0):
         except Exception as e:
             errs.append("%s:%s (%s)" % (addr[0], addr[1], str(e) or type(e).__name__))
     if node.get("role") == "coordinator":
-        raise ClientError("the group is not running on this Mac. Start it with: ./gumi up\n  tried " + ", ".join(errs))
-    raise ClientError("cannot reach the coordinator (%s).\nIs `./gumi up` running there? If its firewall blocks "
+        raise ClientError("the group is not running on this Mac. Start it with: gumi up\n  tried " + ", ".join(errs))
+    raise ClientError("cannot reach the coordinator (%s).\nIs `gumi up` running there? If its firewall blocks "
                       "incoming connections, use chat and the HTTP endpoint on that Mac instead." % ", ".join(errs))
 
 

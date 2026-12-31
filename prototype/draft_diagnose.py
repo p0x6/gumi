@@ -219,7 +219,7 @@ def main():
     ap.add_argument("--out", default=None, help="where to write the json (default ~/gumi-results)")
     a = ap.parse_args()
     if not a.model:
-        ap.error("no model: pass --model <folder>, or set TARGET_MODEL (./gumi does)")
+        ap.error("no model: pass --model <folder>, or set TARGET_MODEL (gumi does)")
     model_dir = a.model
     if not os.path.isdir(model_dir):
         from gumichain.text import resolve_model_dir

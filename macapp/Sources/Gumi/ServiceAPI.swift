@@ -31,7 +31,8 @@ struct ServiceStatus: Sendable {
 }
 
 enum Contract {
-    static let launcherName: String = "gumi"
+    /// Runs `gumi` with the code in the project folder. (Later: the installed `gumi` command.)
+    static let launcherName: String = "scripts/dev"
     static let launchArguments: [String] = ["app-serve", "--foreground"]
     static let controlLinePrefix: String = "CONTROL "
     static let tokenHeader: String = "X-Gumi-Token"

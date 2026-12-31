@@ -1,9 +1,9 @@
 """Getting model files: the whole model, or only the shards a Mac's layers are in.
 
-    ./gumi get-model                      the whole model named in models.env
-    ./gumi get-model --for-layers 21:40   only the shards holding layers 21..39 (+ the small files)
-    ./gumi get-model --for-plan           what the coordinator's plan would give this Mac
-    ./gumi get-model ... --dry-run        say what would be fetched, fetch nothing
+    gumi get-model                      the whole model
+    gumi get-model --for-layers 21:40   only the shards holding layers 21..39 (+ the small files)
+    gumi get-model --for-plan           what the coordinator's plan would give this Mac
+    gumi get-model ... --dry-run        say what would be fetched, fetch nothing
 
 Nothing is ever downloaded without being asked: every form prints what it will fetch and how
 many bytes, and (unless --yes) waits for "y".  Downloads resume (huggingface_hub keeps the
@@ -40,7 +40,7 @@ class Hub:
         try:
             import huggingface_hub as H
         except ImportError:
-            raise FetchError("huggingface_hub is not installed in this Python (run ./setup.sh)")
+            raise FetchError("huggingface_hub is not installed in this Python (install Gumi again)")
         self.H = H
 
     def files(self):
@@ -127,7 +127,7 @@ def remote_manifest(hub, files=None, n_cfg=0, say=None):
              if f["name"].endswith(".safetensors") and not is_shard(f["name"])]
     man = M.manifest_from_headers(headers, n_cfg, hashes, other) or M.manifest_from_headers(headers, 0, hashes, other)
     if man is None:
-        raise FetchError("the weight files' tensor names do not show a text model's layers (run ./gumi model-layout "
+        raise FetchError("the weight files' tensor names do not show a text model's layers (run gumi model-layout "
                          "on a Mac that has the whole model and send us the output)")
     return man
 
@@ -240,7 +240,7 @@ def _write_json(path, obj):
 
 
 def get(repo, dest, layers=None, coordinator=False, say=print, ask=None, check_hash=True, dry_run=False, hub=None):
-    """The whole of `./gumi get-model`.  ask(question) -> bool is called once, with what is
+    """The whole of `gumi get-model`.  ask(question) -> bool is called once, with what is
     about to be fetched, unless nothing is missing.  -> dict(fetched bytes, selection, ...)"""
     hub = hub or Hub(repo)
     files = hub.files()

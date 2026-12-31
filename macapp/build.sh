@@ -19,7 +19,7 @@ SDK="$(xcrun --sdk macosx --show-sdk-path 2>/dev/null)" || die "the macOS SDK wa
 If Xcode was just installed or updated, open it once and accept the licence, or run:
     sudo xcodebuild -license accept"
 [[ -d "$SDK" ]] || die "the macOS SDK folder does not exist: $SDK"
-[[ -f "$PROJECT/gumi" ]] || say "Note: $PROJECT does not contain 'gumi'; the app will ask for the Gumi folder."
+[[ -f "$PROJECT/scripts/dev" ]] || say "Note: $PROJECT does not contain 'scripts/dev'; the app will ask for the Gumi folder."
 
 say "Swift:  $(swift --version 2>&1 | head -n 1)"
 say "SDK:    $SDK"

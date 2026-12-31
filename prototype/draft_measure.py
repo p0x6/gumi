@@ -124,7 +124,7 @@ def main():
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
     if not a.model:
-        ap.error("no model: pass --model <folder>, or set TARGET_MODEL (./gumi does)")
+        ap.error("no model: pass --model <folder>, or set TARGET_MODEL (gumi does)")
     if a.fake_mlx:
         sys.path.insert(0, FAKE_MLX)
     from gumichain import text as T

@@ -71,7 +71,7 @@ class NodeView:
         if not self.connected:
             return "not connected"
         if not self.has_model:
-            return self.why or "model files not complete (run ./gumi get-model there)"
+            return self.why or "model files not complete (run gumi get-model there)"
         if self.stage > 0 or not self.intake:
             return self.why or "its owner guard is backing off (stage %d)" % self.stage
         if self.budget <= 0:

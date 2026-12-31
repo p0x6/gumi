@@ -162,7 +162,7 @@ def main():
     print(f"Numbers hash: {out['run_hash'][:16]}")
     print(f"Saved {path}")
     print("Copy this file to the other Mac (or the other Mac's file here) and run:")
-    print("  ./gumi hash-compare <file from Mac A> <file from Mac B>")
+    print("  scripts/dev hash-compare <file from Mac A> <file from Mac B>")
 
 
 if __name__ == "__main__":

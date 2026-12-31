@@ -1,4 +1,4 @@
-"""What a client (./gumi chat, ./gumi status) says to the coordinator on its node port.
+"""What a client (gumi chat, gumi status) says to the coordinator on its node port.
 
 First frame from the client:  {"t": "client", "op": ...}
     op "status"                       -> {"t": "status", "data": {...}}
@@ -30,7 +30,7 @@ def serve(svc, sock, device, h):
         if not svc.net.has_role(device, "client", "coordinator"):
             wire.send_msg(sock, {"t": "error", "message":
                                  "this Mac (%s) may not use the group for chat: it does not have the client role. "
-                                 "On the first Mac run: ./gumi role %s worker,client" % (device, device)})
+                                 "On the first Mac run: gumi role %s worker,client" % (device, device)})
             return
         if op == "reset":
             svc.reset(h.get("session"))

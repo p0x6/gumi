@@ -9,7 +9,7 @@ seed, stream, stream_options.include_usage; and one extension, `enable_thinking`
 Not supported in the beta (answered with a 400 that says so): n > 1, tools / functions,
 response_format, logprobs.  Unknown fields are ignored.
 
-Several answers are generated at once (4 unless `./gumi up --max-conversations N` says
+Several answers are generated at once (4 unless `gumi up --max-conversations N` says
 otherwise), interleaved through the same Macs.  Requests beyond that wait in line (up to 4);
 beyond that the answer is 429 with a message.  No capacity (not enough memory, a Mac missing)
 is a 503 whose message says exactly what is missing.

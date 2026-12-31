@@ -3,7 +3,7 @@
 mutual TLS on localhost) driven only through the commands a person types.
 
     python3 node/tests/run_tests.py             # everything (several minutes)
-    python3 node/tests/run_tests.py --fast      # the subset wired into ./gumi test (under a minute)
+    python3 node/tests/run_tests.py --fast      # the subset wired into scripts/dev test (under a minute)
     python3 node/tests/run_tests.py --only kill # tests whose name contains "kill"
     python3 node/tests/run_tests.py --list
 
@@ -212,7 +212,7 @@ def firewalled_first_mac(c):
             if not line:
                 break
             lines.append(line)
-            m = re.search(r"\./gumi admit (\S+)", line)
+            m = re.search(r"gumi admit (\S+)", line)
             if m:
                 addr = m.group(1)
         c.ok(addr is not None and any("Could not reach the first Mac" in x for x in lines),
@@ -271,7 +271,7 @@ def blackhole_firewall_times_out(c):
             line = j.stdout.readline()
             if not line:
                 break
-            m = re.search(r"\./gumi admit (\S+)", line)
+            m = re.search(r"gumi admit (\S+)", line)
             if m:
                 addr = m.group(1)
         c.ok(addr is not None, "join gives up on a silent first Mac by itself (%.0f s) and waits to be dialled" % (time.time() - t0))
@@ -983,7 +983,7 @@ def only_the_files_a_mac_needs(c):
         st = w.wait_status(a, lambda s: len(s["nodes"]) == 2 and s["nodes"][1]["connected"] and s.get("proposal"),
                            what="a proposal while mac-b has no files")
         nb = node_of(st, "mac-b")
-        c.ok(not st["serving"] and "not all the model files" in st["problem"] and "./gumi get-model --for-plan" in st["problem"]
+        c.ok(not st["serving"] and "not all the model files" in st["problem"] and "gumi get-model --for-plan" in st["problem"]
              and nb["needs"]["layers"] == [3, 6] and nb["needs"]["missing_files"] == [shard(2), shard(3)],
              "not serving: the status says which Mac needs which files for the plan that would work", st["problem"])
         b.wait_log("This Mac needs 2 more weight files for layers 3–6", 10)
@@ -1099,7 +1099,7 @@ def warm_file_cache_and_memory_returns(c):
 @test(fast=True)
 def smooth_output_and_bench(c):
     """Steady output on a virtual clock with the stall pattern of the real hop test (AWDL up):
-    the worst pause a reader sees, the delay at the end.  `./gumi bench` against two Macs."""
+    the worst pause a reader sees, the delay at the end.  `gumi bench` against two Macs."""
     from guminode import smooth as SM
     arr = SM.stall_pattern()
     gaps = sorted((y - x) * 1e3 for x, y in zip(arr, arr[1:]))
@@ -1344,7 +1344,7 @@ def revoke_and_awdl(c):
         c.ok(nb["awdl"] == "up" and any("AWDL is up" in x for x in nb["warnings"]) and st["nodes"][0]["awdl"] == "n/a",
              "status: AWDL up on mac-b, with a warning", nb)
         out = b.wait_log("AWDL up", 10)
-        c.ok(out.count("AWDL (AirDrop/AirPlay radio) is up on this Mac") == 1 and "./gumi awdl-helper install" in out
+        c.ok(out.count("AWDL (AirDrop/AirPlay radio) is up on this Mac") == 1 and "gumi awdl-helper install" in out
              and "--awdl leave-on" in out, "`up` explains the AWDL speed cost once, with the two fixes", out[-900:])
         p = a.run("status")
         c.ok(p.returncode == 0 and "  link  " in p.stdout and "Conversations:" in p.stdout and "mac-b: AWDL is up" in p.stdout
@@ -1452,10 +1452,10 @@ def model_files_and_layer_sizes(c):
         # either: the message is then the same however soon its guard has spoken.
         b = w.mac("mac-b", 10000)
         p = b.run("join", w.invite(a), "--name", "mac-b", "--port", b.port, "--model", bad)
-        c.ok(p.returncode == 0 and "is not on this Mac yet" in p.stdout and "./gumi get-model" in p.stdout,
+        c.ok(p.returncode == 0 and "is not on this Mac yet" in p.stdout and "gumi get-model" in p.stdout,
              "join says the model is not complete here and how to get it", p.stdout + p.stderr)
         b.up()
-        c.ok("is not complete on this Mac" in b.output() and "./gumi get-model" in b.output(),
+        c.ok("is not complete on this Mac" in b.output() and "gumi get-model" in b.output(),
              "`up` says so too and does not download anything by itself", b.output())
         st = w.wait_status(a, lambda s: len(s["nodes"]) == 2 and s["nodes"][1]["connected"] and not s["serving"]
                            and "mac-b" in (s.get("problem") or ""), what="not serving, mac-b named")
@@ -1609,7 +1609,7 @@ def renewal_when_first_mac_is_firewalled(c):
             line = j.stdout.readline()
             if not line:
                 break
-            m = re.search(r"\./gumi admit (\S+)", line)
+            m = re.search(r"gumi admit (\S+)", line)
             addr = m.group(1) if m else None
         a.run("admit", addr, check=True)
         j.communicate(timeout=30)

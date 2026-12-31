@@ -487,7 +487,7 @@ class Monitor:
         return max([p.state] + list(p.stalls.values()))
 
     def row(self, key):
-        """For status, the dashboard and `./gumi health`."""
+        """For status, the dashboard and `gumi health`."""
         with self.lock:
             p = self.peers.get(key)
             if p is None:

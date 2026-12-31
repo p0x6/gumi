@@ -511,7 +511,7 @@ def main():
             found = sorted(glob.glob(os.path.join(os.path.expanduser(args.out), "signals-live-*.jsonl")),
                            key=os.path.getmtime)
             if not found:
-                sys.exit("No live log found. Start one with: ./gumi signals-log")
+                sys.exit("No live log found. Start one with: scripts/dev signals-log")
             paths = [found[-1]]
         print("Reading " + ", ".join(paths))
         lines, bad = read_lines(paths)

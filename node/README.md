@@ -1,6 +1,6 @@
 # node/: the beta (`guminode`)
 
-The product layer behind `./gumi init | join | up | chat | status ...`. User documentation is
+The product layer behind `gumi init | join | up | chat | status ...`. User documentation is
 `../BETA.md`; this file is for whoever works on the code.
 
 **Everything here was written and tested on Linux.** The model is a stand-in (gumichain's
@@ -39,13 +39,13 @@ Changes made outside this folder, all additive:
 - `gumi`: the beta commands; the old `chat` demo is now `chat-demo`; `GUMI_PYTHON`.
 
 The macOS app and the dashboard talk to `control.py` (the local control server, with
-`dashboard.html`); every endpoint is documented in `CONTROL_API.md`. `./gumi up` is that same
+`dashboard.html`); every endpoint is documented in `CONTROL_API.md`. `gumi up` is that same
 control process with the node started and its lines on the terminal.
 
 ## Processes and connections
 
 ```
-Mac A (ran init): ./gumi up                         Mac B (ran join): ./gumi up
+Mac A (ran init): gumi up                         Mac B (ran join): gumi up
   node agent ── owner guard                             node agent ── owner guard
    ├ coordinator service (threads)                       ├ worker slot 0  (guminode.worker)
    │   links · planner · chain · jobs                    └ worker slot 1
@@ -62,7 +62,7 @@ Mac A (ran init): ./gumi up                         Mac B (ran join): ./gumi up
   first (`hello`), exactly as on a connection it dialled. Over the link: `hello`, `node` (the
   Mac's facts: budget of the whole Mac, model files, AWDL, addresses), guard reports, `ping`
   (round trip, four times a second), `load` / `unload`, `dialback`, `status` (pushed every 2 s so
-  `./gumi status` works on a Mac that cannot reach the coordinator), `renew_req` / `renew_ack`.
+  `gumi status` works on a Mac that cannot reach the coordinator), `renew_req` / `renew_ack`.
 - **Chain connection**: the Coordinator's own connection to each worker in the layout. If the
   link was dialled by the coordinator it dials again; if the worker dialled, the coordinator
   asks over the link (`dialback` + nonce) and the worker opens a second connection. Workers are
@@ -164,7 +164,7 @@ that held slices; `new_tokens` = generated; `stop` is `replanned` when it finish
 (every 10 minutes, and at start and stop) and `blip` (a Mac went quiet or crashed: `HEALTH.md`). Never text, token ids, addresses or client session ids
 (`session` is the coordinator's own counter). Device ids and model names are recorded as they are.
 Off: `up --no-history`, `GUMI_HISTORY=0` or `"history": false` in `settings.json`. Read it with
-`./gumi history [--days N] [--json]`; delete it by deleting the folder.
+`gumi history [--days N] [--json]`; delete it by deleting the folder.
 
 ## Environment switches
 
@@ -190,7 +190,7 @@ worker stderr is in `~/.gumi/run/worker-N.log`.
 ## Tests
 
     python3 node/tests/run_tests.py            # everything, about 15 minutes on 2 cores
-    python3 node/tests/run_tests.py --fast     # the subset in ./gumi test, a little over 2 minutes
+    python3 node/tests/run_tests.py --fast     # the subset in scripts/dev test, a little over 2 minutes
     python3 node/tests/run_tests.py --list
     python3 node/tests/bench_concurrency.py    # throughput against conversations at once, real Macs' timings injected
 
@@ -203,7 +203,7 @@ worker stderr is in `~/.gumi/run/worker-N.log`.
 | suite | command | result |
 |---|---|---|
 | beta end to end | `python3 node/tests/run_tests.py` | **252 of 252 checks in 28 tests** (about 255 s) |
-| beta, fast subset (in `./gumi test`) | `python3 node/tests/run_tests.py --fast` | 151 of 151 checks in 14 tests (71 to 78 s) |
+| beta, fast subset (in `scripts/dev test`) | `python3 node/tests/run_tests.py --fast` | 151 of 151 checks in 14 tests (71 to 78 s) |
 
 Throughput with the real Macs' timings injected into the stand-in (8 ms of computing per slice
 per token, one step at a time per Mac; 4.65 ms each way between the coordinator's Mac and

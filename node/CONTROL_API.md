@@ -12,10 +12,10 @@ What the macOS app (and the dashboard page) talk to. Served by this Mac's node p
 
 | command | what it does |
 |---|---|
-| `./gumi app-serve --foreground` | What the app launches as a child. Works before the Mac has created or joined a network. Starts the control server, prints one line on stdout, starts the node if the Mac is already set up. Never reads a prompt from stdin. |
-| `./gumi app-serve` | The same without the parent watch. `--no-start`: do not start the node. |
-| `./gumi up` | The terminal way: the node in the foreground plus the same control server (`--no-control` to leave it out). Exits if the node cannot start. |
-| `./gumi open` | Opens the dashboard of the running node in the default browser. `--print` prints the address instead. |
+| `gumi app-serve --foreground` | What the app launches as a child. Works before the Mac has created or joined a network. Starts the control server, prints one line on stdout, starts the node if the Mac is already set up. Never reads a prompt from stdin. |
+| `gumi app-serve` | The same without the parent watch. `--no-start`: do not start the node. |
+| `gumi up` | The terminal way: the node in the foreground plus the same control server (`--no-control` to leave it out). Exits if the node cannot start. |
+| `gumi open` | Opens the dashboard of the running node in the default browser. `--print` prints the address instead. |
 
 The one line on stdout when ready (app-serve only; nothing else is printed there, the node's
 own lines go to `$GUMI_HOME/run/node.log`, which never holds prompt text):
@@ -34,7 +34,7 @@ and removed on a clean exit:
   SIGINT / SIGHUP, (b) its parent's pid changes (the app died; checked once a second), or
   (c) its stdin is a *pipe* and reaches end of file. If stdin is `/dev/null` or a terminal, (c)
   does not apply. So: give it a pipe you keep open, or rely on (b).
-- Other options are those of `./gumi up` (`./gumi up --help`); the app needs none of them.
+- Other options are those of `gumi up` (`gumi up --help`); the app needs none of them.
 
 ## Rules for every request
 
@@ -198,7 +198,7 @@ Body `{"invite": "gumi1:...", "name"?: "mac-b"}`. Tries every address in the inv
   the first Mac to connect to it:
 
       {"error": {"code": "founder_unreachable", "admit_address": "192.168.1.10:7700",
-                 "text": "Could not reach the first Mac at ... on the first Mac choose Admit (or run ./gumi admit 192.168.1.10:7700). ..."}}
+                 "text": "Could not reach the first Mac at ... on the first Mac choose Admit (or run gumi admit 192.168.1.10:7700). ..."}}
 
   Show the text and the address. Status then has `join_pending.admit_address`; when the first
   Mac admits it, `join_pending` becomes null, the node starts and `state` moves on by itself.
@@ -260,7 +260,7 @@ A revoked Mac is dropped within a second or two and can never reconnect or renew
 ## POST /api/model/download
 
 Only on an explicit request. Starts downloading the network's model into `models/` in the
-bundle folder (the same as `./gumi get-model`) in the background:
+bundle folder (the same as `gumi get-model`) in the background:
 `{"started": true, "running": true}`. Body `{}` = the whole model; `{"for_plan": true}` = only the
 weight files for the layers the plan (or `proposal`) gives this Mac (`nodes[].needs` says how
 much that is: show it and ask before calling this); `{"layers": [a, b]}` = only the files for
@@ -311,6 +311,6 @@ that Mac can reach it and has the client role; otherwise the stream is a single 
 - The OpenAI-compatible endpoint is a separate server and port (`api.openai_url` in status),
   with its own optional API key; see `../BETA.md`.
 - Installing the AWDL helper needs an administrator password and is not offered over this API.
-  The app can run `./gumi awdl-helper install` in a terminal, or do the equivalent itself
+  The app can run `gumi awdl-helper install` in a terminal, or do the equivalent itself
   (`guard/README.md` lists the three commands).
-- Roles (`./gumi role`) are not exposed.
+- Roles (`gumi role`) are not exposed.

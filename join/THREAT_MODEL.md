@@ -318,7 +318,7 @@ of it built or designed here):
 
 Tested on Linux by `node/tests/run_tests.py`; not on macOS.
 
-- **Enrolment with the connection opened by the founder** (`./gumi join` waiting, `./gumi admit`
+- **Enrolment with the connection opened by the founder** (`gumi join` waiting, `gumi admit`
   dialling). Only the direction of the TCP connection changes: the joiner is still the TLS
   client, checks the CA against the fingerprint in the invite and the founder's proof of the
   invite secret; the founder still consumes the invite. New exposure: while it waits, the

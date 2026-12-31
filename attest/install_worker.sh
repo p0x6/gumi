@@ -23,7 +23,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-GUMI_DIR="$(cd "$HERE/.." && pwd)"             # the folder that contains ./gumi
+GUMI_DIR="$(cd "$HERE/.." && pwd)"             # the folder that contains gumi
 PLIST_SRC="$HERE/macos/com.gumi.worker.plist"
 PLIST_DST="/Library/LaunchDaemons/com.gumi.worker.plist"
 ACCOUNT="_gumi"
@@ -85,7 +85,7 @@ do_install() {
   install_account
   install_daemon
   echo "Done. The worker runs as $ACCOUNT. Before it can serve, this Mac must have joined a network"
-  echo "and have the model files (./gumi join ... ; ./gumi get-model), with GUMI_HOME=$HOME_DIR"
+  echo "and have the model files (gumi join ... ; gumi get-model), with GUMI_HOME=$HOME_DIR"
   echo "readable/writable by $ACCOUNT. See attest/README.md."
 }
 

@@ -1,4 +1,4 @@
-"""./gumi awdl-helper install | uninstall | status
+"""gumi awdl-helper install | uninstall | status
 
 macOS only, UNTESTED ON A MAC (like the helper itself: see guard/README.md).
 
@@ -18,7 +18,7 @@ import sys
 
 from . import home
 
-GUARD = os.path.join(home.BUNDLE, "guard")
+GUARD = os.path.join(home.SOURCE or home.SITE, "guard")
 HELPER_SRC = os.path.join(GUARD, "awdl_helper.py")
 PLIST_SRC = os.path.join(GUARD, "com.gumi.awdl-helper.plist")
 HELPER_DST = "/usr/local/libexec/gumi-awdl-helper"
@@ -59,9 +59,9 @@ def status(out=print):
     if up and not installed:
         out("")
         out("While AWDL is up, the group runs at roughly half speed over Wi-Fi. Two ways out:")
-        out("  ./gumi awdl-helper install     the node turns AWDL off while it serves (AirDrop, AirPlay,")
+        out("  gumi awdl-helper install     the node turns AWDL off while it serves (AirDrop, AirPlay,")
         out("                                  Handoff and Universal Control pause on this Mac meanwhile)")
-        out("  ./gumi up --awdl leave-on      keep AWDL, accept the speed, silence the reminder")
+        out("  gumi up --awdl leave-on      keep AWDL, accept the speed, silence the reminder")
     return 0
 
 
@@ -107,7 +107,7 @@ def main(a):
         print("+ " + " ".join(c))
         rc = subprocess.call(c)
         if rc != 0 and not (a.action == "uninstall" and "bootout" in c):
-            print("That command failed (exit %d). Stopping here; `./gumi awdl-helper uninstall` undoes a partial install." % rc)
+            print("That command failed (exit %d). Stopping here; `gumi awdl-helper uninstall` undoes a partial install." % rc)
             return rc
     print("")
     return status()

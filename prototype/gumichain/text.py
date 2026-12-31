@@ -61,14 +61,16 @@ def _hf_cache_dirs():
 
 def resolve_model_dir(name, allow_download=False):
     """Turn what the user typed (folder, or org/name) into a local folder.  Looks at, in order:
-    the path itself, <bundle>/<name>, <bundle>/models/<basename>, the Hugging Face cache
+    the path itself, $GUMI_MODELS/<basename>, <bundle>/<name>, <bundle>/models/<basename>, the Hugging Face cache
     ($HF_HUB_CACHE, $HF_HOME/hub, <bundle>/models/hf/hub, ~/.cache/huggingface/hub).
     Only with allow_download=True does it call huggingface_hub (network).  Stand-in specs
     ('standin', 'standin:...') and None pass through untouched."""
     if name is None or str(name).startswith("standin"):
         return name
     name = str(name)
-    cands = [os.path.expanduser(name), os.path.join(BUNDLE_ROOT, name),
+    base = os.path.basename(name.rstrip("/"))
+    mine = [os.path.join(os.environ["GUMI_MODELS"], base)] if os.environ.get("GUMI_MODELS") else []
+    cands = [os.path.expanduser(name)] + mine + [os.path.join(BUNDLE_ROOT, name),
              os.path.join(BUNDLE_ROOT, "models", os.path.basename(name.rstrip("/")))]
     for c in cands:
         if _is_model_dir(c):
@@ -91,7 +93,7 @@ def resolve_model_dir(name, allow_download=False):
             return snapshot_download(name)
     raise FileNotFoundError(
         "model %r is not a local folder and is not in the Hugging Face cache (looked in %s and %s). "
-        "Download it first (./gumi get-model %s) or pass a folder." % (
+        "Download it first (gumi get-model %s) or pass a folder." % (
             name, cands, _hf_cache_dirs(), name))
 
 

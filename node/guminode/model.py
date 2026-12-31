@@ -31,7 +31,7 @@ import struct
 
 from . import home
 
-MARKER = ".download-complete"          # written by `./gumi get-model` after the last file of the WHOLE model arrived
+MARKER = ".download-complete"          # written by `gumi get-model` after the last file of the WHOLE model arrived
 MANIFEST = ".gumi-manifest.json"
 RECORD = ".gumi-files.json"
 INDEX = "model.safetensors.index.json"
@@ -336,7 +336,7 @@ def _config(model_dir):
 
 def complete(model_dir):
     """(True, "") if the folder holds the whole model, else (False, why).
-    The marker from `./gumi get-model` is trusted; without it every weight file must have
+    The marker from `gumi get-model` is trusted; without it every weight file must have
     exactly the size its own header announces (a partial download fails that)."""
     if not os.path.isfile(os.path.join(model_dir, "config.json")):
         return False, "no config.json"
@@ -387,7 +387,9 @@ def find(name):
     base = os.path.basename(name.rstrip("/"))
     out = dict(name=name, kind="mlx", path=None, complete=False, why="not downloaded", id=base, fp=None,
                usable=False, have=None)
-    cands = [os.path.expanduser(name), os.path.join(home.BUNDLE, name), os.path.join(home.BUNDLE, "models", base)]
+    cands = [os.path.expanduser(name)] + [os.path.join(d, base) for d in home.models_dirs()]
+    if home.SOURCE:
+        cands.insert(1, os.path.join(home.SOURCE, name))
     path = next((os.path.abspath(c) for c in cands if os.path.isfile(os.path.join(c, "config.json"))), None)
     if path is None:
         try:
@@ -444,20 +446,20 @@ def engine_args(info):
     """Worker command-line options that select the engine for this model."""
     if info["kind"] == "standin":
         return ["--engine", "standin", "--model", info["path"]]
-    return ["--engine", "mlx", "--engine-module", "engines.mlx_engine", "--model", info["path"]]
+    return ["--engine", "mlx", "--engine-module", "kit.mlx_engine", "--model", info["path"]]
 
 
 def default_model_name():
-    """TARGET_MODEL: from the launcher's environment, else read from models.env."""
+    """GUMI_DEFAULT_MODEL, else TARGET_MODEL in a clone's models.env, else the built-in choice."""
     v = os.environ.get("GUMI_DEFAULT_MODEL")
     if v:
         return v
     try:
-        with open(os.path.join(home.BUNDLE, "models.env")) as f:
+        with open(os.path.join(home.SOURCE or "/nonexistent", "models.env")) as f:
             for line in f:
                 m = re.match(r'\s*TARGET_MODEL=["\']?([^"\'#\s]+)', line)
                 if m:
                     return m.group(1)
     except OSError:
         pass
-    return None
+    return home.DEFAULT_MODEL

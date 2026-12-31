@@ -1,7 +1,7 @@
 """Which network interfaces this Mac has, and what kind each probably is.
 
 The coordinator measures every candidate path itself (service.py, "paths"); the kind is only
-a label for people ("Thunderbolt 0.4 ms", "Wi-Fi 9.3 ms") and a hint for `./gumi up`.
+a label for people ("Thunderbolt 0.4 ms", "Wi-Fi 9.3 ms") and a hint for `gumi up`.
 
     interfaces(home) -> [{"addr": "169.254.12.7", "ifname": "bridge0", "kind": "thunderbolt"}, ...]
 

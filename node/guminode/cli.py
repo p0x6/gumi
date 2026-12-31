@@ -1,4 +1,4 @@
-"""./gumi <command>: the beta commands (see BETA.md).
+"""gumi <command>: the beta commands (see BETA.md).
 
     init | invite | join | admit | up | chat | status | devices | revoke | role | awdl-helper
 """
@@ -25,7 +25,7 @@ def cmd_init(a):
     hm = home.Home()
     mname = a.model or M.default_model_name()
     if not mname:
-        return _die("No model is set. Pass --model, or set TARGET_MODEL in models.env.")
+        return _die("No model is set. Pass --model, or set GUMI_DEFAULT_MODEL.")
     try:
         node = enrol.init(hm, a.name, a.network, mname, a.port, a.enrol_port, a.cert_days)
         inv = enrol.new_invite(hm, a.ttl)
@@ -34,17 +34,17 @@ def cmd_init(a):
     info = M.find(mname)
     print("Created the private network %s. This Mac (%s) is its coordinator." % (node["network"], node["name"]))
     print("Model: %s%s" % (info["id"], "" if info["complete"] else
-                           "   <- NOT on this Mac yet (%s): run ./gumi get-model" % info["why"]))
+                           "   <- NOT on this Mac yet (%s): run gumi get-model" % info["why"]))
     print("")
     print("1. Start this Mac's node and leave it running:")
     print("")
-    print("       ./gumi up")
+    print("       gumi up")
     print("")
-    print("2. On each other Mac (after ./setup.sh there), paste this one line (valid %d minutes, one Mac per invite;"
+    print("2. On each other Mac (after installing Gumi there), paste this one line (valid %d minutes, one Mac per invite;"
           % (a.ttl // 60))
-    print("   `./gumi invite` prints another):")
+    print("   `gumi invite` prints another):")
     print("")
-    print("       ./gumi join %s" % inv)
+    print("       gumi join %s" % inv)
     print("")
     return 0
 
@@ -58,9 +58,9 @@ def cmd_invite(a):
     if a.bare:
         print(inv)
     else:
-        print("On the other Mac (valid %d minutes, for one Mac):\n\n    ./gumi join %s\n" % (a.ttl // 60, inv))
+        print("On the other Mac (valid %d minutes, for one Mac):\n\n    gumi join %s\n" % (a.ttl // 60, inv))
         if home.Home().running() is None:
-            print("Note: ./gumi up is not running on this Mac, so the other Mac cannot reach it to join. "
+            print("Note: gumi up is not running on this Mac, so the other Mac cannot reach it to join. "
                   "Start it first.")
     return 0
 
@@ -80,9 +80,9 @@ def cmd_join(a):
     info = M.find(node.get("model"))
     print("Joined network %s as %s." % (node["network"], node["name"]))
     if not info["complete"]:
-        print("The model %s is not on this Mac yet (%s): run ./gumi get-model, or copy the models/ folder from "
+        print("The model %s is not on this Mac yet (%s): run gumi get-model, or copy the models/ folder from "
               "the first Mac." % (info["id"], info["why"]))
-    print("Now start this Mac's node and leave it running:\n\n    ./gumi up\n")
+    print("Now start this Mac's node and leave it running:\n\n    gumi up\n")
     return 0
 
 
@@ -92,7 +92,7 @@ def cmd_admit(a):
         dev = enrol.admit(home.Home(), a.address)
     except enrol.EnrolError as e:
         return _die(str(e))
-    print("Enrolled %s. When it runs ./gumi up, this Mac will connect to it." % dev)
+    print("Enrolled %s. When it runs gumi up, this Mac will connect to it." % dev)
     return 0
 
 
@@ -105,7 +105,7 @@ def _founder(hm):
     try:
         return founder.Founder(store.open_network(node["network"], hm.net_home)), node
     except errors.GuminetError as e:
-        raise RuntimeError("only the Mac that ran `./gumi init` can do this (%s)" % e)
+        raise RuntimeError("only the Mac that ran `gumi init` can do this (%s)" % e)
 
 
 def _ago(t):
@@ -251,7 +251,7 @@ def render_status(d, age=None):
 
 
 def render_health(d):
-    """`./gumi health`: how sure the coordinator is that each Mac is there."""
+    """`gumi health`: how sure the coordinator is that each Mac is there."""
     if d.get("health") is None:
         return "This group runs with the old fixed time-outs (--old-timeouts): there is no staged health state."
     sec = lambda v: "-" if v is None else "%.1f s" % v      # noqa: E731
@@ -299,7 +299,7 @@ def cmd_open(a):
     hm = home.Home()
     c = hm.read(hm.control_json) if hm.running() is not None else None
     if not c:
-        return _die("No node is running on this Mac (start it with ./gumi up), or it was started with --no-control.")
+        return _die("No node is running on this Mac (start it with gumi up), or it was started with --no-control.")
     # the token travels in the URL fragment, which browsers never send to any server
     url = "http://127.0.0.1:%d/#token=%s" % (c["port"], c["token"])
     if a.print_url:
@@ -331,7 +331,7 @@ def cmd_get_model(a):
     from . import fetch, model as M
     name = _model_name(a)
     if not name:
-        return _die("No model is set. Pass a name, or set TARGET_MODEL in models.env.")
+        return _die("No model is set. Pass a name, or set GUMI_DEFAULT_MODEL.")
     if M.is_standin(name):
         return _die("%s is a built-in stand-in: there is nothing to download." % name)
     info = M.find(name)
@@ -341,10 +341,10 @@ def cmd_get_model(a):
     repo = name
     if os.path.isdir(os.path.expanduser(name)) and not a.repo:
         return _die("%s is a folder on this Mac and it is not complete (%s). Pass the repository to fetch from: "
-                    "./gumi get-model --repo ORG/NAME ..." % (name, info["why"]))
+                    "gumi get-model --repo ORG/NAME ..." % (name, info["why"]))
     if a.repo:
         repo = a.repo
-    dest = info["path"] or os.path.join(home.BUNDLE, "models", os.path.basename(repo.rstrip("/")))
+    dest = info["path"] or os.path.join(home.models_dir(), os.path.basename(repo.rstrip("/")))
     if a.repo and info["path"] is None and (os.sep in name or name.startswith(("~", "."))):
         dest = os.path.abspath(os.path.expanduser(name))    # the model was named by a folder that is still empty
     layers, coordinator = None, bool(a.coordinator)
@@ -360,7 +360,7 @@ def cmd_get_model(a):
             data, age = client.status(insecure=a.insecure)
         except client.ClientError as e:
             return _die("--for-plan asks the running group what this Mac should hold, and it cannot be asked:\n%s\n"
-                        "Start ./gumi up here first, or name the layers: ./gumi get-model --for-layers A:B" % e)
+                        "Start gumi up here first, or name the layers: gumi get-model --for-layers A:B" % e)
         me = (home.Home().node() or {}).get("device") or (home.Home().node() or {}).get("name")
         row = next((n for n in data.get("nodes", []) if n.get("device") == me or n.get("name") == (home.Home().node() or {}).get("name")), None)
         need = (row or {}).get("needs")
@@ -821,7 +821,7 @@ def cmd_history(a):
         if a.json:
             print(json.dumps(history.summary([], a.days)))
         else:
-            print("No history here. The first Mac records it (numbers only) while `./gumi up` runs.")
+            print("No history here. The first Mac records it (numbers only) while `gumi up` runs.")
         return 0
     s = history.summary(records, a.days)
     print(json.dumps(s) if a.json else history.render(s))
@@ -865,12 +865,17 @@ def up_options(s, name):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="./gumi", description="Pool Apple Silicon Macs to run one large model. See BETA.md.")
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    from . import VERSION, selfcare
+    home.prepare_env()
+    ap = argparse.ArgumentParser(prog="gumi", description="Run a model that is too big for one Mac on several together.",
+                                 epilog="First Mac: gumi get-model, gumi init, gumi up.  Other Macs: gumi join, gumi up.  "
+                                        "Then: gumi chat.  Options of a command: gumi COMMAND --help")
+    ap.add_argument("--version", action="version", version="gumi " + VERSION)
+    sub = ap.add_subparsers(dest="cmd", metavar="COMMAND")
 
     s = sub.add_parser("init", help="first Mac: create the private network and print an invite")
     s.add_argument("--name", help="this Mac's name in the group (default: its host name)")
-    s.add_argument("--model", help="model to serve (default: TARGET_MODEL in models.env)")
+    s.add_argument("--model", help="model to serve (default: Qwen3.6-35B-A3B)")
     s.add_argument("--network", help=argparse.SUPPRESS)
     s.add_argument("--port", type=int, help="port other Macs connect to (default %d, or the next free one)" % home.DEFAULT_NODE_PORT)
     s.add_argument("--ttl", type=int, default=1800, help="invite lifetime in seconds (default 1800)")
@@ -889,11 +894,11 @@ def main(argv=None):
     s.add_argument("--model", help="override the model named in the invite (a local folder, for example)")
     s.add_argument("--port", type=int, help="this Mac's node port (default %d, or the next free one)" % home.DEFAULT_NODE_PORT)
     s.add_argument("--listen", action="store_true", help="do not try to reach the first Mac: wait for it to connect here "
-                   "(it runs ./gumi admit <this Mac's address>)")
+                   "(it runs gumi admit <this Mac's address>)")
     s.add_argument("--wait", type=float, default=600.0, help="how long to wait in that case, seconds (default 600)")
     s.set_defaults(fn=cmd_join)
 
-    s = sub.add_parser("admit", help="first Mac: connect to a Mac that is waiting in `./gumi join` and enrol it")
+    s = sub.add_parser("admit", help="first Mac: connect to a Mac that is waiting in `gumi join` and enrol it")
     s.add_argument("address", help="the address that Mac printed, host:port")
     s.set_defaults(fn=cmd_admit)
 
@@ -903,7 +908,7 @@ def main(argv=None):
         s = sub.add_parser(name, help=hlp)
         up_options(s, name)
 
-    s = sub.add_parser("bench", help="a fixed set of prompts through the running gumi: tokens/s, first token, where the time goes")
+    s = sub.add_parser("bench", help="a fixed set of prompts through the running group: tokens/s, first token, where the time goes")
     s.add_argument("--tokens", type=int, default=128, help="tokens generated per answer (default 128)")
     s.add_argument("--conversations", default="1", help="how many at once, e.g. 1,2,4 (default 1)")
     s.add_argument("--runs", type=int, default=1)
@@ -943,7 +948,7 @@ def main(argv=None):
     s.add_argument("--insecure", metavar="HOST:PORT", default=None, help="DEBUGGING ONLY: talk to an --insecure coordinator")
     s.set_defaults(fn=cmd_chat)
 
-    s = sub.add_parser("status", help="every Mac of the gumi: layers, memory, round trip, AWDL, guard, warnings")
+    s = sub.add_parser("status", help="every Mac of the group: layers, memory, round trip, AWDL, guard, warnings")
     s.add_argument("--json", action="store_true")
     s.add_argument("--insecure", metavar="HOST:PORT", default=None)
     s.set_defaults(fn=cmd_status)
@@ -979,7 +984,18 @@ def main(argv=None):
     s.add_argument("--dry-run", action="store_true", help="print the commands, run nothing")
     s.set_defaults(fn=lambda a: __import__("guminode.awdlcmd", fromlist=["main"]).main(a))
 
+    s = sub.add_parser("info", help="this Mac's chip, memory and addresses, and where Gumi keeps things")
+    s.set_defaults(fn=selfcare.info)
+    s = sub.add_parser("update", help="get the newest version of Gumi")
+    s.set_defaults(fn=selfcare.update)
+    s = sub.add_parser("reset", help="leave the group: delete this Mac's identity and settings, keep the models")
+    s.add_argument("--yes", action="store_true", help="do not ask")
+    s.set_defaults(fn=selfcare.reset)
+
     a = ap.parse_args(argv)
+    if not a.cmd:
+        ap.print_help()
+        return 0
     try:
         return a.fn(a) or 0
     except KeyboardInterrupt:

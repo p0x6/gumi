@@ -424,7 +424,7 @@ same size; that the ids are identical is likely and unverified) and would plug i
 
 ## What to run on the Macs, in order
 
-All from the bundle folder. `./gumi chat-demo` and `./gumi serve-slice` pass their arguments
+All from the bundle folder. `scripts/dev chat-demo` and `scripts/dev serve-slice` pass their arguments
 through to `prototype/chat.py`, so they need no change; the two new tools have no launcher
 entry yet (lines to add are in the hand-over report), so they are given as python commands.
 `$PY` is the bundle's Python (`.venv/bin/python`), `$TARGET_MODEL` the model folder.
@@ -438,8 +438,8 @@ entry yet (lines to add are in the hand-over report), so they are given as pytho
    `ngram`, chat and code separately, cost per guess, memory. If a step fails the file says
    which; the first run is also the first run of the engine's draft code on MLX.
    Add `--temperature 0.7 --top-p 0.9` once to see the rates under sampling.
-3. **Baseline with the new timing lines** (Mac B: `./gumi serve-slice 1 --slices 2 --target`;
-   Mac A): `./gumi chat-demo "Explain how a hash map works" --target --slices 2 --remote 1=<B>:7001 --max-tokens 300 --reference none`
+3. **Baseline with the new timing lines** (Mac B: `scripts/dev serve-slice 1 --slices 2 --target`;
+   Mac A): `scripts/dev chat-demo "Explain how a hash map works" --target --slices 2 --remote 1=<B>:7001 --max-tokens 300 --reference none`
    This now prints, per slice, round trip = worker (model, unembed) + link and framing. That
    is also the instrument for the 5 ms the two-Mac test could not explain.
 4. **Speculation**, only if step 2 shows an acceptance above about 30 % for some draft:

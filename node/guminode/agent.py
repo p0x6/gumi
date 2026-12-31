@@ -1,11 +1,11 @@
-"""`./gumi up`: this Mac's node, in the foreground.
+"""`gumi up`: this Mac's node, in the foreground.
 
     node agent (this process)
       owner guard          decides whether the Mac may serve and how much memory it offers
       slot 0, slot 1       two worker processes (guminode.worker), children of this process;
                            slot 0 holds this Mac's slice, slot 1 a spare/standby copy of
                            another Mac's slice when the planner finds memory left over
-      coordinator service  only on the Mac that ran `./gumi init` (guminode.service + the
+      coordinator service  only on the Mac that ran `gumi init` (guminode.service + the
                            enrolment service + the OpenAI-compatible endpoint)
 
 Ctrl-C: the workers say goodbye to the coordinator (which moves their layers elsewhere if it
@@ -80,7 +80,7 @@ class Slot(SV.Supervisor):
         errlog = open(os.path.join(self.agent.home.run, "worker-%d.log" % self.slot), "ab", buffering=0)
         self.child = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errlog,
                                       env=home.child_env(),
-                                      cwd=home.PROTO)
+                                      cwd=self.agent.home.run)
         # (no preexec_fn: this process has many threads, and code run between fork and exec can
         # deadlock on a lock another thread held.  The worker arranges its own death-with-parent.)
         errlog.close()
@@ -244,13 +244,13 @@ class Agent:
         if key is None:
             return
         self.say("This Mac needs %d more weight file%s for layers %d–%d (%s): %s.\n"
-                 "Download them with:  ./gumi get-model --for-plan   (in another Terminal window; it shows the size "
+                 "Download them with:  gumi get-model --for-plan   (in another Terminal window; it shows the size "
                  "again and asks before it starts)" % (
                      len(need["missing_files"]), "" if len(need["missing_files"]) == 1 else "s", need["layers"][0],
                      need["layers"][1], ", ".join(need["missing_files"]), fmt_gb(need["missing_bytes"])))
 
     def look_model(self):
-        """Weight files may arrive while the node runs (./gumi get-model in another window).
+        """Weight files may arrive while the node runs (gumi get-model in another window).
         More files of a model this Mac already had part of: tell the coordinator.  The first
         files of a model it had nothing of: the worker processes are started again, now with
         the model."""
@@ -367,7 +367,7 @@ class Agent:
         if up and not helper and not self.awdl_hint_done and self.a.awdl != "leave-on":
             self.awdl_hint_done = True
             self.say("AWDL (AirDrop/AirPlay radio) is up on this Mac: over Wi-Fi it roughly halves the group's "
-                     "speed. Fix: `./gumi awdl-helper install` (turns it off only while serving), or pass "
+                     "speed. Fix: `gumi awdl-helper install` (turns it off only while serving), or pass "
                      "`--awdl leave-on` to silence this.")
 
     # ---- the status line
@@ -417,14 +417,14 @@ class Agent:
         usable = m["complete"] or m.get("usable")
         if not m["complete"] and usable:
             self.say("Part of the model %s is on this Mac (%s). It can hold those layers; the coordinator plans "
-                     "with that. `./gumi get-model --for-plan` fetches what the plan needs here." % (m["id"], m["why"]))
+                     "with that. `gumi get-model --for-plan` fetches what the plan needs here." % (m["id"], m["why"]))
         elif not usable:
             self.say("The model %s is not complete on this Mac (%s)." % (m["id"], m["why"]))
-            self.say("Get it with:  ./gumi get-model   (about 23 GB for the default model; or copy the models/ "
-                     "folder from another Mac), or only this Mac's share with ./gumi get-model --for-plan while "
+            self.say("Get it with:  gumi get-model   (about 23 GB for the default model; or copy the models/ "
+                     "folder from another Mac), or only this Mac's share with gumi get-model --for-plan while "
                      "this node runs (it then says how much that is and asks).")
             if self.is_coord:
-                self.say("Then run ./gumi up again.")
+                self.say("Then run gumi up again.")
                 return 3
             self.say("This Mac stays connected so the coordinator can see it, but it holds no layers until then.")
         layout = None
@@ -509,7 +509,7 @@ class Agent:
                 return rc
             coord_addrs = ["127.0.0.1:%d" % self.svc.local_port]
         elif not coord_addrs:
-            self.say("This Mac does not know where the coordinator is. Run ./gumi join <invite> first"
+            self.say("This Mac does not know where the coordinator is. Run gumi join <invite> first"
                      + (" (or pass --coordinator HOST:PORT)." if a.insecure else "."))
             return 2
         if a.insecure:
@@ -655,8 +655,8 @@ class Agent:
         port = a.port or node.get("node_port") or home.DEFAULT_NODE_PORT
         if not home.port_free(port):
             self.say("Port %d is in use by another program, so the coordinator cannot listen where the other "
-                     "Macs expect it.\nStop that program, or run `./gumi up --port N` with a free port and then "
-                     "start the other Macs with `./gumi up --coordinator <this Mac's address>:N`." % port)
+                     "Macs expect it.\nStop that program, or run `gumi up --port N` with a free port and then "
+                     "start the other Macs with `gumi up --coordinator <this Mac's address>:N`." % port)
             return 4
         self.svc = Service(hm, node, net, m, layout, tok, say=self.say, port=port, redundancy=a.redundancy,
                            top_k=a.top_k, history=self._history(), health=self._health())
@@ -668,7 +668,7 @@ class Agent:
             ep = node.get("enrol_port") or home.DEFAULT_ENROL_PORT
             if not home.port_free(ep):
                 ep = home.pick_port(ep + 1, avoid=(port,))
-                self.say("The enrolment port was in use; using %d (make new invites with ./gumi invite)." % ep)
+                self.say("The enrolment port was in use; using %d (make new invites with gumi invite)." % ep)
             try:
                 self.founder_svc = enrol.start_founder_service(sec.net, ep)
                 up_info.update(enrol_port=ep)

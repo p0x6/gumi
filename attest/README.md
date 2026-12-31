@@ -43,9 +43,9 @@ is always admin; on a managed Mac the point is that ordinary users are not); a *
 
 Three commands, from the gumi folder:
 
-    ./gumi attest-test        # the test suite (57 checks) with fake Apple roots and fixtures
-    ./gumi attest-selftest    # an end-to-end demo: managed admit, relay refusal, routing, who-saw
-    ./gumi attest-status      # the attestation of each Mac from a running node (or how to try selftest)
+    scripts/dev attest-test        # the test suite (57 checks) with fake Apple roots and fixtures
+    scripts/dev attest-selftest    # an end-to-end demo: managed admit, relay refusal, routing, who-saw
+    scripts/dev attest-status      # the attestation of each Mac from a running node (or how to try selftest)
 
 All three need only Python's standard library and `openssl`. The fixtures build fake App Attest /
 Managed Device Attestation roots so the protocol and policy logic run anywhere; the VERIFICATION
@@ -75,7 +75,7 @@ logic exercised is the same logic that runs against real evidence.
    and the hardware, not secrecy from the owner. For anything sensitive, that is not enough — use a
    managed fleet or do not put sensitive prompts through other people's machines.
 
-## Launcher lines to add to `./gumi`
+## Launcher lines to add to `gumi`
 
 Add these three cases next to the existing `guard-selftest` / `beta-test` cases (do not edit the
 launcher as part of this layer — these are for whoever maintains it):
@@ -107,7 +107,7 @@ launcher as part of this layer — these are for whoever maintains it):
 
 ## Status
 
-The protocol and policy logic are tested on Linux with fakes (`./gumi attest-test`, 57 checks).
+The protocol and policy logic are tested on Linux with fakes (`scripts/dev attest-test`, 57 checks).
 Everything macOS-specific — the Swift helper, the LaunchDaemon, the MDM profile, the real App
 Attest / Managed Device Attestation calls — is UNTESTED ON A MAC and marked as such. Two open gaps
 (G1 App Attest assertion format, G2 claim-OID mapping) are documented in the threat model and the

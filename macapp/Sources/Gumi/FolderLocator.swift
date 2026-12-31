@@ -1,6 +1,6 @@
 import Cocoa
 
-/// Finds and checks the project folder (the one that holds `gumi` and `.venv`).
+/// Finds and checks the project folder (the one that holds `scripts/dev` and `.venv`).
 @MainActor
 enum FolderLocator {
     enum Check {
@@ -20,7 +20,7 @@ enum FolderLocator {
         guard fm.fileExists(atPath: launcher, isDirectory: &isDirectory), !isDirectory.boolValue else {
             return .noLauncher
         }
-        // Make sure it is this project's launcher and not some other program called "gumi".
+        // Make sure it is this project's launcher and not some other project with a scripts/dev.
         guard fm.fileExists(atPath: folder.appendingPathComponent("setup.sh").path) else {
             return .noLauncher
         }
@@ -49,7 +49,7 @@ enum FolderLocator {
     }
 
     /// Saved choice, then the folder recorded at build time, then the folders above the
-    /// app, then ~/Downloads/gumi, then ~/gumi. Returns nil if none is the Gumi folder.
+    /// app, then ~/projects/gumi, then ~/gumi. Returns nil if none is the Gumi folder.
     static func resolve() -> URL? {
         var candidates: [URL] = []
         if let saved: String = UserDefaults.standard.string(forKey: defaultsKey), !saved.isEmpty {
@@ -68,7 +68,7 @@ enum FolderLocator {
             up = parent
         }
         let home: URL = FileManager.default.homeDirectoryForCurrentUser
-        candidates.append(home.appendingPathComponent("Downloads/gumi", isDirectory: true))
+        candidates.append(home.appendingPathComponent("projects/gumi", isDirectory: true))
         candidates.append(home.appendingPathComponent("gumi", isDirectory: true))
 
         for candidate: URL in candidates {
@@ -83,7 +83,7 @@ enum FolderLocator {
         for _ in 0..<10 {
             let panel: NSOpenPanel = NSOpenPanel()
             panel.title = "Choose the Gumi folder"
-            panel.message = "Choose the Gumi folder (the one that contains the file named \u{201C}gumi\u{201D})."
+            panel.message = "Choose the Gumi folder (the one that contains the file named \u{201C}setup.sh\u{201D})."
             panel.prompt = "Choose"
             panel.canChooseDirectories = true
             panel.canChooseFiles = false
@@ -93,7 +93,7 @@ enum FolderLocator {
             guard response == NSApplication.ModalResponse.OK, let url: URL = panel.url else { return nil }
             if isGumiFolder(url) { return url }
             let again: Int = UI.alert("That is not the Gumi folder",
-                                      "The folder must contain the files \u{201C}gumi\u{201D} and \u{201C}setup.sh\u{201D}.",
+                                      "The folder must contain the files \u{201C}scripts/dev\u{201D} and \u{201C}setup.sh\u{201D}.",
                                       buttons: ["Choose Again", "Cancel"], style: .warning)
             if again != 0 { return nil }
         }

@@ -1,7 +1,7 @@
 """Where a node keeps its state, and small machine facts.
 
 Everything lives under one folder: $GUMI_HOME, default ~/.gumi.  Nothing else on the machine
-is written by the beta commands (models stay inside the bundle folder).
+is written by the everyday commands.
 
     $GUMI_HOME/
         node.json        this Mac's part in the network (role, ports, model, how to reach the coordinator)
@@ -9,7 +9,8 @@ is written by the beta commands (models stay inside the bundle folder).
         net/             the guminet home (CA on the first Mac, this device's key and certificate)
         guard.json       optional owner-guard threshold overrides
         guard-pause      owner's switch: while this file exists the Mac serves nothing
-        run/up.lock      held while `./gumi up` runs (a second copy is refused)
+        models/          downloaded models ($GUMI_MODELS changes the place)
+        run/up.lock      held while `gumi up` runs (a second copy is refused)
         run/up.json      pid and ports of the running node
         run/status.json  the last status the coordinator sent this Mac (numbers and names only)
 
@@ -26,27 +27,32 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-BUNDLE = os.path.dirname(os.path.dirname(HERE))          # the folder that holds `gumi`
-PROTO = os.path.join(BUNDLE, "prototype")
-JOIN = os.path.join(BUNDLE, "join")
+DEFAULT_MODEL = "mlx-community/Qwen3.6-35B-A3B-OptiQ-4bit"   # the same as in models.env
+
+# Run from a clone of the repository (developers), or installed as a package (everyone else)?
+_root = os.path.dirname(os.path.dirname(HERE))
+SOURCE = _root if os.path.isfile(os.path.join(_root, "pyproject.toml")) \
+    and os.path.isdir(os.path.join(_root, "prototype", "gumichain")) else None
+SITE = os.path.dirname(HERE)                             # installed: the folder that holds every package
+IMPORT_PATHS = [SITE, os.path.join(SOURCE, "prototype"), os.path.join(SOURCE, "join"), SOURCE] if SOURCE else [SITE]
 
 DEFAULT_NODE_PORT = 7700        # every Mac: the port other Macs of the network connect to
-DEFAULT_ENROL_PORT = 7701       # first Mac only: where `./gumi join` enrols
+DEFAULT_ENROL_PORT = 7701       # first Mac only: where `gumi join` enrols
 DEFAULT_API_PORT = 8080         # first Mac only: the OpenAI-compatible endpoint (loopback)
 
 
 def add_paths():
     """Make gumichain, guminet and guard importable (the launcher also sets PYTHONPATH)."""
-    for p in (os.path.dirname(HERE), PROTO, JOIN, BUNDLE):
+    for p in IMPORT_PATHS:
         if p not in sys.path:
             sys.path.insert(0, p)
 
 
 def child_env(extra=None):
     """Environment for child processes: the same import path, no .pyc files."""
-    paths = [os.path.dirname(HERE), PROTO, JOIN, BUNDLE]
-    if os.environ.get("GUMI_FAKE_MLX") == "1":            # TEST ONLY: numpy stand-in for mlx
-        paths.insert(0, os.path.join(PROTO, "engines", "fake_mlx"))
+    paths = list(IMPORT_PATHS)
+    if SOURCE and os.environ.get("GUMI_FAKE_MLX") == "1":  # TEST ONLY: numpy stand-in for mlx
+        paths.insert(0, os.path.join(SOURCE, "prototype", "engines", "fake_mlx"))
     old = os.environ.get("PYTHONPATH", "")
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths + ([old] if old else [])),
                PYTHONDONTWRITEBYTECODE="1")
@@ -62,6 +68,26 @@ def child_env(extra=None):
 
 def gumi_home():
     return os.path.abspath(os.path.expanduser(os.environ.get("GUMI_HOME") or "~/.gumi"))
+
+
+def models_dir():
+    """Where models are downloaded to.  One place per person, not per clone or version."""
+    return os.path.abspath(os.path.expanduser(os.environ.get("GUMI_MODELS") or os.path.join(gumi_home(), "models")))
+
+
+def models_dirs():
+    """Where models are looked for: the folder above, then models/ in a clone (where they were kept before)."""
+    return [models_dir()] + ([os.path.join(SOURCE, "models")] if SOURCE else [])
+
+
+def prepare_env():
+    """Settings the Hugging Face libraries read when they are imported."""
+    os.environ["GUMI_MODELS"] = models_dir()              # child processes look in the same place
+    if "HF_HOME" not in os.environ:
+        old = os.path.join(SOURCE, "models", "hf") if SOURCE else ""
+        os.environ["HF_HOME"] = old if old and os.path.isdir(old) else os.path.join(models_dir(), "hf")
+    if os.environ.get("GUMI_OFFLINE") == "1":
+        os.environ["HF_HUB_OFFLINE"] = "1"
 
 
 class Home:

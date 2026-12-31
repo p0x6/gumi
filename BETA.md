@@ -22,54 +22,54 @@ or only the part they will hold (see "Only the files a Mac needs"). Everything i
 
     cd path/to/gumi
     xattr -dr com.apple.quarantine .     # a downloaded folder is blocked by Gatekeeper until you do this
-    ./setup.sh                           # makes a private Python environment inside this folder
+    ./install.sh                         # installs the `gumi` command for your user (once per Mac)
 
 **1. On the first Mac: get the model** (about 23 GB; it says the size and asks before it
 starts; run it again if it is interrupted). On the other Macs you can do the same, or copy the
 `models` folder across (AirDrop, a disk, a cable), or wait until step 3 and fetch only that
-Mac's share with `./gumi get-model --for-plan`.
+Mac's share with `gumi get-model --for-plan`.
 
-    ./gumi get-model
+    gumi get-model
 
 **2. On the first Mac** (call it Mac A; it becomes the *coordinator*: the Mac you chat on):
 
-    ./gumi init
-    ./gumi up
+    gumi init
+    gumi up
 
-`init` prints one long line starting with `./gumi join gumi1:...`. That is the invite.
+`init` prints one long line starting with `gumi join gumi1:...`. That is the invite.
 Leave `up` running; it is this Mac's node.
 
 **3. On the other Mac** (Mac B), paste the invite line, then start its node:
 
-    ./gumi join gumi1:...
-    ./gumi up
+    gumi join gumi1:...
+    gumi up
 
 If `join` says it cannot reach the first Mac, do what it prints: it shows a line like
-`./gumi admit 192.168.1.10:7700` to type on Mac A (in a second Terminal window there). That
+`gumi admit 192.168.1.10:7700` to type on Mac A (in a second Terminal window there). That
 happens when Mac A's firewall blocks incoming connections; it is expected and fine.
 
 **4. Chat, on Mac A** (second Terminal window):
 
-    ./gumi chat                     # interactive: /reset, /status, /quit
-    ./gumi chat "Why is the sky blue?"
+    gumi chat                     # interactive: /reset, /status, /quit
+    gumi chat "Why is the sky blue?"
 
 A few seconds after both nodes are up, Mac A prints the plan, for example
 `plan: mac-a: layers 0–21 (11.7 GB) · mac-b: layers 21–40 (10.4 GB)`. The first answer needs
 the weights loaded on both Macs.
 
-A third Mac: `./gumi invite` on Mac A prints another invite; `join` and `up` on the new Mac.
+A third Mac: `gumi invite` on Mac A prints another invite; `join` and `up` on the new Mac.
 
 To compare speeds before and after any change, with the same prompts every time:
 
-    ./gumi bench                       # tokens/s, time to the first token, where each token's time goes, each Mac's link
-    ./gumi bench --conversations 1,2,4 # the same with that many answers at once
+    gumi bench                       # tokens/s, time to the first token, where each token's time goes, each Mac's link
+    gumi bench --conversations 1,2,4 # the same with that many answers at once
 
 ## The dashboard and the Mac app
 
 A running node also serves a small control page for this Mac only: state, the Macs and the
 plan, a chat pane, pause, settings, invites. Open it with
 
-    ./gumi open
+    gumi open
 
 The macOS app (`macapp/`, in progress) is a window around that same page and starts the node
 for you; what it talks to is described in `node/CONTROL_API.md`. The page has been checked by
@@ -77,7 +77,7 @@ tests on Linux but **has not been opened in Safari yet**.
 
 ## Using it from other programs
 
-While `./gumi up` runs on the coordinator Mac it serves the OpenAI chat API on that Mac only:
+While `gumi up` runs on the coordinator Mac it serves the OpenAI chat API on that Mac only:
 
     http://127.0.0.1:8080/v1          model name: shown by `up`, and by GET /v1/models
 
@@ -89,7 +89,7 @@ While `./gumi up` runs on the coordinator Mac it serves the OpenAI chat API on t
   `seed`, `stream_options.include_usage`, and the extension `"enable_thinking": true`.
 - Answered with a 400 that says so: `n` above 1, tools / function calling, `logprobs`,
   `response_format` other than text.
-- Up to 4 answers are generated at the same time (`./gumi up --max-conversations N` on Mac A; 1
+- Up to 4 answers are generated at the same time (`gumi up --max-conversations N` on Mac A; 1
   is the old one-at-a-time behaviour). Up to 4 more requests wait in line; beyond that the
   reply is 429 with a message. If the group cannot serve, the reply is 503 and says what is
   missing. See "Several conversations at once".
@@ -99,7 +99,7 @@ While `./gumi up` runs on the coordinator Mac it serves the OpenAI chat API on t
   a name the group matches a request to a kept conversation by its content (a follow-up that
   returns the previous answer unchanged, or the longest common beginning).
 - Other programs on the same Mac can reach it; other machines cannot. To change that:
-  `./gumi up --api-host 0.0.0.0 --api-key SOMETHING` (then send `Authorization: Bearer SOMETHING`).
+  `gumi up --api-host 0.0.0.0 --api-key SOMETHING` (then send `Authorization: Bearer SOMETHING`).
   The endpoint is plain HTTP: do not open it on a network you do not trust.
 - A follow-up question re-uses what was already computed: only the new part of the
   conversation is sent through the Macs (the reply's `usage.prompt_tokens_details.cached_tokens`
@@ -107,8 +107,8 @@ While `./gumi up` runs on the coordinator Mac it serves the OpenAI chat API on t
   unchanged, which chat programs do.
 
 Chat and the endpoint are on the coordinator Mac. Another Mac of the group can run
-`./gumi chat` too if the coordinator can be reached from it and you allow it:
-`./gumi role mac-b worker,client` on Mac A.
+`gumi chat` too if the coordinator can be reached from it and you allow it:
+`gumi role mac-b worker,client` on Mac A.
 
 ## Several conversations at once
 
@@ -134,10 +134,10 @@ Each conversation keeps its own speed until one Mac's GPU is busy all the time (
 tokens/s at 8 ms per step); after that they share. On the Macs the real curve will differ:
 several conversations on one GPU are run one step after the other here (not batched), and
 MLX's memory use per conversation is added (below). Measure with
-`./gumi bench --conversations 1,2,4`.
+`gumi bench --conversations 1,2,4`.
 
 - Each conversation has its own state on every Mac: about 64 MB plus 20 kB per token of
-  context, across the chain (measured on the real model). `./gumi status` shows how many are
+  context, across the chain (measured on the real model). `gumi status` shows how many are
   kept and the estimate. By default at most 8 conversations and 1 GB of such state are kept;
   the conversation that was idle longest is forgotten first (its next question is then
   computed from the start). Environment: `GUMI_MAX_KEPT_CONVERSATIONS`, `GUMI_CONV_STATE_MB`.
@@ -146,7 +146,7 @@ MLX's memory use per conversation is added (below). Measure with
 - If a Mac leaves while several answers are being written, the model is laid out again once
   and every one of them is replayed and continues; if the remaining Macs cannot hold the model,
   every one of them stops with the reason.
-- `./gumi chat` in two Terminal windows are two conversations. `/reset` forgets only its own.
+- `gumi chat` in two Terminal windows are two conversations. `/reset` forgets only its own.
 
 ## The fastest link is used automatically
 
@@ -155,7 +155,7 @@ each Mac (a few small exchanges over a real encrypted connection, every 30 s and
 interface appears or disappears) and uses the fastest for the model's traffic. Plug a
 Thunderbolt or Ethernet cable between two Macs and, within a few seconds and between two
 answers, the traffic moves to it; pull it and the answer in progress continues over Wi-Fi.
-`./gumi status` shows the link in use per Mac, for example `Thunderbolt 0.4 ms` or
+`gumi status` shows the link in use per Mac, for example `Thunderbolt 0.4 ms` or
 `Wi-Fi 9.3 ms` (the median round trip of the last measurement). When a Mac of the chain is
 reached over Wi-Fi although both Macs have Thunderbolt ports, `up` says once what a cable
 would gain.
@@ -170,9 +170,9 @@ how quickly macOS reports a pulled cable (until it does, the group notices by si
 The model's weights are several files, and each Mac loads only its own layers. A Mac that is
 not the first one can fetch just the files those layers are in:
 
-    ./gumi get-model --for-plan          # while `./gumi up` runs here: what the plan gives this Mac
-    ./gumi get-model --for-layers 21:40  # or name the layers yourself
-    ./gumi get-model --dry-run ...       # only say what would be fetched
+    gumi get-model --for-plan          # while `gumi up` runs here: what the plan gives this Mac
+    gumi get-model --for-layers 21:40  # or name the layers yourself
+    gumi get-model --dry-run ...       # only say what would be fetched
 
 Each form says how many files and bytes it needs and asks before it starts (`--yes` answers for
 you); nothing is ever downloaded by `up` itself. Files already fetched are never fetched
@@ -183,7 +183,7 @@ but not the files, `status` and `up` say which Mac needs which files and how muc
 How much this saves depends on how the model's files are cut, which we could not look at from
 here. A file may hold layers of two Macs, and then both need it. To see it for your model:
 
-    ./gumi model-layout                  # each file's layers and bytes, every layer's size, the cost of cutting in 2/3/4
+    gumi model-layout                  # each file's layers and bytes, every layer's size, the cost of cutting in 2/3/4
 
 It prints numbers and file names only and saves them in `~/gumi-results/`; please send that
 file back. Not tested: a real download from huggingface.co (the tests use a stand-in hub on
@@ -200,17 +200,17 @@ holds only some of the weight files with the real MLX engine.
 |---|---|
 | `guard: serving` | The owner guard lets this Mac work. Otherwise it says why not: `unloaded (on_battery)`, `(lid_closed)`, `(settling)` just after waking, `(paused)`. |
 | `offers 14.2 GB` | Memory the guard allows for model weights right now. It comes from what is free, minus a reserve for you, never from the Mac's total memory. |
-| `holds layers 21–40` | What this Mac has loaded. `holds no layers` is normal until the coordinator has made a plan. `NO MODEL FILES`: run `./gumi get-model`. |
+| `holds layers 21–40` | What this Mac has loaded. `holds no layers` is normal until the coordinator has made a plan. `NO MODEL FILES`: run `gumi get-model`. |
 | `coordinator: connected, dialled out` | This Mac opened the connection. `it dialled in` means the coordinator did. Either is fine; both are tried all the time. `NOT CONNECTED` comes with a line saying why. |
 | on Mac A: `2 Macs connected · ready` | `busy` while answering (`answering 3 at once`); `NOT SERVING` comes with a line saying what is missing. |
 | `AWDL up` | See "Speed" below. |
 | `last answer 28.9 tok/s` | Speed of the most recent answer. |
 
-`./gumi status` on any Mac prints the whole gumi: who holds which layers, memory used and
+`gumi status` on any Mac prints the whole gumi: who holds which layers, memory used and
 offered, the link in use to each Mac and its round trip, how many conversations are active and
 kept, AWDL, guard state, warnings, the last answer's speed and where
 each token's time went (model, link, software), and recent events. After each answer
-`./gumi chat` prints the same split in one line and saves the numbers (never text) in
+`gumi chat` prints the same split in one line and saves the numbers (never text) in
 `~/gumi-results/`.
 
 Stop a node with Ctrl-C in its window. It says goodbye, stops its worker processes and
@@ -227,7 +227,7 @@ remove the file to let it serve again. Thresholds: `guard/README.md`.
 After a Mac wakes or `up` starts, the guard waits before trusting the Mac (normally a minute or
 two; shortened to a few seconds right after you type `up`).
 
-To run without it: `./gumi up --no-guard --budget-gb 16`.
+To run without it: `gumi up --no-guard --budget-gb 16`.
 
 ## What happens when a Mac leaves
 
@@ -240,17 +240,17 @@ To run without it: `./gumi up --no-guard --budget-gb 16`.
 - **A worker Mac goes quiet** (Wi-Fi drops out, the lid is closed): the answer waits, `chat` says
   "reconnecting to mac-b ..." once, and goes on where it was if the Mac is back within about 15 s:
   nothing is loaded again. A Mac with a spare copy takes over after about 3 s. Only after that is
-  the model laid out again as above. A crash is noticed at once. `./gumi health` shows how sure
-  the coordinator is about each Mac; `./gumi up --old-timeouts` brings the simple rule back
+  the model laid out again as above. A crash is noticed at once. `gumi health` shows how sure
+  the coordinator is about each Mac; `gumi up --old-timeouts` brings the simple rule back
   (gone after a few seconds of silence). Details: `node/HEALTH.md`.
 - **It comes back:** it is taken in again by itself. The plan is improved at the next idle
   moment, never in the middle of an answer unless something broke.
-- **The coordinator Mac stops:** the service stops. Start `./gumi up` there again; the other
+- **The coordinator Mac stops:** the service stops. Start `gumi up` there again; the other
   Macs reconnect by themselves. (A backup coordinator exists in the prototype but is not part
   of the beta.)
 - **Spare copies.** When Macs have memory left over after the model is placed, the coordinator
   uses it: first one *warm spare* that pre-loads the layers of the Mac most likely to leave,
-  then standbys. `./gumi up --redundancy none` on Mac A turns this off.
+  then standbys. `gumi up --redundancy none` on Mac A turns this off.
 
 ## Speed
 
@@ -261,8 +261,8 @@ two real Macs: about 16 ms of model time plus about 9 ms of Wi-Fi per token.
 Control. While it is up on *any* Mac of the group, Wi-Fi stalls and speed roughly halves
 (measured: 15.7 instead of 28.9 tokens/s). `up` tells you once when it is up. Two ways out:
 
-    ./gumi awdl-helper install     # asks for your password; the node then turns AWDL off while it serves
-    ./gumi up --awdl leave-on      # keep AWDL, accept the speed, no reminder
+    gumi awdl-helper install     # asks for your password; the node then turns AWDL off while it serves
+    gumi up --awdl leave-on      # keep AWDL, accept the speed, no reminder
 
 `awdl-helper install` prints exactly what it will run before it runs anything; `status` and
 `uninstall` exist too. While AWDL is off, AirDrop, AirPlay, Handoff, Universal Clipboard,
@@ -274,16 +274,16 @@ or Ethernet) avoids the problem altogether.
 While `up` runs, the first Mac records numbers in `~/.gumi/history/`: when each Mac was online or
 left, the layer layout, and for each answer the model, which Mac asked (or the HTTP endpoint), token
 counts and times. No prompt or answer text, no token ids, no addresses, and nothing is sent anywhere.
-Device ids are recorded, and those include the Mac's name in the gumi. Summary: `./gumi history`
-(`--days 7`, `--json`). Turn it off with `./gumi up --no-history` or `GUMI_HISTORY=0`; delete it
+Device ids are recorded, and those include the Mac's name in the gumi. Summary: `gumi history`
+(`--days 7`, `--json`). Turn it off with `gumi up --no-history` or `GUMI_HISTORY=0`; delete it
 by deleting that folder. At most 12 monthly files are kept.
 
 ## Managing the network (on Mac A)
 
-    ./gumi devices                    # who is enrolled, roles, last seen
-    ./gumi revoke mac-b               # remove a Mac for good
-    ./gumi role mac-b worker,client   # let a Mac chat too
-    ./gumi invite                     # a fresh invite (30 minutes, one Mac)
+    gumi devices                    # who is enrolled, roles, last seen
+    gumi revoke mac-b               # remove a Mac for good
+    gumi role mac-b worker,client   # let a Mac chat too
+    gumi invite                     # a fresh invite (30 minutes, one Mac)
 
 ## What it does not protect
 
@@ -296,7 +296,7 @@ without an invite can neither read the traffic nor connect. But:
   other Macs in it, and a Mac in the chain could return wrong values without being noticed.
   Use it between Macs whose owners trust each other.
 - An invite is a bearer token: whoever uses it first is in. Send it privately; it expires
-  after 30 minutes and works once. `./gumi devices` shows who is enrolled.
+  after 30 minutes and works once. `gumi devices` shows who is enrolled.
 - The first Mac holds the network's master key in `~/.gumi/net`. If that Mac is lost or the
   key is copied, make a new network (`rm -rf ~/.gumi` on every Mac, then `init` and `join`).
 - The HTTP endpoint is plain HTTP for programs on the coordinator Mac itself.
@@ -309,29 +309,29 @@ Prompts, answers and token ids are never written to disk by the gumi. Logs and t
 
 | what you see | what to do |
 |---|---|
-| macOS refuses to run `./setup.sh` or `./gumi` ("cannot be opened", "killed") | Gatekeeper: `xattr -dr com.apple.quarantine .` in the folder, once. Do not double-click the files; use Terminal. |
-| `join`: "Could not reach the first Mac" | Expected when Mac A's firewall blocks incoming connections. Type the `./gumi admit ...` line it prints on Mac A. |
+| macOS refuses to run `./setup.sh` or `gumi` ("cannot be opened", "killed") | Gatekeeper: `xattr -dr com.apple.quarantine .` in the folder, once. Do not double-click the files; use Terminal. |
+| `join`: "Could not reach the first Mac" | Expected when Mac A's firewall blocks incoming connections. Type the `gumi admit ...` line it prints on Mac A. |
 | `join` or `admit`: "Neither Mac could reach the other" | Both Macs block incoming connections, or they are on different networks. On ONE of them allow incoming connections for Python (System Settings > Network > Firewall > Options), or switch the firewall off while joining. Guest Wi-Fi often blocks Mac-to-Mac traffic altogether: use another network or a cable. |
 | macOS asks "allow Python to accept incoming connections?" | Allow it on at least one of the two Macs. If you may not (managed Mac), it still works as long as the other Mac allows it. |
 | `up`: "A node is already running on this Mac" | One node per Mac. Stop the other one with Ctrl-C in its window (or `kill` the pid it prints). |
-| `up`: "Port ... is in use by another program" | On a worker Mac nothing needs doing: it picks another port. On Mac A: stop the other program, or `./gumi up --port N` and start the others with `./gumi up --coordinator <Mac A's address>:N`. |
-| `NOT SERVING` / "Not enough memory: ... X GB is missing" | The message lists what each Mac offers and why a Mac cannot help. Close large apps on the Mac that offers little, plug it in, open its lid; add a Mac; or allow more with `./gumi up --budget-gb N` on a Mac (the guard still protects you from memory pressure). |
-| "model files not complete" | `./gumi get-model` on that Mac (run it again after an interruption), or copy the `models` folder again. |
-| "The Macs have the memory, but not all the model files where they are needed" | Do what the next lines say: `./gumi get-model --for-plan` on the Mac that is named. |
+| `up`: "Port ... is in use by another program" | On a worker Mac nothing needs doing: it picks another port. On Mac A: stop the other program, or `gumi up --port N` and start the others with `gumi up --coordinator <Mac A's address>:N`. |
+| `NOT SERVING` / "Not enough memory: ... X GB is missing" | The message lists what each Mac offers and why a Mac cannot help. Close large apps on the Mac that offers little, plug it in, open its lid; add a Mac; or allow more with `gumi up --budget-gb N` on a Mac (the guard still protects you from memory pressure). |
+| "model files not complete" | `gumi get-model` on that Mac (run it again after an interruption), or copy the `models` folder again. |
+| "The Macs have the memory, but not all the model files where they are needed" | Do what the next lines say: `gumi get-model --for-plan` on the Mac that is named. |
 | "has different model files than the coordinator" | The two Macs hold different builds of the model. Copy the `models` folder from Mac A. |
-| Half the expected speed | AWDL (see "Speed"). Also check `./gumi status`: the round trip per Mac should be a few ms on Wi-Fi. |
+| Half the expected speed | AWDL (see "Speed"). Also check `gumi status`: the round trip per Mac should be a few ms on Wi-Fi. |
 | `guard: unloaded (settling)` for a while after starting | Normal for up to about two minutes after the Mac woke. |
 | The same question gives slightly different text than on a single Mac | Expected. Different chips (M4, M5) round numbers slightly differently, so after some tokens the text can diverge from what one Mac alone would write. Both are valid outputs of the model. With `--temperature 0` and the same Macs holding the same layers, the answer repeats. |
-| "this Mac may not use the group for chat" | On Mac A: `./gumi role <that Mac> worker,client`. |
-| A worker Mac shows `NOT CONNECTED` after Mac A's address changed (new Wi-Fi) | `./gumi up --coordinator <Mac A's new address>:7700` on the worker Mac. Addresses are in `./gumi info`. |
-| The node crashes at start on a Mac | `./gumi up --no-native` (the guard uses command-line readings only), or `./gumi up --no-guard --budget-gb N`. Worker logs are in `~/.gumi/run/worker-0.log`. |
+| "this Mac may not use the group for chat" | On Mac A: `gumi role <that Mac> worker,client`. |
+| A worker Mac shows `NOT CONNECTED` after Mac A's address changed (new Wi-Fi) | `gumi up --coordinator <Mac A's new address>:7700` on the worker Mac. Addresses are in `gumi info`. |
+| The node crashes at start on a Mac | `gumi up --no-native` (the guard uses command-line readings only), or `gumi up --no-guard --budget-gb N`. Worker logs are in `~/.gumi/run/worker-0.log`. |
 | Starting over | Ctrl-C the nodes, `rm -rf ~/.gumi` on each Mac, then `init` / `join` again. |
 
 ## Known limitations
 
 - **Only partly tried on real Macs:** see the top of this page. The owner guard's latest memory
   rule, the AWDL helper and recovery from a dropout have only run in simulation.
-- The dashboard page (`./gumi open`) and the control API behind it are new and have only been
+- The dashboard page (`gumi open`) and the control API behind it are new and have only been
   driven by tests, never by a browser on a Mac.
 - One coordinator. If Mac A stops, the service stops until `up` runs there again.
 - Several conversations are interleaved, not batched: each Mac still computes one conversation's
@@ -341,16 +341,16 @@ Prompts, answers and token ids are never written to disk by the gumi. Logs and t
   that pause longer. A warm spare avoids the reload but still replays its own share.
 - When a re-plan gives a Mac a layer range that overlaps what it already holds, it still
   unloads and loads the whole range (the engine cannot keep part of a slice yet).
-- Text in `./gumi chat` and the chat pane is shown at a steady pace (about 0.12 s behind the
+- Text in `gumi chat` and the chat pane is shown at a steady pace (about 0.12 s behind the
   model, never more than 0.15 s at the end of an answer) so short network stalls are not seen
-  as stutter; `./gumi chat --no-smooth` or the `smooth` setting turns that off. Programs using
+  as stutter; `gumi chat --no-smooth` or the `smooth` setting turns that off. Programs using
   the HTTP endpoint get every token the moment it exists.
 - A Mac that holds a spare copy holds its own layers and the spare's at once, so spares only
   appear when memory is plentiful. With two Macs and a 22 GB model there is usually none.
 - Thinking is off unless you ask (`--think`, `"enable_thinking": true`). With some chat
   templates a follow-up re-computes the previous answer (the template writes history
   differently from how it was generated); correct, just slower.
-- Sampling uses the 64 most likely tokens (`./gumi up --top-k N` on Mac A). `temperature 0`
+- Sampling uses the 64 most likely tokens (`gumi up --top-k N` on Mac A). `temperature 0`
   is exact.
 - Macs find each other by the addresses known at `join` (and whatever each reports later), not
   by Bonjour. If the coordinator's address changes, see the table above.
@@ -360,7 +360,7 @@ Prompts, answers and token ids are never written to disk by the gumi. Logs and t
   it includes waiting for the other conversations' turns); the per-layer memory figures
   come from the model files' headers and are estimates of what a Mac really uses (5% is added
   for working room; conversations use more: see above). Tensors no text slice loads (a vision
-  tower, an extra head) are not counted; `./gumi model-layout` lists them.
+  tower, an extra head) are not counted; `gumi model-layout` lists them.
 - No tools / function calling, no images, no `n > 1`, no logprobs on the endpoint.
 - Workers pass data through the coordinator (never straight to each other), which costs one
   network round trip per Mac per token.

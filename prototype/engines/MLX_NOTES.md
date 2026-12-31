@@ -127,11 +127,11 @@ None of this says anything about real MLX: lazy loading, memory, Metal, numerics
 ### First run on the Mac
 
 ```
-./gumi chat-selftest            # no MLX needed
-./gumi chat-diagnose            # smoke model; writes ~/gumi-results/chat-diagnose-<time>.json
-./gumi chat "Why is the sky blue?" --kill-after 10
-./gumi chat-diagnose --target   # then the 23 GB model
-./gumi chat --target "Why is the sky blue?"
+scripts/dev chat-selftest            # no MLX needed
+scripts/dev chat-diagnose            # smoke model; writes ~/gumi-results/chat-diagnose-<time>.json
+gumi chat "Why is the sky blue?" --kill-after 10
+scripts/dev chat-diagnose --target   # then the 23 GB model
+gumi chat --target "Why is the sky blue?"
 ```
 
 ## 1. Where the model lives and how it is built

@@ -95,7 +95,7 @@ The delays use `Task.sleep` because ordinary timers do not fire while an app is 
 If Quit hangs: `pgrep -fl app-serve`, and send the log.
 
 **B2. Attached service.** If `~/.gumi/control.json` names a live process that answers, the
-app attaches instead of starting its own (for example `./gumi up` in Terminal). **Quit Gumi
+app attaches instead of starting its own (for example `gumi up` in Terminal). **Quit Gumi
 then stops that service too** (SIGTERM, SIGKILL after 8 s), because the rule is that Quit
 leaves nothing running. "Quit and keep serving" is not implemented: the service exits when
 its parent goes away, by design.
@@ -153,7 +153,7 @@ Checked against `node/CONTROL_API.md` and `node/guminode/control.py` as they sto
 was finished; nothing in them contradicts the app. Everything the app assumes is in
 `Sources/Gumi/ServiceAPI.swift`.
 
-- Launch `./gumi app-serve --foreground`, stdin a pipe that stays open. (The launcher
+- Launch `gumi app-serve --foreground`, stdin a pipe that stays open. (The launcher
   `exec`s Python, so the child's pid is the service's pid.)
 - Ready when stdout has `CONTROL {"port":N,"token":"..."}`; fallback: a `control.json` newer
   than the launch whose pid is alive (checked every second; gives up after 2 minutes).
@@ -199,7 +199,7 @@ Before each: `pgrep -fl app-serve` prints nothing; the app is not running.
    the window shows the last log lines and a Try Again button.
 10. **Attach.** With the app running, run a second copy: `macapp/build/Gumi.app/Contents/MacOS/Gumi`
     from Terminal should just bring the first to the front and exit. Then quit the app, run
-    `./gumi app-serve` in Terminal (without `--foreground`), open the app: `pgrep -fl app-serve`
+    `gumi app-serve` in Terminal (without `--foreground`), open the app: `pgrep -fl app-serve`
     still shows one process, and the dashboard works. Quit Gumi stops that Terminal one too (B2).
 11. **Start at Login.** Tick it; check System Settings > General > Login Items; log out and in.
     Untick; it disappears. Toggle it in the dashboard's settings and check the menu follows.

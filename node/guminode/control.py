@@ -1,6 +1,6 @@
 """The local control server: what the macOS app and the dashboard talk to.  See CONTROL_API.md.
 
-One process per Mac (`./gumi up`, or `./gumi app-serve` which also runs before the Mac has
+One process per Mac (`gumi up`, or `gumi app-serve` which also runs before the Mac has
 created or joined a network).  It owns the node (agent.Agent, started and stopped on request,
 in this process) and serves, on 127.0.0.1 only:
 
@@ -155,7 +155,7 @@ class Control:
             if node is None:
                 return "This Mac is not part of a group yet."
             if not node.get("model"):
-                return "No model is set. Pass --model, or set TARGET_MODEL in models.env."
+                return "No model is set. Pass --model, or set GUMI_DEFAULT_MODEL."
             self.home.ensure()
             if self.out is None:
                 self.out = _Log(self.home.node_log)
@@ -248,7 +248,7 @@ class Control:
                 for x in n.get("warnings", []):
                     if "AWDL" in x:
                         warnings.append(dict(code="awdl_up", text="%s: AWDL is up, which roughly halves the speed over "
-                                             "Wi-Fi. Install the AWDL helper on that Mac (./gumi awdl-helper install) "
+                                             "Wi-Fi. Install the AWDL helper on that Mac (gumi awdl-helper install) "
                                              "or accept it in Settings." % n["name"]))
                     elif "model files" in x:
                         warnings.append(dict(code="model_missing", text="%s: %s" % (n["name"], x)))
@@ -275,7 +275,7 @@ class Control:
         if me["awdl"] == "up" and me["awdl_helper"] != "installed" and self.settings.get("awdl") != "leave_on":
             if not any(w["code"] == "awdl_up" and w["text"].startswith(str(me["name"])) for w in warnings):
                 warnings.append(dict(code="awdl_up", text="AWDL is up on this Mac, which roughly halves the speed over "
-                                     "Wi-Fi. Install the helper (./gumi awdl-helper install) or choose to leave it on "
+                                     "Wi-Fi. Install the helper (gumi awdl-helper install) or choose to leave it on "
                                      "in Settings."))
         # ---- the state, in one word and one sentence
         busy = bool(cs and cs.get("busy"))
@@ -284,7 +284,7 @@ class Control:
             if self.join_pending:
                 jp = self.join_pending
                 detail = jp.get("error") or ("Waiting for the first Mac to connect here. On the first Mac: "
-                                             "./gumi admit %s (or Admit in its app)." % jp["admit_address"])
+                                             "gumi admit %s (or Admit in its app)." % jp["admit_address"])
         elif ag is None:
             if self.last_error:
                 state, detail = "error", self.last_error
@@ -379,7 +379,7 @@ class Control:
             threading.Thread(target=wait, daemon=True).start()
             raise ApiError(503, "founder_unreachable",
                            "%s Its firewall may block incoming connections. This Mac is now waiting for the first Mac "
-                           "to connect here instead: on the first Mac choose Admit (or run ./gumi admit %s). This "
+                           "to connect here instead: on the first Mac choose Admit (or run gumi admit %s). This "
                            "page continues by itself when that is done." % (e, addr), admit_address=addr)
         except enrol.EnrolError as e:
             raise ApiError(400, "join_failed", str(e))
@@ -508,7 +508,7 @@ class Control:
         with self.lock:
             if self.download["running"]:
                 return dict(started=False, running=True)
-            dest = os.path.join(home.BUNDLE, "models", os.path.basename(name.rstrip("/")))
+            dest = os.path.join(home.models_dir(), os.path.basename(name.rstrip("/")))
             self.download = dict(done_bytes=0, total_bytes=None, running=True, error=None, dest=dest)
 
         def run():
@@ -837,10 +837,10 @@ def run(a, mode):
     if mode == "up":
         node = ctl.node()
         if node is None:
-            print("This Mac is not part of a group yet.\n  First Mac:   ./gumi init\n  Other Macs:  ./gumi join <invite>")
+            print("This Mac is not part of a group yet.\n  First Mac:   gumi init\n  Other Macs:  gumi join <invite>")
             return 2
         if not node.get("model"):
-            print("No model is set. Pass --model, or set TARGET_MODEL in models.env.")
+            print("No model is set. Pass --model, or set GUMI_DEFAULT_MODEL.")
             return 2
     pid = hm.lock()
     if pid is not None:
@@ -848,6 +848,14 @@ def run(a, mode):
               "window%s before starting another." % (" (pid %d)" % pid if pid else "", hm.dir,
                                                     ", or `kill %d`," % pid if pid else ""))
         return 5
+    if hm.read(hm.up_json):                     # removed on every orderly stop
+        print("Last time, Gumi stopped unexpectedly here. If it keeps happening, try:  gumi up --no-native\n"
+              "(the owner guard then only uses command-line readings), or  gumi up --no-guard --budget-gb N\n"
+              "Logs: %s" % hm.run)
+        try:
+            os.unlink(hm.up_json)
+        except OSError:
+            pass
     try:                                        # debugging aid: `kill -USR2 <pid>` writes every thread's stack
         import faulthandler
         ctl._stacks = open(os.path.join(hm.run, "stacks.log"), "w")

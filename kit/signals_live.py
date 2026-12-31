@@ -656,7 +656,7 @@ def main():
     print(f"\nStopped. {ticks} readings, {lines['n']} lines written, {reader.spawns} commands run.")
     print(f"Processor time used, including commands: {cpu:.1f} s over {awake:.0f} s awake "
           f"= {100 * cpu / awake:.2f}% of one core.")
-    print(f"Next: ./gumi signals-report {path}")
+    print(f"Next: scripts/dev signals-report {path}")
 
 
 if __name__ == "__main__":

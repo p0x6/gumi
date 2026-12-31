@@ -10,7 +10,7 @@ First thing to do on a real Mac, about two minutes:
     python3 test_signals.py
     python3 signals_live.py --once       # every reading taken two ways; they should agree
     pmset -g log | tail -200             # compare by eye with the sample in test_signals.py
-    ./gumi signals-history
+    scripts/dev signals-history
 
 ## What counts as a departure
 
@@ -83,7 +83,7 @@ First thing to do on a real Mac, about two minutes:
    Function names, argument types and return types for CoreGraphics, IOKit and
    CoreFoundation were written from memory of Apple's headers. A wrong type
    can crash the process, which is why they are tried in a child process first
-   and why `./gumi signals-log` restarts with `--no-native` after a crash.
+   and why `scripts/dev signals-log` restarts with `--no-native` after a crash.
    Check: `python3 signals_live.py --once` lists which calls passed and prints
    both sets of readings.
 2. **Wi-Fi signal through CoreWLAN from plain Python.** Calling an Objective-C

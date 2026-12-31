@@ -22,8 +22,11 @@ most work: the tests use a stand-in model and pretend Macs.
 git clone <this repository>
 cd <the folder>
 ./setup.sh
-./gumi test
+scripts/dev test
 ```
+
+`scripts/dev` is for developers: `scripts/dev help` lists the tests, experiments and measurements, and any other command, such as
+`scripts/dev up`, runs `gumi` with the code in your clone. `./install.sh --from .` installs your clone as the `gumi` command.
 
 More: [docs/contributing/testing.mdx](docs/contributing/testing.mdx) and
 [docs/contributing/architecture.mdx](docs/contributing/architecture.mdx).
@@ -64,7 +67,7 @@ docs: explain how to add a third Mac
 
 1. One change per pull request. Smaller is reviewed sooner.
 2. A bug fix comes with a test that fails without the fix.
-3. Run `./gumi test`, and say if anything failed.
+3. Run `scripts/dev test`, and say if anything failed.
 4. Say what you ran it on. "Simulation only" is a fine answer; leaving it out is not.
 5. Update the docs in the same pull request.
 6. If an AI tool wrote a meaningful part, say so. You are responsible for every line either way.

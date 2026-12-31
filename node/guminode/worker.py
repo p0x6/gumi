@@ -16,7 +16,7 @@ Added here (the chain protocol itself is untouched: see gumichain/worker.py):
                    budget the owner guard gave this worker; the load time is reported
   unload           the coordinator may tell the worker to drop its weights (a re-plan)
   (top-k sampling, want="topk:K", is part of gumichain's worker since wire version 2)
-  status           the coordinator's status snapshot, handed to the node agent for `./gumi status`
+  status           the coordinator's status snapshot, handed to the node agent for `gumi status`
   warm             {"t": "warm", "layers"}: the coordinator says which layers this worker is about
                    to be asked to load.  The worker reads the weight files of those layers once, in
                    the background and at low I/O priority, so that they are in the OS file cache
@@ -42,7 +42,14 @@ import sys
 import threading
 import time
 
-from . import health, home, netio, testnet
+from . import health, home, netio
+
+if home.SOURCE and os.environ.get("GUMI_TEST_NET"):      # TEST ONLY; not part of an installed Gumi
+    from . import testnet
+else:
+    class testnet:
+        wrap = staticmethod(lambda sock: sock)
+        via = staticmethod(lambda addr, timeout: addr)
 
 home.add_paths()
 import numpy as np                                         # noqa: E402

@@ -18,23 +18,24 @@ the internet, and it is built for laptops: people close them, unplug them and ne
 You need two Apple Silicon Macs on the same network and about 23 GB of disk on the first.
 
 ```bash
-# on both Macs, inside this folder
-./setup.sh
+# on both Macs: installs the `gumi` command (needs access to this repository while it is private)
+git clone git@github.com:p0x6/gumi.git && cd gumi
+./install.sh
 
 # on the first Mac
-./gumi get-model          # says the size and asks first
-./gumi init               # prints an invite
-./gumi up                 # leave it running
+gumi get-model          # says the size and asks first
+gumi init               # prints an invite
+gumi up                 # leave it running
 
 # on the other Mac: paste the invite that init printed
-./gumi join gumi1:...
-./gumi up
+gumi join gumi1:...
+gumi up
 
 # back on the first Mac, in a second window
-./gumi chat
+gumi chat
 ```
 
-Full guide: [docs/quickstart.mdx](docs/quickstart.mdx).
+Update with `gumi update`. Full guide: [docs/quickstart.mdx](docs/quickstart.mdx).
 
 ## Is this for you?
 

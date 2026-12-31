@@ -7,10 +7,10 @@ that an answer stops and the model is loaded again.
 ## Before you start
 
 1. Both Macs: plugged in, lid open, connected by Wi-Fi only (no Ethernet or Thunderbolt cable between them).
-2. Both Macs run this version. Start `./gumi up` on A, then on B.
-3. On A, in a second window: `./gumi health`. Wait until both Macs say `healthy`. The column
+2. Both Macs run this version. Start `gumi up` on A, then on B.
+3. On A, in a second window: `gumi health`. Wait until both Macs say `healthy`. The column
    "gone after" should say 15.0 s for B. If it says 9.0 s, B thinks it may be leaving (battery?): plug it in.
-4. On A, save the starting point: `./gumi health --json > ~/Desktop/before.json`
+4. On A, save the starting point: `gumi health --json > ~/Desktop/before.json`
 
 ## How to switch Wi-Fi off for an exact time
 
@@ -24,9 +24,9 @@ rejoin, so B is really away longer than the number. Note roughly how long.
 
 ## Part 1: during an answer
 
-On A run `./gumi chat` and ask for something long ("Tell me a very long story"). While the text is
+On A run `gumi chat` and ask for something long ("Tell me a very long story"). While the text is
 running, switch B's Wi-Fi off. Do this once each for 3, 10 and 30 s. Between tests wait until
-`./gumi health` says `healthy` for both.
+`gumi health` says `healthy` for both.
 
 | Wi-Fi off | what you should see on A |
 |---|---|
@@ -41,24 +41,24 @@ Then switch B's Wi-Fi off, again once each for 3, 10 and 30 s.
 
 | Wi-Fi off | what you should see |
 |---|---|
-| 3 s, 10 s | nothing in the chat. `./gumi health` shows B as `suspect` for a moment, then `healthy`; "Layouts rebuilt" does not go up. The next question is answered normally |
+| 3 s, 10 s | nothing in the chat. `gumi health` shows B as `suspect` for a moment, then `healthy`; "Layouts rebuilt" does not go up. The next question is answered normally |
 | 30 s | B is shown as `gone`, later as `healthy` again; "Layouts rebuilt" may go up. The next question works |
 
 ## What to paste back
 
 From Mac A, after each part:
 
-    ./gumi health --json
-    ./gumi history
+    gumi health --json
+    gumi history
 
 And in a few words, for each of the six tests: did the text go on, roughly how many seconds did it
 stop, and any message you saw. Neither command prints questions or answers.
 
 ## Back to the old behaviour
 
-If something is wrong, stop `./gumi up` on A with Ctrl-C and start it like this:
+If something is wrong, stop `gumi up` on A with Ctrl-C and start it like this:
 
-    ./gumi up --old-timeouts
+    gumi up --old-timeouts
 
 Only Mac A needs it; B can stay as it is. It lasts until the next start without `--old-timeouts`.
 If you have time, repeat the test that went wrong this way and say whether it differs.
