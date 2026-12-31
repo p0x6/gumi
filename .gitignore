@@ -1,8 +1,49 @@
-.venv/
+# Models: tens of GB, and under their own licenses
 /models/
+*.safetensors
+*.gguf
+
+# Python
+.venv/
 __pycache__/
+*.pyc
+.pytest_cache/
+
+# Built things
+/macapp/build/
+/macapp/.build/
+/macapp/*.xcodeproj/
+/macapp/DerivedData/
+/attest/macos/**/.build/
+/attest/macos/**/build/
+*.app
+*.dmg
+*.pkg
+*.dSYM/
+/dist/
 node_modules/
 cdk.out/
-results/
-*.pyc
-prototype/out/
+.mintlify/
+
+# Measurements and logs: may name people's Macs
+/results/
+/swarm-results/
+/prototype/out/
+*.log
+
+# Never commit: identities, keys and local settings
+.swarm/
+*.pem
+*.key
+*.p12
+*.mobileprovision
+.env
+.env.*
+
+# Editors and macOS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.zip
+*.tar.gz

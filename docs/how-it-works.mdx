@@ -1,0 +1,53 @@
+---
+title: "How it works"
+description: "What happens between your question and the answer."
+---
+
+A language model is a stack of layers. Text goes in at the bottom, passes through every layer in order, and
+the next word comes out at the top. Then it starts again for the word after that.
+
+Each Mac holds some of those layers. For a 40-layer model on two Macs, one might hold layers 0 to 19 and the
+other layers 20 to 39.
+
+```mermaid
+sequenceDiagram
+    participant You
+    participant A as First Mac (layers 0-19)
+    participant B as Second Mac (layers 20-39)
+    You->>A: question
+    loop every word
+        A->>A: run its layers
+        A->>B: about 8 KB of numbers
+        B->>B: run its layers
+        B->>A: candidates for the next word
+        A->>You: the word
+    end
+```
+
+Your text stays on the first Mac. What crosses the network is a list of numbers, which is **not** the same as
+being private: see [Privacy](/privacy).
+
+## The parts
+
+**The coordinator** is the first Mac. It decides who holds which layers, passes data along, and serves chat and
+the API. If it stops, everything stops until it is started again.
+
+**The planner** gives each Mac layers according to the memory it offers. It uses as few Macs as will fit the
+model, because every extra Mac adds a trip across the network. Memory left over can hold a spare copy.
+
+**The owner guard** runs on each Mac and decides whether that Mac may help right now. See
+[Sharing your Mac](/guides/sharing-your-mac).
+
+**The health check** notices when a Mac goes quiet and tells a short dropout from a real departure. See
+[When a Mac leaves](/guides/when-a-mac-leaves).
+
+## Several people at once
+
+While one Mac works on its layers, the others would be waiting. So up to four conversations take turns, each
+filling the other's gaps. Each keeps its own memory on every Mac, and they never mix.
+
+## Which models work
+
+The default is `Qwen3.6-35B-A3B` in a 4-bit build, about 23 GB, and it is the only large model tested. The
+engine is written for the Qwen 3.5 and 3.6 families and for plain Qwen 2 and 3 models. Others will need
+work: see [Roadmap](/contributing/roadmap).

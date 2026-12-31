@@ -1,0 +1,61 @@
+---
+title: "Performance"
+description: "Measured on two real Macs, with the conditions."
+---
+
+All numbers on this page come from two real Macs unless marked otherwise: an M5 Pro with 48 GB and an M4 Max with
+36 GB, macOS 27, running Qwen3.6-35B-A3B in 4-bit. "Tokens" are pieces of words, roughly three quarters of a word each.
+
+| Setup | Tokens per second |
+|---|---|
+| One Mac holding the whole model (M5 Pro) | 68 |
+| Two Macs over Wi-Fi, best measured, early hand-started version | 28.9 |
+| Two Macs over Wi-Fi, current version, one conversation | 23 to 25 |
+| Two Macs over Wi-Fi, four conversations, total | about 87 |
+
+**One Mac is faster when the model fits.** Splitting is for models that do not.
+
+The four-conversation figure is tokens delivered divided by time, over the undisturbed part of a 500-run test.
+`./swarm bench` currently prints a higher "together" figure, because it adds up each conversation's own speed.
+
+## Where the time goes
+
+For one conversation, a token took about 40 ms: roughly 14 to 17 ms of computing on one Mac, 18 ms on the other,
+and 7 ms on the network. The program itself adds less than half a millisecond.
+
+A graphics chip that pauses between steps runs the next one slower. That is why four conversations together get
+far more than one: the chips stay busy.
+
+## AirDrop
+
+macOS keeps a second Wi-Fi interface, called AWDL, for AirDrop, AirPlay, Handoff and Universal Control. While it is
+up on either Mac, ordinary Wi-Fi stalls.
+
+| AWDL | Typical delay | Slowest 1% | Tokens per second |
+|---|---|---|---|
+| Up | 9 ms | over 224 ms | 15.7 |
+| Off on both Macs | 9 ms | over 32 ms | 28.9 |
+
+It can be up even when AirDrop is switched off. To have it turned off while the Mac is helping:
+
+```bash
+./swarm awdl-helper install
+```
+
+It asks for your password and shows what it will do first. AirDrop, AirPlay, Handoff, Universal Clipboard, Universal
+Control and Sidecar stop working on that Mac meanwhile. The helper has not been tried on a real Mac yet. A cable
+between the Macs avoids the problem.
+
+## When someone is using their Mac
+
+During part of the 500-run test, the owner was training another model on the M5 Pro. The total fell from about 87 to
+61 tokens per second. No answer failed, and the owner noticed no lag.
+
+## Measure yours
+
+```bash
+./swarm bench
+./swarm bench --conversations 1,2,4
+```
+
+It saves numbers only, in `~/swarm-results`. Please share them with the "Report from a real Mac" form.

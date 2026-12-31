@@ -1,0 +1,15 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "mint",
+  "name": "Pooled LLM (working title)",
+  "description": "Run an open-weight model that is too big for one Mac, on the spare memory of several.",
+  "colors": { "primary": "#0F766E", "light": "#2DD4BF", "dark": "#0F766E" },
+  "navigation": {
+    "groups": [
+      { "group": "Start here", "pages": ["index", "quickstart", "how-it-works", "privacy", "performance"] },
+      { "group": "Guides", "pages": ["guides/models", "guides/use-from-other-apps", "guides/when-a-mac-leaves", "guides/sharing-your-mac", "guides/manage-the-network", "guides/troubleshooting"] },
+      { "group": "Reference", "pages": ["reference/commands", "reference/settings"] },
+      { "group": "Contributing", "pages": ["contributing/architecture", "contributing/testing", "contributing/roadmap"] }
+    ]
+  }
+}

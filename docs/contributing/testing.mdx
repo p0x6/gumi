@@ -1,0 +1,49 @@
+---
+title: "Testing"
+description: "Most of it needs neither a Mac nor a model."
+---
+
+```bash
+./swarm test
+```
+
+Runs the quick version of every suite with a stand-in model. Separate parts:
+
+| Command | Covers | Time |
+|---|---|---|
+| `python3 node/tests/run_tests.py --fast` | The product with virtual Macs, quick subset | 2 to 3 minutes |
+| `python3 node/tests/run_tests.py` | All of it. Needs `pip install huggingface_hub` | 15 minutes or more |
+| `python3 guard/tests/run_tests.py` | The owner guard | Seconds |
+| `./swarm net-test` | Joining and certificates | Seconds |
+| `./swarm proto-test` | The chain protocol under failures | Minutes |
+
+A **virtual Mac** is a set of real processes with real encrypted connections and its own settings folder. Its model, memory
+readings and network faults are pretend.
+
+## On a real Mac
+
+`./swarm check quick` needs no large download and saves its output in `results/`. `check chat` tries real text through a tiny
+model. These need the large model:
+
+```bash
+./swarm check model     # is the split model's output the same as the whole model's?
+./swarm bench           # speed, with the network running
+```
+
+To test dropouts with two Macs, follow `node/TRY-IT.md`.
+
+## Writing tests
+
+- Compare tokens with an undisturbed run. "It did not crash" is not enough.
+- Make sure the fault you inject really happens, and assert that it did.
+- Break the code on purpose once and check that your test notices.
+- No real names, prompts or addresses in fixtures.
+
+## The documentation
+
+```bash
+cd docs
+npx mint dev         # preview
+npx mint validate    # check
+npx mint broken-links
+```

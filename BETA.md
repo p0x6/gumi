@@ -4,12 +4,11 @@ Two or more Apple Silicon Macs on the same network pool their memory to run one 
 model that none of them could hold comfortably alone. The model's layers are split between
 the Macs; you chat with it in the terminal or point any OpenAI-compatible program at it.
 
-**What has actually run, and what has not.** The layer-split model itself ran on two real
-Macs (M5 Pro 48 GB + M4 Max 36 GB, macOS 27, Qwen3.6-35B, 28.9 tokens/s over Wi-Fi) with the
-older hand-driven commands. **The beta commands on this page have only been tested on Linux**,
-with stand-in models and "virtual Macs" (separate processes, real encrypted connections).
-Nothing on this page has been typed on a Mac yet. Expect rough edges and tell us what breaks;
-"If something goes wrong" below lists what we think is most likely.
+**What has actually run, and what has not.** On two real Macs (M5 Pro 48 GB + M4 Max 36 GB,
+macOS 27, Qwen3.6-35B, Wi-Fi): `init`, `join`, `up`, `status`, `chat` and `bench`, at 23 to 25
+tokens/s for one conversation, and 500 benchmark runs of four conversations without a failure.
+Tested only on Linux with stand-in models and "virtual Macs": the health checks and resuming after
+a dropout, handing over when a Mac leaves, the AWDL helper, partial downloads, and more than two Macs.
 
 Only use this between Macs whose owners trust each other: see "What it does not protect".
 
@@ -330,9 +329,8 @@ Prompts, answers and token ids are never written to disk by the swarm. Logs and 
 
 ## Known limitations
 
-- **Untested on Macs.** Everything above is tested end to end on Linux with stand-in models
-  (`./swarm beta-test`, results in `node/README.md`). The live owner guard, the AWDL helper,
-  mDNS, the Mac's firewall prompts and the real model through these commands have not run.
+- **Only partly tried on real Macs:** see the top of this page. The owner guard's latest memory
+  rule, the AWDL helper and recovery from a dropout have only run in simulation.
 - The dashboard page (`./swarm open`) and the control API behind it are new and have only been
   driven by tests, never by a browser on a Mac.
 - One coordinator. If Mac A stops, the service stops until `up` runs there again.

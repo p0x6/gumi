@@ -1,0 +1,51 @@
+---
+title: "Use it from other apps"
+description: "An OpenAI-compatible API on the first Mac."
+---
+
+While `./swarm up` runs, the first Mac serves an API that most AI apps understand:
+
+- **Address:** `http://127.0.0.1:8080/v1`
+- **Key:** none by default. If an app insists, type anything.
+- **Model name:** shown by `up`, and by `GET /v1/models`.
+
+```bash
+curl http://127.0.0.1:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"Hello"}],"stream":true}'
+```
+
+## What is supported
+
+| | |
+|---|---|
+| Works | `messages`, `stream`, `max_tokens`, `temperature`, `top_p`, `stop`, `seed`, `stream_options.include_usage` |
+| Extra | `"enable_thinking": true` lets the model think first |
+| Refused with a clear message | `n` above 1, tools and function calling, `logprobs`, `response_format` other than text |
+
+## Busy and unavailable
+
+Up to four answers run at once and four more wait. After that the reply is `429`. If the network cannot serve, the
+reply is `503` and says what is missing.
+
+## Keep conversations separate
+
+Give each one a name, so they do not share memory:
+
+```bash
+-H 'X-Swarm-Session: my-conversation'
+```
+
+The OpenAI `user` field works the same way.
+
+## Open it to other machines
+
+<Warning>
+This is plain, unencrypted HTTP. Do not do it on a network you do not trust.
+</Warning>
+
+```bash
+./swarm up --api-host 0.0.0.0 --api-key CHOOSE_A_KEY
+```
+
+Apps must then send `Authorization: Bearer CHOOSE_A_KEY`.

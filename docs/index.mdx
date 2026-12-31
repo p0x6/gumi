@@ -1,0 +1,41 @@
+---
+title: "Pooled LLM"
+description: "Run an open-weight model that is too big for one Mac, on the spare memory of several."
+---
+
+Many people have a Mac with memory to spare. No single one can hold a large model, but a few together
+can. This project splits a model's layers across them and answers as if it were one machine.
+
+<Warning>
+This is an early beta that has run on two Macs. Every Mac that takes part could recover what you type, so
+use it only among people who trust each other. See [Privacy](/privacy).
+</Warning>
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">Two Macs, about 30 minutes, most of it downloading.</Card>
+  <Card title="How it works" icon="layer-group" href="/how-it-works">What each Mac does while you chat.</Card>
+  <Card title="Privacy" icon="lock" href="/privacy">What is protected, and what is not.</Card>
+  <Card title="Performance" icon="gauge" href="/performance">Speeds measured on real Macs.</Card>
+</CardGroup>
+
+## When to use it
+
+**Use it** when a model fits on none of your Macs but would fit on several together.
+
+**Do not use it** when the model already fits on one Mac. One Mac alone is faster, because every word has
+to cross the network once the model is split.
+
+## What makes it different
+
+Other projects split models across machines too, among them [exo](https://github.com/exo-explore/exo),
+[Petals](https://github.com/bigscience-workshop/petals) and
+[Parallax](https://github.com/GradientHQ/parallax). This one is built around laptops that belong to people:
+
+- A Mac can close its lid mid-answer, and the answer waits, moves or stops with a clear reason.
+- The owner's own work comes first.
+- Joining needs an invite, and every connection is encrypted and authenticated.
+- It works without the internet once the model is downloaded.
+
+## Cost
+
+Free, including at work. The project is open source under the Apache 2.0 license.

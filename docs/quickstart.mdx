@@ -1,0 +1,79 @@
+---
+title: "Quickstart"
+description: "One model across two Macs."
+---
+
+## Before you start
+
+- Two Apple Silicon Macs on the same Wi-Fi, or joined by a cable.
+- About 23 GB of free disk on the first Mac. The second needs the same, or less if it downloads only its share.
+- About 24 GB of memory to spare between them.
+- The project folder on both Macs.
+
+The Mac you set up first is the **coordinator**. You chat on it, and it has to stay on.
+
+<Steps>
+  <Step title="Install, on both Macs">
+    ```bash
+    ./setup.sh
+    ```
+    This makes a private Python environment inside the folder and installs nothing else. If macOS refuses to
+    run it because the folder was downloaded, run `xattr -dr com.apple.quarantine .` in the folder once.
+  </Step>
+  <Step title="Get the model, on the first Mac">
+    ```bash
+    ./swarm get-model
+    ```
+    It says how big the download is and asks before it starts. Run it again if it is interrupted.
+  </Step>
+  <Step title="Create the network, on the first Mac">
+    ```bash
+    ./swarm init
+    ./swarm up
+    ```
+    `init` prints an invite: one long line starting with `./swarm join swarm1:`. Leave `up` running.
+  </Step>
+  <Step title="Join, on the second Mac">
+    Paste the invite, then start it:
+    ```bash
+    ./swarm join swarm1:...
+    ./swarm up
+    ```
+    If it cannot reach the first Mac, it prints a line starting with `./swarm admit`. Type that on the first
+    Mac, in a second window. This is normal when a firewall blocks incoming connections.
+  </Step>
+  <Step title="Give the second Mac its files">
+    Copy the `models` folder across, or fetch only the part it needs while `up` is running:
+    ```bash
+    ./swarm get-model --for-plan
+    ```
+  </Step>
+  <Step title="Chat, on the first Mac">
+    ```bash
+    ./swarm chat
+    ```
+    The first answer waits while both Macs load their layers.
+  </Step>
+</Steps>
+
+## Check that it worked
+
+```bash
+./swarm status
+```
+
+It shows both Macs, which layers each one holds, and the speed of the last answer. If it says
+`NOT SERVING`, the line below it says what is missing.
+
+## Make it faster
+
+Two things matter most:
+
+1. **AirDrop's radio.** macOS keeps a second Wi-Fi connection open for AirDrop and similar features, which
+   can halve the speed. See [Performance](/performance#airdrop).
+2. **A cable.** Plug in Thunderbolt or Ethernet and it is used automatically.
+
+## Add another Mac
+
+Run `./swarm invite` on the first Mac and use the new invite on the next one. More than two real Macs has
+not been tried yet, so please tell us how it goes.

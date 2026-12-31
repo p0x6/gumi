@@ -1,0 +1,40 @@
+---
+title: "When a Mac leaves"
+description: "Dropouts, closed lids and restarts."
+---
+
+<Note>
+The behaviour on this page has been tested in simulation. Tests on real Macs are under way.
+</Note>
+
+## What you will see
+
+| What happened | What the swarm does |
+|---|---|
+| Wi-Fi drops for a few seconds | The answer waits, shows "reconnecting", and carries on. Nothing is reloaded. |
+| A Mac is gone for more than about 15 seconds | Its layers go to the Macs that remain, and the answer continues. |
+| The remaining Macs cannot hold the model | The answer stops and says how much memory is missing. |
+| Someone presses Ctrl-C, or their Mac needs its memory back | It says goodbye and hands over at once. |
+| Another Mac has a spare copy of the layers | It takes over after about 3 seconds. |
+| The Mac comes back | It is taken in again automatically. |
+| **The first Mac stops** | **Everything stops.** Run `./swarm up` there again and the others reconnect. |
+
+An answer is never continued from wrong or missing data. If it cannot be continued correctly, it stops.
+
+## How it decides
+
+Every Mac is one of: **healthy**, **suspect**, **probably gone** or **gone**. A Mac becomes suspect after 0.8 to 2.5
+seconds of silence, depending on how steady its connection normally is. A refused connection means the program has
+stopped, so that Mac counts as gone at once. A Mac likely to leave, for example on battery, is given less time.
+
+```bash
+./swarm health
+```
+
+## Go back to the simple rule
+
+```bash
+./swarm up --old-timeouts
+```
+
+Use this on the first Mac. Any Mac that is silent for a few seconds then counts as gone.

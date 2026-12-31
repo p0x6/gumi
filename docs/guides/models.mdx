@@ -1,0 +1,49 @@
+---
+title: "Models"
+description: "Download, choose and store them."
+---
+
+Models are not part of the project. They are downloaded from Hugging Face into `models/`, which git ignores, and each has its
+own license.
+
+## Get the default model
+
+```bash
+./swarm get-model
+```
+
+About 23 GB. It says the size and asks first, resumes if interrupted, and checks every file.
+
+## Get only what a Mac needs
+
+A Mac that is not the first one only needs the files for its own layers. While `up` is running on it:
+
+```bash
+./swarm get-model --for-plan
+```
+
+Add `--dry-run` to see the size without downloading. Or copy the `models` folder from another Mac.
+
+## Use another model
+
+```bash
+./swarm get-model mlx-community/SOME-MODEL-4bit
+./swarm init --model mlx-community/SOME-MODEL-4bit
+```
+
+The model is chosen when the network is created, and every Mac must have the same files. To change the default, edit
+`TARGET_MODEL` in `models.env`.
+
+It must be an MLX build from the Qwen 3.5 or 3.6 families, or a plain Qwen 2 or 3 model. Only the default has been tested at full size.
+
+## Check it
+
+```bash
+./swarm check model
+```
+
+Compares the model's output when split with its output when whole. It needs the whole model and about 25 GB of free memory.
+
+## Work offline
+
+Once downloaded, `SWARM_OFFLINE=1 ./swarm up` never uses the internet.

@@ -1,0 +1,68 @@
+---
+title: "Troubleshooting"
+description: "What you see, and what to do."
+---
+
+Start with `./swarm status`. It usually says what is wrong.
+
+## Installing and joining
+
+<AccordionGroup>
+  <Accordion title="macOS will not run setup.sh or swarm">
+    The folder is quarantined because it was downloaded. In the folder, run `xattr -dr com.apple.quarantine .` once. Use
+    Terminal rather than double-clicking.
+  </Accordion>
+  <Accordion title="Could not reach the first Mac">
+    Normal when its firewall blocks incoming connections. Type the `./swarm admit` line that `join` prints on the first Mac.
+  </Accordion>
+  <Accordion title="Neither Mac could reach the other">
+    Either both firewalls block incoming connections, or the network keeps devices apart, as guest Wi-Fi often does. Allow incoming
+    connections for Python on one Mac, or use another network or a cable.
+  </Accordion>
+  <Accordion title="A node is already running on this Mac">
+    Stop the other one with Ctrl-C in its window. Only one can run per Mac.
+  </Accordion>
+</AccordionGroup>
+
+## Not serving
+
+<AccordionGroup>
+  <Accordion title="Not enough memory">
+    The message lists what each Mac offers and why. Close large apps, plug the Mac in, open its lid, or add another Mac. You can
+    also allow more with `./swarm up --budget-gb N`.
+  </Accordion>
+  <Accordion title="The guard says settling">
+    Normal for a minute or two after a Mac wakes.
+  </Accordion>
+  <Accordion title="Model files are missing or different">
+    Run `./swarm get-model` on the Mac that is named. If it says the files differ from the coordinator's, copy the `models` folder
+    from the first Mac.
+  </Accordion>
+  <Accordion title="NOT CONNECTED after changing Wi-Fi">
+    The first Mac's address changed. Find it with `./swarm info` there, then on the other Mac run
+    `./swarm up --coordinator ADDRESS:7700`.
+  </Accordion>
+</AccordionGroup>
+
+## Answers
+
+<AccordionGroup>
+  <Accordion title="It is much slower than expected">
+    Most often AirDrop's radio: see [Performance](/performance#airdrop). Also check that nobody is running something heavy on one of the Macs.
+  </Accordion>
+  <Accordion title="The text differs from what one Mac gives">
+    Expected. Different chips round numbers slightly differently, so after a while the wording can diverge. Both are valid.
+  </Accordion>
+  <Accordion title="This Mac may not use the swarm for chat">
+    On the first Mac, run `./swarm role NAME worker,client`.
+  </Accordion>
+</AccordionGroup>
+
+## Start over
+
+Stop `up` on every Mac, delete `~/.swarm` on each, then `init` and `join` again. Your downloaded models are not affected.
+
+## Still stuck?
+
+Open an issue with the output of `./swarm status`. It contains your Macs' names and local addresses, so check it first. It never
+contains your conversations.

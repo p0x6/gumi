@@ -1,0 +1,40 @@
+---
+title: "Privacy"
+description: "What is protected, and what is not."
+---
+
+<Warning>
+**Every Mac that holds layers can recover the conversation.** The numbers it receives can be turned back into
+your text. Encryption between Macs does not change this, because each Mac must decrypt the numbers to work on them.
+</Warning>
+
+Only use this between Macs whose owners you would trust to read what you type.
+
+## Protected
+
+- **From others on the network.** Connections are encrypted and both ends prove who they are. Someone on the
+  same Wi-Fi without an invite cannot read the traffic or connect.
+- **From being written down.** Prompts, answers and tokens are never saved to disk.
+- **From the internet.** Nothing is sent anywhere outside your Macs. The internet is used only to download the model.
+
+## Not protected
+
+- **From the other Macs in your network,** as above.
+- **From a Mac that lies.** It could return wrong numbers, and nobody would notice.
+- **If an invite leaks.** Whoever uses it first is in. An invite works once and expires after 30 minutes.
+- **If the first Mac is stolen or copied.** It holds the key to the whole network.
+- **The fact that you are using it.** Others on the network can see that these Macs are talking, and how much.
+
+## What is recorded
+
+The first Mac keeps numbers in `~/.swarm/history`: when each Mac was online, which layers it held, and for each
+answer the token counts and times. It includes device ids, which contain each Mac's name. It never includes
+text. Turn it off with `./swarm up --no-history`.
+
+## Will this get better?
+
+We are working on checking that each Mac runs unmodified software, which would raise the effort needed to read
+someone's conversation. It would not make it impossible. We know of no way to hide prompts from the
+Macs doing the work that is also fast enough to chat with.
+
+The full account is in the [threat model](https://github.com/OWNER/REPO/blob/main/join/THREAT_MODEL.md).

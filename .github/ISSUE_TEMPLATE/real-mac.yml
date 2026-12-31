@@ -1,0 +1,26 @@
+name: Report from a real Mac
+description: You tried it. Tell us how it went, good or bad.
+labels: [real-mac]
+body:
+  - type: input
+    id: macs
+    attributes:
+      label: Which Macs, and how were they connected?
+      placeholder: "M3 Pro 36 GB and M2 Max 64 GB, macOS 27.3, Thunderbolt cable"
+    validations: { required: true }
+  - type: textarea
+    id: worked
+    attributes:
+      label: What worked, and what did not?
+    validations: { required: true }
+  - type: textarea
+    id: bench
+    attributes:
+      label: Output of ./swarm bench
+      description: Numbers only. Check it for your Macs' names if those are private.
+      render: text
+  - type: textarea
+    id: felt
+    attributes:
+      label: Did you notice it while using the Mac?
+      description: Fans, heat, lag, battery.

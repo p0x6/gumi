@@ -1,0 +1,28 @@
+name: Bug
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Security problem? Do not post it here. Use **Security > Report a vulnerability** instead."
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we make it happen again?
+    validations: { required: true }
+  - type: textarea
+    id: status
+    attributes:
+      label: Output of ./swarm status
+      description: It contains your Macs' names and local addresses. Remove them if you prefer.
+      render: text
+  - type: input
+    id: macs
+    attributes:
+      label: Macs
+      placeholder: "M5 Pro 48 GB and M4 Max 36 GB, macOS 27.3, Wi-Fi"

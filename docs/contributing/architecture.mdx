@@ -1,0 +1,52 @@
+---
+title: "Architecture"
+description: "A map of the code, for people about to change it."
+---
+
+```mermaid
+flowchart LR
+    subgraph A[First Mac]
+        CLI[chat, API, dashboard] --> S[service]
+        S --> P[planner]
+        S --> C[one chain per conversation]
+        C --> WA[worker: first layers]
+        GA[owner guard] --> S
+    end
+    subgraph B[Another Mac]
+        WB[worker: other layers]
+        GB[owner guard] --> WB
+    end
+    C <-->|mutual TLS| WB
+```
+
+| Piece | Code | Job |
+|---|---|---|
+| Service | `node/swarmnode/service.py` | Owns the network, conversations and recovery |
+| Planner | `node/swarmnode/plan.py` | Chooses who holds what. Pure functions |
+| Chain | `node/swarmnode/chain.py` | Runs one conversation through the workers |
+| Health | `node/swarmnode/health.py` | Judges whether a Mac is there |
+| Worker | `node/swarmnode/worker.py` | Holds layers and computes |
+| Engine | `kit/mlx_engine.py` | Runs a range of layers with MLX |
+| Guard | `guard/` | Protects the Mac's owner |
+| Identity | `join/swarmnet/` | Invites, certificates, removal |
+| Protocol | `prototype/swarmchain/` | Messages, resend, rollback. The base of chain and worker |
+
+## Ideas worth knowing before you start
+
+**Everything goes through the first Mac.** Workers do not send each other data. It is simpler to recover and costs one
+round trip per worker for each token.
+
+**Every input has its own id.** That makes resending safe: a worker that has already computed something answers from its
+buffer. Most of the correctness rests on this.
+
+**An epoch marks each layout.** Replies from an older layout are ignored.
+
+**Undoing is hard with some layers.** The Qwen models mix attention with recurrent layers, which overwrite their memory
+at every word. Going back needs a saved copy and a replay, not a simple cut.
+
+**Each engine runs one step at a time.** Conversations take turns. They are not computed together in a batch yet.
+
+## Read next
+
+`node/README.md` for the rules of the service, `node/HEALTH.md` for failure detection, `prototype/README.md` for the protocol,
+and `join/THREAT_MODEL.md` for security.

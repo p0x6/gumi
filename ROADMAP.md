@@ -68,3 +68,11 @@ Automatic decisions to build on top:
 - per-slice download tested against the real hub
 - Rust port of the node core once the protocol stops moving
 - fleet measurement (sampler via MDM) to learn how much memory a real fleet offers
+- true batching: compute several conversations in one engine step. Today they take turns, so the
+  busiest Mac limits the total (about 100 steps/s on the two Macs measured)
+- balance layers by measured time, not only by memory (in the optimizer, not connected yet)
+- Windows and Linux: native clients sharing the protocol and, later, a Rust core; each platform with its
+  own engine. Chains of one platform first: numbers differ between engines
+- `bench` adds up each conversation's own speed; it should also print tokens delivered per second
+- `./swarm update`: signed releases, checked before use, back to the old version if the new one fails.
+  The signing key never sits on the coordinator

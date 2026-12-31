@@ -1,0 +1,49 @@
+---
+title: "Sharing your Mac"
+description: "What it uses, when it stops, and how to stay in control."
+---
+
+Your Mac is yours. A small guard on it decides, once a second, whether it may help.
+
+## When it helps
+
+Only while the Mac is on mains power, its lid is open or a display is attached, memory is not short, and Low Power
+Mode is off. After waking it waits a minute or two first.
+
+## When it stops
+
+If you unplug, close the lid, or start needing memory, it hands its layers over or drops them, and returns later by itself.
+
+<Note>
+It does not yet notice when you need the graphics chip, for example for video work, games or training. That is being built.
+</Note>
+
+## How much memory it uses
+
+It offers part of what is free, never a share of the total. To set the limit yourself:
+
+```bash
+./swarm up --budget-gb 12
+```
+
+## Pause it
+
+```bash
+touch ~/.swarm/guard-pause     # drop everything now
+rm ~/.swarm/guard-pause        # allow it again
+```
+
+Ctrl-C in the `up` window stops it completely.
+
+## Remove it
+
+Stop it, then delete the project folder and `~/.swarm`. If you installed the AirDrop helper, first run
+`./swarm awdl-helper uninstall`.
+
+## Run without the guard
+
+```bash
+./swarm up --no-guard --budget-gb 12
+```
+
+The Mac then keeps helping whatever you are doing. Use it for testing, or on a Mac nobody works on.

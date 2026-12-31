@@ -50,6 +50,7 @@ cmd="${1:-help}"
 
 case "$cmd" in
   setup)        exec "$ROOT/setup.sh" "$@" ;;
+  check)        exec "$ROOT/scripts/check.sh" "$@" ;;
 
   # ------------------------------------------------------- the beta (see BETA.md)
   up)
@@ -336,6 +337,7 @@ Building blocks:
   guarded-worker -- <worker args>          a worker under the owner guard (turns AWDL off while serving over
                            Wi-Fi if the helper is installed: guard/README.md; --awdl leave_on keeps it on)
   setup                    create or update the Python environment
+  check [quick|chat|model|speed]   a set of checks for this machine, saved in results/ (scripts/check.sh)
 
 Models are set in models.env. SWARM_OFFLINE=1 ./swarm ... never touches the internet.
 Measurement results are saved in ~/swarm-results.

@@ -1,0 +1,41 @@
+---
+title: "Settings and files"
+description: "Where things live, and the switches worth knowing."
+---
+
+## Files
+
+| Place | What is there |
+|---|---|
+| `models/` in the project folder | Downloaded models |
+| `models.env` | Which model is the default |
+| `~/.swarm` | This Mac's identity, keys and settings. **Never share it** |
+| `~/.swarm/history` | Usage numbers, on the first Mac |
+| `~/.swarm/guard.json` | Your own limits for the owner guard |
+| `~/.swarm/run` | Logs. They hold no conversation text |
+| `~/swarm-results` | Benchmark results. Numbers only |
+
+## Ports
+
+| Port | Used for | Reachable from |
+|---|---|---|
+| 7700 | Macs talking to each other | The network |
+| 7701 | Joining | The network |
+| 8080 | The API | This Mac only, unless you change it |
+| 8377 | Dashboard and app | This Mac only |
+
+If one is taken, the next free one is normally used.
+
+## Environment variables
+
+| Variable | Meaning |
+|---|---|
+| `SWARM_HOME` | Use another folder than `~/.swarm` |
+| `SWARM_API_KEY` | Same as `--api-key` |
+| `SWARM_HISTORY=0` | Record no usage numbers |
+| `SWARM_OFFLINE=1` | Never use the internet |
+| `SWARM_OLD_TIMEOUTS=1` | Same as `--old-timeouts` |
+| `SWARM_MAX_KEPT_CONVERSATIONS` | Conversations kept in memory (default 8) |
+| `SWARM_CONV_STATE_MB` | Memory for them, in MB (default 1024) |
+
+Tuning switches for developers are in `node/README.md` and `node/HEALTH.md`.
