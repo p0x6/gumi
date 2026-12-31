@@ -505,8 +505,9 @@ class Agent:
 
         if getattr(a, "sandbox", False):
             from .sandbox import Sandbox
-            box = Sandbox(hm, model=m["path"] if usable else None, network=node.get("network") if not a.insecure else None)
-            bad = box.check(gpu=usable and m["kind"] != "standin")
+            real = usable and m["kind"] != "standin"           # the stand-in is not a file
+            box = Sandbox(hm, model=m["path"] if real else None, network=node.get("network") if not a.insecure else None)
+            bad = box.check(gpu=real)
             if bad:
                 self.say("The sandbox does not work on this Mac, so nothing was started:\n%s\n"
                          "Leave out --sandbox to run without it." % "\n".join(bad))

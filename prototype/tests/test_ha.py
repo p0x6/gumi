@@ -186,7 +186,9 @@ def test_frozen_backup_stops_primary(tn=None):
             if expect_alive:
                 assert out == reference_generate(prompt, n), "MISMATCH with --on-backup-silence continue"
             else:
-                time.sleep(0.3)
+                end = time.time() + 10                      # stopping takes a moment on a busy machine
+                while c.primary.alive() and time.time() < end:
+                    time.sleep(0.05)
                 assert out is None and not c.primary.alive() and c.primary.proc.returncode == 8, \
                     "primary should have stopped (status 8), got %r" % (c.primary.proc.poll(),)
         finally:
