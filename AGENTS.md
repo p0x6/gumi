@@ -62,6 +62,8 @@ Tests use a stand-in model and "virtual Macs" (separate processes on one machine
 
 ## Working style
 
+- Never commit to `main`. Branch from it as `feat/...`, `fix/...`, `refactor/...`, `perf/...`, `docs/...`, `test/...` or
+  `chore/...`, one piece of work each, and open a pull request.
 - Small, focused changes. Every bug fix comes with a test that fails without it.
 - Python: standard library and numpy only in `node/`, `guard/` and `join/`. `mlx-lm` is loaded only by the
   engine. Ask before adding a dependency.

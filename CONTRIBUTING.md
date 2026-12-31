@@ -28,6 +28,21 @@ cd <the folder>
 More: [docs/contributing/testing.mdx](docs/contributing/testing.mdx) and
 [docs/contributing/architecture.mdx](docs/contributing/architecture.mdx).
 
+## Branches
+
+`main` always works and is what people run. Everything else is a short-lived branch from `main`, for one piece of work, merged
+back with a pull request and then deleted. Name it by kind:
+
+| Prefix | For | Example |
+|---|---|---|
+| `feat/` | Something new | `feat/update-command` |
+| `fix/` | A bug | `fix/reconnect-after-sleep` |
+| `refactor/` | Tidier code, same behaviour | `refactor/split-service` |
+| `perf/` | Faster or lighter | `perf/batch-steps` |
+| `docs/` | Documentation only | `docs/quickstart` |
+| `test/` | Tests only | `test/three-macs` |
+| `chore/` | Tooling, CI, dependencies | `chore/pin-actions` |
+
 ## Pull requests
 
 1. One change per pull request. Smaller is reviewed sooner.
