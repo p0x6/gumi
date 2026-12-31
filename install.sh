@@ -6,7 +6,7 @@
 # It uses uv (https://docs.astral.sh/uv/), which fetches a private Python if needed. No sudo, and nothing
 # outside your home folder.
 set -euo pipefail
-REPO="${GUMI_REPO:-ssh://git@github.com/p0x6/gumi.git}"      # https://github.com/p0x6/gumi.git once it is public
+REPO="${GUMI_REPO:-https://github.com/p0x6/gumi.git}"
 SOURCE="git+$REPO"
 if [[ "${1:-}" == "--from" ]]; then SOURCE="$(cd "${2:?--from needs a folder}" && pwd)"
 elif [[ -n "${1:-}" ]]; then SOURCE="$SOURCE@$1"; fi
