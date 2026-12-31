@@ -54,6 +54,10 @@ def load_model(model_path, lazy=False, strict=True, model_config=None, get_model
     model_class, model_args_class = get_model_classes(config=config)
     model = model_class(model_args_class.from_dict(config))
     weights = _checkpoint(model, config)
+    absent = Path(model_path) / "fake_missing.json"      # layers whose weight files are "not on disk"
+    if absent.is_file():
+        gone = tuple(".layers.%d." % i for i in json.loads(absent.read_text()))
+        weights = {k: v for k, v in weights.items() if not any(g in k for g in gone)}
     if hasattr(model, "sanitize"):
         weights = model.sanitize(weights)
     if not any(k == "lm_head.weight" and v.size > 1 for k, v in weights.items()):

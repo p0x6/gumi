@@ -394,6 +394,7 @@ class Engine:
     def weight_nbytes(self): ...                        # for the owner guard's set_slice_bytes
     def export_state(self, session, since): ...         # -> (fixed bytes, appended bytes); checkpoint holders
     def import_state(self, fixed, appended_parts): ...  # -> session
+    # moving layers without a full reload: prepare_reslice, export_layers, stage_session, commit_reslice ... (gumichain/reslice.py)
     replay_exact: bool                                  # batched forward == token by token, bit for bit
 ```
 

@@ -64,6 +64,29 @@ import numpy as np
 __all__ = ["Engine", "Session", "Tokenizer", "MlxInternalsError", "RollbackUnavailable",
            "mtp_probe", "safetensors_header"]
 
+
+
+def _reslice_module():
+    """gumichain/reslice.py: the parts of moving layers that every engine shares.  From the
+    kit folder it is loaded by path, so the kit scripts need nothing on PYTHONPATH."""
+    try:
+        from gumichain import reslice
+        return reslice
+    except ImportError:
+        import importlib.util
+        here = Path(__file__).resolve().parent
+        for base in (here.parent, here.parent / "prototype"):
+            f = base / "gumichain" / "reslice.py"
+            if f.is_file():
+                spec = importlib.util.spec_from_file_location("gumichain_reslice", f)
+                mod = sys.modules["gumichain_reslice"] = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return mod
+        raise
+
+
+_reslice = _reslice_module()
+
 # model_type values (after mlx-lm's lower-casing / remapping) this adapter was
 # written against.  qwen3_next has the same layer/cache contract.
 SUPPORTED_MODEL_TYPES = ("qwen3_5", "qwen3_5_moe", "qwen3_next")
@@ -138,9 +161,20 @@ class Session:
         self.anchors: List[int] = []
         # Filled by Engine.rollback for diagnostics / the self-test.
         self.last_rollback: Dict[str, int] = {}
+        # Which layers the caches belong to; set by Engine.new_session and by a reslice.
+        self.bounds: Optional[Tuple[int, int]] = None
+        # Whose state this is.  The caller sets it; a reslice refuses a session without it, and
+        # state of another conversation.
+        self.conversation: Optional[str] = None
+        # +1 per step or rollback: a hand-over staged before either is void.
+        self.version: int = 0
+        # After a reslice that changed this slice's INPUT the older input log is useless, so the
+        # log starts at log_start > 0.  The snapshot at that position is then never evicted:
+        # every later position stays reachable.  Earlier ones only where a snapshot is held.
+        self.floor: int = 0
 
 
-class Engine:
+class Engine(_reslice.ResliceMixin):
     """Engine(model_path, layer_start, layer_end): layers [layer_start, layer_end).
 
     Extra keyword arguments (not part of the required boundary, all optional):
@@ -158,7 +192,13 @@ class Engine:
       copy_snapshots:  make detached copies (through numpy) instead of keeping
                        references.  Slower; only needed if the "state arrays are
                        replaced, never mutated in place" assumption is false.
+
+    Layers can be moved to or from a neighbour while conversations run: prepare_reslice,
+    export_layers, stage_session, commit_reslice, abort_reslice, or reslice for all at once
+    (gumichain/reslice.py; optimizer/RESLICE.md).
     """
+
+    _prof = None
 
     def __init__(
         self,
@@ -221,26 +261,12 @@ class Engine:
         self.n_layers: int = len(_need(lm, "layers", "the text model"))  # whole model
         self.hidden_size: int = int(text_cfg["hidden_size"])
         self.vocab_size: int = int(text_cfg["vocab_size"])
-        self.is_first: bool = self.layer_start == 0
-        self.is_last: bool = self.layer_end == self.n_layers
         # Tied <=> the model was built without an lm_head (set in _load_pruned from
         # the module tree, NOT from config.json: qwen2's ModelArgs defaults
         # tie_word_embeddings to True when the key is absent, qwen3_5's to False).
         self.tied_embeddings: bool = self._tied
-
-        self._layers = lm.layers[self.layer_start : self.layer_end]
-        if self.family == "hybrid":
-            self._is_linear = [bool(_need(l, "is_linear", "a decoder layer")) for l in self._layers]
-        else:
-            self._is_linear = [False] * len(self._layers)
-        self._any_linear = any(self._is_linear)
-        # Global indices, for reporting.
-        self.recurrent_layers = [
-            self.layer_start + i for i, lin in enumerate(self._is_linear) if lin
-        ]
-        self.attention_layers = [
-            self.layer_start + i for i, lin in enumerate(self._is_linear) if not lin
-        ]
+        for k, v in self._slice_fields(self.layer_start, self.layer_end, lm.layers).items():
+            setattr(self, k, v)
 
         # ASSUMPTION (dtype): the hidden state flowing between layers has the
         # dtype of the layers' RMSNorm weights (float16 for mlx-community 4-bit
@@ -250,13 +276,30 @@ class Engine:
         self._dtype = _need(norm, "weight", "input_layernorm").dtype
 
         self.load_seconds = time.time() - t_load
-        try:
-            from mlx.utils import tree_flatten
-            self.weights_nbytes = int(sum(v.nbytes for _, v in tree_flatten(model.parameters())))
-        except Exception:
-            self.weights_nbytes = -1
+        self.weights_nbytes = self._count_weights()
         self._stats_last = 0.0
         self._write_stats(force=True)
+
+    def _slice_fields(self, a: int, b: int, layers) -> Dict[str, Any]:
+        """Everything that follows from being [a, b); `layers` is the whole model's list."""
+        mine = list(layers[a:b])
+        if self.family == "hybrid":
+            lin = [bool(_need(l, "is_linear", "a decoder layer")) for l in mine]
+        else:
+            lin = [False] * len(mine)
+        return dict(
+            layer_start=a, layer_end=b, is_first=a == 0, is_last=b == self.n_layers,
+            _layers=mine, _is_linear=lin, _any_linear=any(lin),
+            # Global indices, for reporting.
+            recurrent_layers=[a + i for i, x in enumerate(lin) if x],
+            attention_layers=[a + i for i, x in enumerate(lin) if not x])
+
+    def _count_weights(self) -> int:
+        try:
+            from mlx.utils import tree_flatten
+            return int(sum(v.nbytes for _, v in tree_flatten(self._model.parameters())))
+        except Exception:
+            return -1
 
     # ----------------------------------------------------------------- stats
 
@@ -338,6 +381,36 @@ class Engine:
                     f"mlx-lm internals changed: {cls.__name__} has no attribute '{attr}'."
                 )
 
+    def _lazy_model(self, model_path: Path):
+        """(model, config, provided): the whole model with nothing read from disk yet, and the
+        names of the parameters the files present on disk supply."""
+        from mlx_lm import utils as lm_utils
+        load_model = _need(lm_utils, "load_model", "mlx_lm.utils")
+        get_classes = _need(lm_utils, "_get_classes", "mlx_lm.utils")
+        provided: set = set()
+
+        def recording_classes(config):
+            base, args_cls = get_classes(config)
+
+            class _Recording(base):  # type: ignore[misc, valid-type]
+                def load_weights(self, file_or_weights, strict=True):
+                    if isinstance(file_or_weights, list):
+                        provided.update(k for k, _ in file_or_weights)
+                    return super().load_weights(file_or_weights, strict=strict)
+
+            _Recording.__name__ = base.__name__
+            return _Recording, args_cls
+
+        model, config = load_model(
+            model_path, lazy=True, strict=False, get_model_classes=recording_classes
+        )
+        if not provided:
+            raise MlxInternalsError(
+                "mlx_lm.utils.load_model did not call Model.load_weights with a list of "
+                "(name, array) pairs; cannot verify that the slice's weights were loaded."
+            )
+        return model, config, provided
+
     def _load_pruned(self, model_path: Path):
         """Build the model lazily, drop everything outside the slice, then
         materialise only what is left.
@@ -369,9 +442,6 @@ class Engine:
         except ImportError as e:  # pragma: no cover
             raise MlxInternalsError(f"cannot import mlx_lm.utils / mlx.utils: {e}") from e
 
-        load_model = _need(lm_utils, "load_model", "mlx_lm.utils")
-        get_classes = _need(lm_utils, "_get_classes", "mlx_lm.utils")
-
         with open(model_path / "config.json") as f:
             raw_type = str(json.load(f).get("model_type", "")).lower().replace("-", "_")
         if raw_type == "qwen4_exp":
@@ -400,29 +470,7 @@ class Engine:
                 "with a KVCache)."
             )
 
-        provided: set = set()
-
-        def recording_classes(config):
-            base, args_cls = get_classes(config)
-
-            class _Recording(base):  # type: ignore[misc, valid-type]
-                def load_weights(self, file_or_weights, strict=True):
-                    if isinstance(file_or_weights, list):
-                        provided.update(k for k, _ in file_or_weights)
-                    return super().load_weights(file_or_weights, strict=strict)
-
-            _Recording.__name__ = base.__name__
-            return _Recording, args_cls
-
-        model, config = load_model(
-            model_path, lazy=True, strict=False, get_model_classes=recording_classes
-        )
-        if not provided:
-            raise MlxInternalsError(
-                "mlx_lm.utils.load_model did not call Model.load_weights with a list of "
-                "(name, array) pairs; cannot verify that the slice's weights were loaded."
-            )
-
+        model, config, provided = self._lazy_model(model_path)
         lm = self._find_text_model(model)
         layers = lm.layers
         if not isinstance(layers, list):
@@ -507,6 +555,311 @@ class Engine:
         if hasattr(mx, "clear_cache"):
             mx.clear_cache()
         return model, config, lm
+
+    # ------------------------------------------------- moving layers (reslice)
+    #
+    # The transaction (order, checks, undo, the byte format) is ResliceMixin in
+    # gumichain/reslice.py.  These are the pieces it needs from this engine; it calls them
+    # through _rs_run, so every one runs on the engine thread.  UNTESTED ON REAL MLX: run
+    # `./gumi reslice-test`.
+
+    LOAD_STEP = 64 << 20    # bytes read per engine-thread job, so that conversations can go in between
+
+    def _rs_run(self, fn, *args):
+        ex = getattr(self, "_exec", None)
+        if ex is None or threading.current_thread() is getattr(self, "_exec_thread", None):
+            return fn(*args)
+        return ex.submit(fn, *args).result()
+
+    def _rs_ident(self) -> Dict[str, Any]:
+        """The same on two Macs exactly when config.json and (if there is one) the weight index
+        say the same.  Each moved layer's weights are fingerprinted besides (_rs_print)."""
+        if getattr(self, "_model_id", None) is None:
+            import hashlib
+            h = hashlib.sha256()
+            for name in ("config.json", "model.safetensors.index.json"):
+                f = self.model_path / name
+                if f.is_file():
+                    with open(f) as fh:
+                        h.update(name.encode() + json.dumps(json.load(fh), sort_keys=True).encode())
+            self._model_id = h.hexdigest()
+        return dict(engine="mlx-1", model=self._model_id, n_layers=self.n_layers)
+
+    def _rs_parts(self, a: int, b: int) -> List[str]:
+        first, last, tied = a == 0, b == self.n_layers, self.tied_embeddings
+        return ((["embed"] if first or (last and tied) else []) + (["norm"] if last else [])
+                + (["head"] if last and not tied else []))
+
+    @staticmethod
+    def _part_of(lm, owner, p):
+        if p == "embed":
+            return lm.embed_tokens
+        if p == "norm":
+            return lm.norm
+        if p == "head":
+            return owner.lm_head
+        return lm.layers[p]
+
+    @staticmethod
+    def _arrays_of(module) -> List[Any]:
+        from mlx.utils import tree_flatten
+        return [v for _, v in tree_flatten(module.parameters())]
+
+    def _rs_get(self, p):
+        return self._part_of(self._lm, self._head_owner, p)
+
+    def _rs_nbytes(self, pieces) -> int:
+        return int(sum(v.nbytes for p in pieces for v in self._arrays_of(self._rs_get(p))))
+
+    def _check_weight_files(self) -> None:
+        """A weight file cut short (an interrupted download) is found here, not while reading:
+        what MLX does when a lazy read fails is not known to be recoverable."""
+        import struct
+        for f in sorted(self.model_path.glob("model*.safetensors")):
+            with open(f, "rb") as fh:
+                n = struct.unpack("<Q", fh.read(8).ljust(8, b"\0"))[0]
+                size = os.fstat(fh.fileno()).st_size
+                if 8 + n > size:
+                    raise OSError(f"{f.name} is cut short")
+                hdr = json.loads(fh.read(n).decode("utf-8"))
+            end = max([e["data_offsets"][1] for k, e in hdr.items() if k != "__metadata__"] or [0])
+            if 8 + n + end > size:
+                raise OSError(f"{f.name} is cut short: {size} bytes, its header needs {8 + n + end}")
+
+    def _rs_open(self, pieces):
+        from mlx.utils import tree_flatten
+        self._check_weight_files()
+        model, _, provided = self._lazy_model(self.model_path)
+        lm, owner = self._find_text_model(model), self._find_head_owner(model)
+        if len(lm.layers) != self.n_layers or (owner is None) != self.tied_embeddings:
+            raise MlxInternalsError("the model on disk is not the one this slice was loaded from")
+        for i in range(self.n_layers):
+            if i not in pieces:
+                lm.layers[i] = None
+        if "embed" not in pieces:
+            lm.embed_tokens = None
+        if "norm" not in pieces:
+            lm.norm = None
+        if owner is not None and "head" not in pieces:
+            owner.lm_head = None
+        missing = sorted({k for k, _ in tree_flatten(model.parameters())} - provided)
+        if missing:
+            raise FileNotFoundError(
+                f"the weight files in {self.model_path} lack {len(missing)} parameters of {list(pieces)} "
+                f"(e.g. {', '.join(missing[:4])})")
+        model.eval()
+        got = {p: self._part_of(lm, owner, p) for p in pieces}
+        return got, {p: int(sum(v.nbytes for v in self._arrays_of(m))) for p, m in got.items()}
+
+    def _rs_jobs(self, loader, p):
+        groups, size = [[]], 0
+        for v in self._arrays_of(loader[p]):
+            if groups[-1] and size + v.nbytes > self.LOAD_STEP:
+                groups.append([])
+                size = 0
+            groups[-1].append(v)
+            size += v.nbytes
+        return [functools.partial(self._mx.eval, *g) for g in groups if g]
+
+    def _rs_take(self, loader, p):
+        return loader.pop(p)
+
+    def _rs_probe(self, layer, i):
+        """One made-up position through the new layer: shows that it runs, and what shape and
+        dtype its state has, without guessing either from config keys."""
+        mx = self._mx
+        lin = self.family == "hybrid" and bool(layer.is_linear)
+        c = self._ArraysCache(size=2) if lin else self._KVCache()
+        h = self._from_np(np.zeros((1, self.hidden_size), np.float32)).astype(self._dtype)
+        mask = self._create_ssm_mask(h, c) if lin else self._create_attention_mask(h, c)
+        out = layer(h, mask=mask, cache=c)
+        mx.eval(out)
+        return self._layer_state(c, lin, 1)[0]
+
+    def _rs_print(self, layer) -> str:
+        """Names, shapes and dtypes of all the layer's weights and the VALUES of its norms: tells
+        apart another quantisation and, in practice, another fine-tune of the same model."""
+        import hashlib
+        from mlx.utils import tree_flatten
+        h = hashlib.sha256()
+        for k, v in sorted(tree_flatten(layer.parameters()), key=lambda kv: kv[0]):
+            h.update(f"{k} {tuple(v.shape)} {v.dtype};".encode())
+            if k.endswith("layernorm.weight"):
+                h.update(self._to_np(v).tobytes())
+        return h.hexdigest()[:32]
+
+    def _raw_np(self, x):
+        """(format tag, numpy array) with exactly the bits of x."""
+        mx = self._mx
+        if x.dtype == mx.bfloat16:
+            if hasattr(mx, "view"):
+                return "bf16", np.array(mx.view(x, mx.uint16))
+            wide = np.ascontiguousarray(np.array(x.astype(mx.float32)))
+            return "bf16", (wide.view(np.uint32) >> 16).astype(np.uint16)
+        if x.dtype not in (mx.float16, mx.float32):
+            raise MlxInternalsError(f"conversation state of dtype {x.dtype} cannot be handed over")
+        return ("f2" if x.dtype == mx.float16 else "f4"), np.array(x)
+
+    def _raw_mx(self, tag, arr):
+        mx = self._mx
+        if tag == "bf16":
+            if hasattr(mx, "view"):
+                return mx.view(mx.array(np.array(arr)), mx.bfloat16)
+            return mx.array((arr.astype(np.uint32) << 16).view(np.float32)).astype(mx.bfloat16)
+        return mx.array(np.array(arr))
+
+    def _layer_state(self, c, lin, pos, snaps=None):
+        """(spec, state) of one layer's cache at pos; snaps: {q: entries} of a recurrent layer."""
+        if not lin:
+            if c.keys is None or c.offset != pos:
+                raise MlxInternalsError(f"KVCache is at {c.offset}, expected {pos}")
+            arrs = [self._raw_np(a[..., :pos, :]) for a in (c.keys, c.values)]
+            return (dict(kv=[_reslice._spec(a, t, grow=a.ndim - 2) for t, a in arrs], rec=[]),
+                    dict(kv=[a for _, a in arrs], rec={}))
+        rec, spec = {}, None
+        for q, entries in list((snaps or {}).items()) + [(pos, tuple(c.cache))]:
+            if any(a is None for a in entries):
+                raise MlxInternalsError("a recurrent layer's cache has an empty entry after a step")
+            arrs = [self._raw_np(a) for a in entries]
+            spec = [_reslice._spec(a, t) for t, a in arrs]
+            rec[q] = [a for _, a in arrs]
+        return dict(kv=[], rec=spec), dict(kv=[], rec=rec)
+
+    def _rs_release(self, pieces) -> None:
+        self._aux = self._mtp = self._draft_caps = None     # may hold the same arrays
+        self._layers = []
+        self._put_parts({p: None for p in pieces})
+
+    def _put_parts(self, parts) -> None:
+        lm = self._lm
+        for p, m in parts.items():
+            if p == "embed":
+                lm.embed_tokens = m
+            elif p == "norm":
+                lm.norm = m
+            elif p == "head":
+                self._head_owner.lm_head = m
+            else:
+                lm.layers[p] = m
+
+    def _rs_install(self, a, b, loaded, undo) -> None:
+        names = [p for p in ("embed", "norm", "head") if p != "head" or self._head_owner is not None]
+        old = {p: self._rs_get(p) for p in list(range(self.n_layers)) + names}
+        keep = set(range(a, b)) | set(self._rs_parts(a, b))
+        new = {p: (loaded.get(p, m) if p in keep else None) for p, m in old.items()}
+        lacking = [p for p in keep if new[p] is None]
+        if lacking:
+            raise MlxInternalsError(f"pieces {lacking} are neither held nor loaded")
+        fields = self._slice_fields(a, b, [new[i] for i in range(self.n_layers)])
+        if any((new[p] is None) != (old[p] is None) for p in names):
+            # The drafts' borrowed embedding, norm and head: found again on next use.
+            fields.update(_aux=None, _mtp=None, _draft_caps=None)
+        for k in fields:
+            if not hasattr(self, k):
+                setattr(self, k, None)
+        undo.append(lambda: self._put_parts(old))
+        self._put_parts(new)
+        self._rs_step("commit:mid")
+        _reslice._assign(self, fields, undo)
+
+    def _rs_tidy(self) -> None:
+        if hasattr(self._mx, "clear_cache"):
+            self._mx.clear_cache()
+        self.weights_nbytes = self._count_weights()
+        if self._down is None:
+            self._write_stats(force=True)
+
+    @property
+    def _rs_kv_step(self) -> int:
+        return int(getattr(self._KVCache, "step", 256))     # KVCache allocates in steps
+
+    def _rs_pos(self, session) -> int:
+        return session.pos
+
+    def _rs_at(self, session) -> List[int]:
+        return list(session.snapshots)
+
+    def _rs_export(self, session, i, at):
+        j = i - session.bounds[0]
+        c = session.caches[j]
+        lin = isinstance(c, self._ArraysCache)
+        return self._layer_state(c, lin, session.pos, {q: session.snapshots[q][j] for q in at} if lin else None)
+
+    def _rs_session(self, session, plan, added) -> Dict[str, Any]:
+        mx = self._mx
+        (a, b), (na, nb), pos = plan.old, plan.new, session.pos
+        caches, lins, rec = [], [], {}
+        fresh = []
+        for i in range(na, nb):
+            if i not in added:
+                c = session.caches[i - a]
+                lins.append(isinstance(c, self._ArraysCache))
+                caches.append(c)
+                continue
+            spec, st = plan.specs[i], added[i]
+            lin = bool(spec["rec"])
+            c = self._ArraysCache(size=2) if lin else self._KVCache()
+            if st is not None and lin:
+                rec[i] = {q: tuple(self._raw_mx(s[0], x) for s, x in zip(spec["rec"], arrs))
+                          for q, arrs in st["rec"].items()}
+                fresh.extend(x for t in rec[i].values() for x in t)
+                c.cache = list(rec[i][pos])
+            elif st is not None:
+                # Through the cache's own method, so that the buffer is laid out as usual.
+                c.update_and_fetch(*[self._raw_mx(s[0], x) for s, x in zip(spec["kv"], st["kv"])])
+                if c.offset != pos:
+                    raise MlxInternalsError(f"KVCache is at {c.offset} after taking {pos} positions")
+                fresh.extend((c.keys, c.values))
+            lins.append(lin)
+            caches.append(c)
+        if fresh:
+            mx.eval(*fresh)
+
+        # Undo bookkeeping.  A position is directly restorable only where EVERY recurrent layer of
+        # the new slice has a snapshot (attention layers are trimmed to any position).
+        out = dict(caches=caches, snapshots=OrderedDict(), anchors=[], log=[], log_start=pos, floor=0,
+                   last_rollback={})
+        if (b == self.n_layers) != (nb == self.n_layers):
+            if not hasattr(session, "mtp"):
+                session.mtp = None
+            out["mtp"] = None               # the draft head's own cache does not travel
+        if not any(lins) or pos == 0:
+            return out
+        have = None
+        for i, lin in zip(range(na, nb), lins):
+            if lin:
+                qs = set(rec[i]) if i in rec else set(session.snapshots) | {pos}
+                have = qs if have is None else have & qs
+        positions = sorted(q for q in have if 0 < q <= pos)
+        same_input = na == a and (self.keep_input_log and self._any_linear)
+        if same_input and session.log_start == 0:
+            out.update(log=list(session.log), log_start=0)
+        elif same_input:
+            start = min(q for q in positions if q >= session.log_start)
+            log = []
+            for at, chunk in session.log:
+                if at + chunk.shape[1] > start:
+                    cut = max(0, start - at)
+                    log.append((at + cut, chunk[:, cut:]))
+            out.update(log=log, log_start=start, floor=start)
+        elif self.keep_input_log:
+            out["floor"] = pos
+        if self.max_snapshots <= 0:
+            positions = [pos] if out["floor"] else []
+        for q in positions:
+            row = []
+            for i, lin, c in zip(range(na, nb), lins, caches):
+                if not lin:
+                    row.append(None)
+                elif i in rec:
+                    row.append(rec[i][q])
+                elif q in session.snapshots:
+                    row.append(session.snapshots[q][i - a])
+                else:
+                    row.append(tuple(c.cache))          # q == pos
+            out["snapshots"][q] = row
+        out["anchors"] = [q for q in session.anchors if q in out["snapshots"]]
+        return out
 
     @staticmethod
     def _find_head_owner(model):
@@ -627,7 +980,7 @@ class Engine:
                     session.anchors.pop(0)
         # Evict the oldest non-anchor snapshots beyond the rolling window, and
         # snapshots whose anchor status was dropped.
-        rolling = [q for q in session.snapshots if q not in session.anchors]
+        rolling = [q for q in session.snapshots if q not in session.anchors and q != session.floor]
         for q in rolling[: max(0, len(rolling) - self.max_snapshots)]:
             del session.snapshots[q]
 
@@ -692,12 +1045,15 @@ class Engine:
 
     @_on_engine_thread
     def new_session(self) -> Session:
+        self._rs_ready()
         session = Session(self._new_caches())
+        session.bounds = (self.layer_start, self.layer_end)
         return session
 
     @_on_engine_thread
     def embed(self, token_ids) -> np.ndarray:
         """list[int] -> float array [T, hidden].  First slice only."""
+        self._rs_ready()
         if not self.is_first:
             raise RuntimeError(
                 f"embed() is only available on the slice that starts at layer 0 "
@@ -718,6 +1074,7 @@ class Engine:
         NOTE: if this raises part-way, the session is left inconsistent; roll it
         back (or discard it) before using it again.
         """
+        self._rs_ready(session)
         if int(start_pos) != session.pos:
             raise ValueError(
                 f"forward() called with start_pos={start_pos} but this session is at "
@@ -733,6 +1090,7 @@ class Engine:
         if prof is not None:
             self._mx.eval(h_in)
         t1 = time.perf_counter()
+        session.version += 1
         out = self._run(session, h_in)
         t2 = time.perf_counter()
         if self.keep_input_log and getattr(self, "_any_linear", True):
@@ -766,6 +1124,7 @@ class Engine:
     def unembed(self, hidden) -> np.ndarray:
         """[T, hidden] -> logits [T, vocab] (float32).  Last slice only.
         Applies the final RMSNorm, then lm_head (or the tied embedding)."""
+        self._rs_ready()
         if not self.is_last:
             raise RuntimeError(
                 f"unembed() is only available on the slice that ends at layer "
@@ -797,16 +1156,19 @@ class Engine:
         the middle of the prompt) replays a shorter chunk than the original
         call, which is a valid state but may differ in the last float bits.
         """
+        self._rs_ready(session)
         pos = int(pos)
         if pos < 0 or pos > session.pos:
             raise ValueError(f"cannot roll back to {pos}: session is at {session.pos}")
         if pos == session.pos:
             session.last_rollback = {"restored_from": pos, "replayed": 0}
             return
+        session.version += 1
 
         if not getattr(self, "_any_linear", True):
             # Attention-only slice (every plain-transformer slice): the state at
             # `pos` is the KV cache cut to `pos`.  No snapshot, no replay, exact.
+            held, session.bounds = session.bounds, (-1, -1)     # see below
             for c in session.caches:
                 n = c.offset - pos
                 trimmed = c.trim(n) if n > 0 else 0
@@ -818,6 +1180,7 @@ class Engine:
             session.log = []
             session.log_start = pos
             session.pos = pos
+            session.bounds = held
             session.last_rollback = {"restored_from": pos, "replayed": 0}
             return
 
@@ -827,8 +1190,12 @@ class Engine:
             raise RollbackUnavailable(
                 f"cannot rebuild position {pos}: the newest usable recurrent snapshot is "
                 f"at {p} (have {sorted(session.snapshots)}) but the input log only starts "
-                f"at {session.log_start}. Increase max_snapshots or use keep_input_log=True."
+                f"at {session.log_start} (layers moved here, or the log is off). Increase max_snapshots or use keep_input_log=True."
             )
+
+        # From here a failure leaves the caches half restored.  Until the end the session belongs to
+        # no slice, so that whoever goes on with it gets StaleSession instead of a wrong answer.
+        held, session.bounds = session.bounds, (-1, -1)
 
         # 1. Restore caches to position p.
         if p == 0:
@@ -869,6 +1236,8 @@ class Engine:
             del session.snapshots[q]
         session.anchors = [q for q in session.anchors if q <= pos]
         session.pos = p
+        if pos < session.log_start:         # below a reslice, from a snapshot held exactly at pos
+            session.log_start = session.floor = pos
 
         # 3. Replay [p, pos).
         replayed = 0
@@ -883,6 +1252,7 @@ class Engine:
                 f"replay ended at position {session.pos}, wanted {pos} "
                 "(input log does not cover the gap)."
             )
+        session.bounds = held
         session.last_rollback = {"restored_from": p, "replayed": replayed}
 
     @_on_engine_thread

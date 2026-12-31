@@ -9,6 +9,8 @@
     python3 guard/cli.py watch --demo squeeze    replay a made-up trace (works anywhere)
     python3 guard/cli.py replay FILE         run the guard over a kit/signals_live.py log
     python3 guard/cli.py leads               warning lead time for each built-in departure trace
+    python3 guard/cli.py gpu-watch           on a Mac: who uses the GPU, for a minute; saves numbers only
+    python3 guard/cli.py gpu-watch --demo    what pacing costs, on a pretend GPU (works anywhere)
     python3 guard/cli.py thresholds          every default threshold
 
 Owner's switches while it runs:  touch ~/.gumi/guard-pause   (remove to resume)
@@ -174,6 +176,73 @@ def cmd_replay(args):
         print("  %s   warned %s   stage %d %s" % (clock_str(t), w, stage, STAGE_NAMES[stage]))
     if not args.total_gb:
         print("Note: that log has no memory counters; pass --total-gb N to let the fallback budget work.")
+
+
+# ----------------------------------------------------------------- GPU use (Mac)
+
+def gumi_pids():
+    """Process ids of Gumi workers on this Mac (numbers only), so their GPU use is shown apart."""
+    from signals_common import sh
+    return {int(x) for x in sh(["pgrep", "-f", "guminode[.]worker"]).split() if x.isdigit()} | {os.getpid()}
+
+
+def cmd_gpu_watch(args):
+    from guard import gpu
+    if args.demo:
+        from guard import gpu_sim
+        gpu_sim.print_table()
+        return
+    if platform.system() != "Darwin":
+        print("gpu-watch reads macOS GPU counters and only runs on a Mac.")
+        print("Here you can run:  ./gumi gpu-watch --demo   (what pacing costs, on a pretend GPU)")
+        sys.exit(1)
+    from signals_common import save_json, median
+    reader, kind = gpu.make_reader(native=not args.no_native)
+    print("Reading through: %s" % {"library": "direct library calls", "command": "the ioreg command"}.get(kind, kind))
+    own = gumi_pids()
+    s = gpu.GpuSampler(reader, lambda: own, period_s=args.every)
+    print("Gumi workers running on this Mac: %d (their GPU use is shown as 'gumi')" % (len(own) - 1))
+    print("Sources: clients = %s\n         device  = %s" % (gpu.SOURCES["clients"][0], gpu.SOURCES["device"][0]))
+    print("%6s %10s %10s %10s %10s %10s %8s %8s" % ("s", "gumi %", "others %", "device %", "renderer %", "tiler %",
+                                                    "programs", "read ms"))
+    rows, t0, broken = [], time.monotonic(), 0
+    pct = lambda v: "n/a" if v is None else "%.0f" % v                         # noqa: E731
+    try:
+        while time.monotonic() - t0 < args.seconds:
+            t = time.monotonic()
+            use, device, _ = s.sample()
+            raw = s.raw
+            row = dict(t=round(t - t0, 2), gumi_pct=None if use is None else round(100 * use.own, 1),
+                       others_pct=None if use is None else round(100 * use.others, 1), device_pct=device,
+                       renderer_pct=raw.renderer if raw else None, tiler_pct=raw.tiler if raw else None,
+                       programs=len(raw.clients) if raw and raw.clients else 0, read_ms=round(1000 * s.cost_s, 2))
+            broken += raw is None
+            rows.append(row)
+            print("%6.1f %10s %10s %10s %10s %10s %8d %8.1f" % (
+                row["t"], pct(row["gumi_pct"]), pct(row["others_pct"]), pct(device), pct(row["renderer_pct"]),
+                pct(row["tiler_pct"]), row["programs"], row["read_ms"]))
+            if s.fails >= 3:
+                print("Three readings in a row came back empty: stopping. Please report this output.")
+                break
+            time.sleep(max(0.0, max(args.every, s.next_t - t) - (time.monotonic() - t)))
+    except KeyboardInterrupt:
+        print()
+    mid = {k: median([r[k] for r in rows if r[k] is not None])
+           for k in ("gumi_pct", "others_pct", "device_pct", "read_ms")}
+    print("Middle values: gumi %s%%, others %s%%, whole GPU %s%%, one reading %s ms" % tuple(
+        pct(mid[k]) for k in ("gumi_pct", "others_pct", "device_pct", "read_ms")))
+    found = {"clients": mid["others_pct"] is not None, "device": mid["device_pct"] is not None}
+    for k, ok in found.items():
+        print("  source %-8s %s" % (k, "found" if ok else "NOT FOUND"))
+    if all(found.values()):
+        gap = abs(mid["gumi_pct"] + mid["others_pct"] - mid["device_pct"])
+        print("  the two differ by %.0f points: %s" % (gap, "they agree" if gap <= 20 else "they do NOT agree; see guard/GPU.md"))
+    path = save_json({"version": VERSION, "macos_major": int((platform.mac_ver()[0] or "0").split(".")[0] or 0),
+                      "library": kind == "library", "found_clients": found["clients"], "found_device": found["device"],
+                      "empty_readings": broken, "gumi_workers": len(own) - 1, "middle": mid, "rows": rows},
+                     args.out, "gpu-watch", args.label)
+    print("Saved:", path)
+    print("Run it twice, quiet and then with a GPU job running, and compare 'others' (guard/GPU.md says what to expect).")
 
 
 # ----------------------------------------------------------------- live (Mac)
@@ -380,6 +449,14 @@ def main(argv=None):
     p.add_argument("--every", type=float, default=10.0, help="seconds between status lines when nothing happens")
     p.add_argument("--demo", default="", help="replay a made-up trace: " + ", ".join(sorted(traces.DEMOS)))
     p.set_defaults(fn=cmd_watch)
+    p = sub.add_parser("gpu-watch", help="who uses the GPU: Gumi and everything else")
+    p.add_argument("--seconds", type=float, default=60.0)
+    p.add_argument("--every", type=float, default=1.0, help="seconds between readings")
+    p.add_argument("--label", default="", help="added to the file name, for example quiet or training")
+    p.add_argument("--out", default="~/gumi-results")
+    p.add_argument("--no-native", action="store_true", help="use the ioreg command, not library calls")
+    p.add_argument("--demo", action="store_true", help="what pacing costs, on a pretend GPU (any machine)")
+    p.set_defaults(fn=cmd_gpu_watch)
     p = sub.add_parser("replay", help="run the guard over a kit/signals_live.py log")
     p.add_argument("file")
     p.add_argument("--total-gb", type=float, default=0.0, help="RAM of the Mac that made the log")

@@ -50,6 +50,9 @@ Conventions the rest of the code relies on (not visible in the signatures):
             (hidden state of pos, `token` at pos+1) and return the k most likely tokens for
             position pos+2: the token AFTER the one being produced
         draft_trim(session, n)                           keep head steps [0, n)
+  * OPTIONAL, moving layers between neighbours without a full reload (reslice.py,
+    ../../optimizer/RESLICE.md): prepare_reslice, export_layers, stage_session, commit_reslice,
+    abort_reslice, reslice.  Sessions not carried through a commit raise StaleSession.
 
 StandInEngine: a small decoder-only transformer with fixed random weights.  Every layer has
   - an append-only KV cache (attention), and
@@ -65,6 +68,8 @@ result is bit-identical however the positions are batched.
 """
 import os
 import numpy as np
+
+from .reslice import ResliceMixin, _spec as _array_spec
 
 BUGS = set(filter(None, os.environ.get("GUMICHAIN_BUG", "").split(",")))
 
@@ -96,10 +101,13 @@ def _parse_spec(model_path):
 
 
 class _Session:
-    __slots__ = ("K", "V", "R", "length", "cap", "snaps", "mtp")
+    __slots__ = ("K", "V", "R", "length", "cap", "snaps", "mtp",
+                 "conversation",    # whose it is, set by the caller; reslice.py refuses state of another
+                 "bounds",      # (first, end) of the layers the arrays belong to
+                 "version")     # +1 per step or rollback: a staged hand-over is void after either
 
 
-class StandInEngine(Engine):
+class StandInEngine(ResliceMixin, Engine):
     replay_exact = True     # a batch of positions gives bit-for-bit what one position at a time gives
     def __init__(self, model_path=None, layer_start=0, layer_end=None):
         s = _parse_spec(model_path)
@@ -111,21 +119,10 @@ class StandInEngine(Engine):
         self.layer_end = self.n_layers if layer_end is None else layer_end
         assert 0 <= self.layer_start < self.layer_end <= self.n_layers
         d, mlp, seed = s["d"], s["mlp"], s["seed"]
-        g = 1.0 / np.sqrt(d)
-        self.layers = []
-        for li in range(self.layer_start, self.layer_end):      # only this slice's layers
-            r = np.random.default_rng([seed, li])
-            self.layers.append(dict(
-                Wq=r.normal(0, 2.0 * g, (d, d)), Wk=r.normal(0, 2.0 * g, (d, d)),
-                Wv=r.normal(0, g, (d, d)), Wo=r.normal(0, 1.5 * g, (d, d)),
-                W1=r.normal(0, 1.5 * g, (d, mlp)), b1=r.normal(0, 0.5, mlp),
-                W2=r.normal(0, 1.5 / np.sqrt(mlp), (mlp, d)),
-                Wg=r.normal(0, 1.5 * g, (d, d)), Wr=r.normal(0, 1.5 * g, (d, d)),
-                Wro=r.normal(0, 1.5 * g, (d, d))))
-        self.E = np.random.default_rng([seed, 10 ** 6]).normal(0, 1.0, (s["vocab"], d)) \
-            if self.layer_start == 0 else None
-        self.U = np.random.default_rng([seed, 10 ** 6 + 1]).normal(0, 1.0, (d, s["vocab"])) \
-            if self.layer_end == self.n_layers else None
+        self._dims = (d, mlp, seed)
+        self.layers = [self._make_layer(li) for li in range(self.layer_start, self.layer_end)]  # only this slice's
+        self.E = self._make_part("embed") if self.layer_start == 0 else None
+        self.U = self._make_part("head") if self.layer_end == self.n_layers else None
         self._freq = 1.0 / (10000 ** (np.arange(0, d, 2) / d))
         self.truncate_only = "truncate_only" in BUGS        # injected bug, tests only
         self.inexact = bool(s["inexact"])
@@ -133,9 +130,30 @@ class StandInEngine(Engine):
                                     # large recurrent state (measured: 64.4 MB for the whole chain)
         self.replay_exact = not self.inexact
 
+    def _make_layer(self, li):
+        d, mlp, seed = self._dims
+        g = 1.0 / np.sqrt(d)
+        r = np.random.default_rng([seed, li])
+        return dict(
+            Wq=r.normal(0, 2.0 * g, (d, d)), Wk=r.normal(0, 2.0 * g, (d, d)),
+            Wv=r.normal(0, g, (d, d)), Wo=r.normal(0, 1.5 * g, (d, d)),
+            W1=r.normal(0, 1.5 * g, (d, mlp)), b1=r.normal(0, 0.5, mlp),
+            W2=r.normal(0, 1.5 / np.sqrt(mlp), (mlp, d)),
+            Wg=r.normal(0, 1.5 * g, (d, d)), Wr=r.normal(0, 1.5 * g, (d, d)),
+            Wro=r.normal(0, 1.5 * g, (d, d)))
+
+    def _make_part(self, name):
+        d, _, seed = self._dims
+        if name == "embed":
+            return np.random.default_rng([seed, 10 ** 6]).normal(0, 1.0, (self.vocab_size, d))
+        return np.random.default_rng([seed, 10 ** 6 + 1]).normal(0, 1.0, (d, self.vocab_size))
+
     # ---- interface -------------------------------------------------------------------
     def new_session(self):
+        self._rs_ready()
         s = _Session()
+        s.conversation = None
+        s.bounds, s.version = (self.layer_start, self.layer_end), 0
         nl = len(self.layers)
         s.cap = 64
         s.K = np.zeros((nl, self.heads, s.cap, self.dh))
@@ -147,12 +165,15 @@ class StandInEngine(Engine):
         return s
 
     def embed(self, token_ids):
+        self._rs_ready()
         return self.E[np.asarray(token_ids, dtype=np.int64)]
 
     def forward(self, session, hidden, start_pos):
+        self._rs_ready(session)
         hidden = np.asarray(hidden, dtype=np.float64)
         if start_pos != session.length:
             raise ValueError("forward at %d but session holds %d positions" % (start_pos, session.length))
+        session.version += 1
         if self.inexact and hidden.shape[0] > 1:
             hidden = hidden * (1.0 + 1e-9 * hidden.shape[0])     # the numbers depend on the call's shape
         out = np.empty_like(hidden)
@@ -161,12 +182,15 @@ class StandInEngine(Engine):
         return out
 
     def unembed(self, hidden):
+        self._rs_ready()
         hidden = np.asarray(hidden, dtype=np.float64)
         return np.stack([_ln(h) @ self.U for h in hidden])
 
     def rollback(self, session, pos):
+        self._rs_ready(session)
         if pos >= session.length:
             return
+        session.version += 1
         if not self.truncate_only:
             if pos == 0:
                 session.R = np.zeros_like(session.R)
@@ -225,6 +249,113 @@ class StandInEngine(Engine):
         nl = len(self.layers)
         kv = 2 * nl * self.heads * session.length * self.dh * 8
         return kv + session.R.nbytes + len(session.snaps) * session.R.nbytes
+
+    # ---- moving layers (reslice.py has the transaction; these are the engine's pieces) ----
+    def _rs_ident(self):
+        spec = _parse_spec(self._spec_src)
+        return dict(engine="standin-1", n_layers=self.n_layers,
+                    model=",".join("%s=%d" % kv for kv in sorted(spec.items())))
+
+    def _rs_parts(self, a, b):
+        return (["embed"] if a == 0 else []) + (["head"] if b == self.n_layers else [])
+
+    def _rs_get(self, p):
+        return {"embed": self.E, "head": self.U}[p] if isinstance(p, str) else self.layers[p - self.layer_start]
+
+    @staticmethod
+    def _rs_size(obj):
+        return sum(a.nbytes for a in obj.values()) if isinstance(obj, dict) else obj.nbytes
+
+    def _rs_nbytes(self, pieces):
+        return sum(self._rs_size(self._rs_get(p)) for p in pieces)
+
+    def _rs_open(self, pieces):
+        d, mlp, _ = self._dims
+        layer = 8 * (7 * d * d + 2 * d * mlp + mlp)
+        return {}, {p: 8 * d * self.vocab_size if isinstance(p, str) else layer for p in pieces}
+
+    def _rs_jobs(self, loader, p):
+        def load():
+            loader[p] = self._make_part(p) if isinstance(p, str) else self._make_layer(p)
+        return [load]
+
+    def _rs_take(self, loader, p):
+        return loader.pop(p)
+
+    def _rs_probe(self, layer, i):
+        return dict(kv=[["f8", [self.heads, -1, self.dh]]] * 2, rec=[["f8", [self.hidden_size]]])
+
+    def _rs_print(self, layer):
+        import hashlib
+        return hashlib.sha256(layer["Wq"].tobytes() + layer["b1"].tobytes()).hexdigest()[:32]
+
+    def _rs_release(self, pieces):
+        gone = {p for p in pieces}
+        self.layers = [None if self.layer_start + i in gone else w for i, w in enumerate(self.layers)]
+        if "embed" in gone:
+            self.E = None
+        if "head" in gone:
+            self.U = None
+        self._dU = self._dE = None
+
+    def _rs_install(self, a, b, loaded, undo):
+        from .reslice import _assign
+        parts = self._rs_parts(a, b)
+        if not hasattr(self, "_dU"):
+            self._dU = self._dE = None
+        _assign(self, dict(
+            layers=[loaded[i] if i in loaded else self._rs_get(i) for i in range(a, b)],
+            E=loaded.get("embed", self.E) if "embed" in parts else None,
+            U=loaded.get("head", self.U) if "head" in parts else None,
+            _dU=None, _dE=None, layer_start=a, layer_end=b), undo)
+
+    def _rs_tidy(self):
+        pass
+
+    def _rs_pos(self, s):
+        return s.length
+
+    def _rs_at(self, s):
+        return [p + 1 for p in s.snaps]                  # snaps[p] = state AFTER position p
+
+    def _rs_export(self, s, i, at):
+        j, L = i - s.bounds[0], s.length
+        kv = [s.K[j, :, :L], s.V[j, :, :L]]
+        rec = {q: [s.snaps[q - 1][j]] for q in at}
+        rec[L] = [s.R[j]]
+        return (dict(kv=[_array_spec(x, "f8", grow=1) for x in kv], rec=[_array_spec(s.R[j], "f8")]),
+                dict(kv=kv, rec=rec))
+
+    def _rs_state_cost(self, s, plan, added, at):
+        n, size = plan.new[1] - plan.new[0], 8                 # here every layer's arrays are built anew
+        snaps = min(len(s.snaps), len(at)) if any(added.values()) else len(s.snaps)
+        keep = size * n * (2 * self.heads * s.cap * self.dh + (snaps + 2) * self.hidden_size)
+        return keep, keep
+
+    def _rs_session(self, s, plan, added):
+        (a, b), (na, nb), L = plan.old, plan.new, s.length
+        new = {}
+        for name, k in (("K", 0), ("V", 1)):
+            arr = np.zeros((nb - na, self.heads, s.cap, self.dh))
+            for i in range(na, nb):
+                if L:
+                    arr[i - na, :, :L] = added[i]["kv"][k] if i in added else getattr(s, name)[i - a, :, :L]
+            new[name] = arr
+
+        def rows(old, q):
+            return np.stack([old[i - a] if i not in added else added[i]["rec"][q][0] if added[i] else
+                             np.zeros(self.hidden_size) for i in range(na, nb)])
+        # a position can be rolled back to only if every layer has its state there
+        at = {p + 1 for p in s.snaps}
+        for st in added.values():
+            at &= set(st["rec"]) if st else set()
+        new["R"] = rows(s.R, L)
+        new["snaps"] = {q - 1: rows(s.snaps[q - 1], q) for q in sorted(at)}
+        if L:
+            new["snaps"][L - 1] = new["R"].copy()
+        if (b == self.n_layers) != (nb == self.n_layers):
+            new["mtp"] = []              # the draft head's own steps do not travel: feed it again
+        return new
 
     # ---- optional: drafts for speculation (stand-ins with the real methods' bookkeeping) ----
     def draft_caps(self):

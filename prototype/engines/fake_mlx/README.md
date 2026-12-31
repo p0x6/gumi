@@ -23,4 +23,7 @@ parameter name), with float16 hidden states for qwen2 and float32 for qwen3_5.
 Passing with this shim proves the plumbing and the bookkeeping, nothing about
 real MLX numerics, Metal, lazy loading or memory.
 
-Used by `engines/fake_engine_test.py` and by `chat.py --fake-mlx`.
+A file `fake_missing.json` in the model folder (a list of layer numbers) makes those layers'
+weights "not on disk", as after a partial download.
+
+Used by `tests/test_reslice.py`, `engines/fake_engine_test.py` and by `chat.py --fake-mlx`.

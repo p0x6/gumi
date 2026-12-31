@@ -142,6 +142,18 @@ EOF
       MODEL_DIR="$("$PY" -c 'import sys; from huggingface_hub import snapshot_download; print(snapshot_download(sys.argv[1]))' "$TARGET_MODEL")"
     fi
     exec "$PY" "$KIT/slice_bench.py" --model "$MODEL_DIR" "$@" ;;
+  reslice-test)
+    need_mlx; need_model "${TARGET_MODEL:-}" TARGET_MODEL
+    if [[ -d "$TARGET_MODEL" ]]; then
+      MODEL_DIR="$TARGET_MODEL"
+    else
+      MODEL_DIR="$("$PY" -c 'import sys; from huggingface_hub import snapshot_download; print(snapshot_download(sys.argv[1]))' "$TARGET_MODEL")"
+    fi
+    exec "$PY" "$KIT/reslice_selftest.py" --model "$MODEL_DIR" "$@" ;;
+  reslice-fake-test)
+    # Moving layers on the stand-in engine and the numpy fake of MLX; runs anywhere.
+    ensure_env
+    cd "$PROTO" && exec "$PY" tests/test_reslice.py "$@" ;;
   burst-bench)
     need_mlx; need_model "${TARGET_MODEL:-}" TARGET_MODEL
     if [[ -d "$TARGET_MODEL" ]]; then
@@ -199,6 +211,8 @@ EOF
       exec "$(light_py)" "$ROOT/guard/cli.py" watch --no-native "$@"
     fi
     exit $rc ;;
+  gpu-watch)      # library calls are tried in a child process first, so a crash there only means the slower way
+    exec "$(light_py)" "$ROOT/guard/cli.py" gpu-watch "$@" ;;
   # ---------------------------------------------------------------- secure join
   net)
     ensure_env
@@ -222,6 +236,8 @@ EOF
     (cd "$PROTO" && "$PY" tests/test_ha.py | tail -1) || failed=1
     echo "== prototype low-redundancy mode (one shared spare + checkpoint holders)"
     (cd "$PROTO" && "$PY" tests/test_lowred.py | tail -1) || failed=1
+    echo "== moving layers between slices (stand-ins)"
+    (cd "$PROTO" && "$PY" tests/test_reslice.py --seeds 3 | tail -1) || failed=1
     echo "== beta, end to end with virtual Macs (fast subset; all of it: ./gumi beta-test)"
     "$PY" "$ROOT/node/tests/run_tests.py" --fast | tail -1 || failed=1
     [[ $failed -eq 0 ]] && echo "ALL PASSED" || { echo "SOMETHING FAILED"; exit 1; } ;;
@@ -304,6 +320,9 @@ Real model (Apple Silicon; models are stored in this folder under models/):
                            (or only part of it: see the beta commands above)
   smoke                    quick check with a tiny model
   slice-test               run the real model as 2 and 3 layer slices and check the output matches
+  reslice-test             move 1, 2 and 5 layers between two slices while they generate; checks the output and
+                           prints load time per layer, state size, pause and peak memory (add --cold for disk times)
+  reslice-fake-test        the same operations on stand-ins, with failures and hostile input (no Mac needed)
   draft-diagnose           what the model folder holds for a send-ahead draft (headers only, 2 s); writes one file to send back
   draft-measure            on a Mac: how often the drafts guess the next token right, their cost and memory
   spec-test / spec-measure send-ahead: tests; ms per token on emulated links (prototype/SPECULATION.md)
@@ -328,6 +347,8 @@ Building blocks:
   guard-test               owner-guard checks and warning lead times on made-up traces; runs anywhere
   guard-selftest           on a Mac: try every guard reading, run 20 s, save a file (add --sleep-test)
   guard-watch              on a Mac: live eligibility, memory budget, back-off stage and leaving-soon warnings
+  gpu-watch                on a Mac: how much of the GPU Gumi and everything else use, for a minute (add --label
+                           quiet / training); saves numbers only. --demo: what pacing costs, on a pretend GPU
   secure-test              prototype over the secure network: outsiders, revoked and impostor devices
   ha-test                  backup coordinator takes over mid-answer; old coordinator is fenced
   guard-chain-test         the owner guard driving a real chain: planned hand-off on a 5 s warning, memory squeeze,

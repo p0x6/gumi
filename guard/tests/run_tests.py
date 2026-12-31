@@ -1383,6 +1383,536 @@ def test_awdl_parsers_assumed_formats():
     assert c.available() is False                           # no helper: the guard just carries on
 
 
+# ====================================================================== GPU: sensing and pacing
+
+IOREG_SAMPLE = """+-o AGXAcceleratorG15X  <class AGXAcceleratorG15X, id 0x100000481, registered, matched, active, busy 0 (0 ms), retain 98>
+  | {
+  |   "model" = "Apple M3 Pro"
+  |   "PerformanceStatistics" = {"In use system memory (driver)"=0,"Alloc system memory"=16749051904,"Tiler Utilization %"=7,"recoveryCount"=0,"lastRecoveryTime"=0,"Renderer Utilization %"=11,"TiledSceneBytes"=1441792,"Device Utilization %"=16,"SplitSceneCount"=0,"Allocated PB Size"=89915392,"In use system memory"=568164352}
+  | }
+  |
+  +-o AGXDeviceUserClient  <class AGXDeviceUserClient, id 0x100000abc, !registered, !matched, active, busy 0, retain 7>
+  |   {
+  |     "IOUserClientCreator" = "pid 4245, SecretName"
+  |     "AppUsage" = ({"API"="Metal","accumulatedGPUTime"=123632000000},{"API"="Metal","accumulatedGPUTime"=1000000000})
+  |   }
+  |
+  +-o AGXDeviceUserClient  <class AGXDeviceUserClient, id 0x100000abd, !registered, !matched, active, busy 0, retain 7>
+      {
+        "IOUserClientCreator" = "pid 99, Other "quoted" name"
+        "AppUsage" = ({"API"="Metal","accumulatedGPUTime"=5})
+      }
+"""
+
+
+def test_gpu_ioreg_parser_published_formats():
+    """First line set: published capture (M3 Pro). Clients: put together from published descriptions."""
+    from guard import gpu
+    r = gpu.parse_ioreg(IOREG_SAMPLE)
+    assert (r.device, r.renderer, r.tiler) == (16, 11, 7)
+    assert r.clients == {0x100000abc: (4245, 124632000000, 2), 0x100000abd: (99, 5, 1)}
+    assert "Secret" not in repr(r) and "quoted" not in repr(r)
+    for bad in ("", None, "garbage", "+-o X  <class X, id 0x1>\n {}", '"PerformanceStatistics" = {"Device Utilization %"=900}'):
+        assert gpu.parse_ioreg(bad) is None, bad
+    only = gpu.parse_ioreg('+-o A  <class A, id 0x1, x>\n "PerformanceStatistics" = {"Device Utilization %"=42}')
+    assert only.device == 42 and only.clients is None
+
+
+def test_gpu_client_delta_rules():
+    from guard.gpu import ClientDelta
+    S = 1000000000
+    d = ClientDelta()
+    assert d.update(0.0, {1: (10, 0, 1), 2: (20, 5 * S, 1)}, {10}) is None
+    u = d.update(1.0, {1: (10, S // 2, 1), 2: (20, 5 * S + S // 4, 1)}, {10})
+    assert abs(u.own - 0.5) < 1e-6 and abs(u.others - 0.25) < 1e-6
+    u = d.update(2.0, {1: (10, S // 2, 1), 2: (20, S, 1), 3: (30, S // 5, 1)}, {10})
+    assert u.own == 0 and abs(u.others - 0.2) < 1e-6      # a total that fell is skipped; a new program counts
+    u = d.update(3.0, {1: (10, S // 2, 1), 2: (20, 99 * S, 1), 3: (30, 99 * S, 1)}, {10})
+    assert u.others == 1.0                                 # never more than the whole GPU
+    assert d.update(100.0, {1: (10, S, 1)}, {10}) is None  # a hole (sleep)
+    assert d.update(101.0, None, {10}) is None and d.update(102.0, {1: (10, S, 1)}, {10}) is None
+
+
+def test_gpu_sampler_failsafe_cost_and_backoff():
+    from guard.gpu import GpuSampler, Raw, make_reader
+    now, reads = [0.0], [0]
+
+    class Slow:
+        def read(self):
+            reads[0] += 1
+            now[0] += 0.05                                 # 50 ms a reading
+            return Raw({1: (5, 1, 1)}, 50, None, None)
+    s = GpuSampler(Slow(), lambda: {5}, clock=lambda: now[0])
+    while now[0] < 60.0:
+        s.sample()
+        now[0] += 0.1
+    assert reads[0] * 0.05 / 60.0 < 0.025, reads           # its own cost stays near 2%
+
+    class Bad:
+        def read(self):
+            reads[0] += 1
+            raise OSError("no such thing")
+    reads[0], now[0] = 0, 0.0
+    s = GpuSampler(Bad(), clock=lambda: now[0])
+    while now[0] < 60.0:
+        assert s.sample()[:2] == (None, None)
+        now[0] += 0.5
+    assert reads[0] <= 4, reads                            # gives up asking twice a second
+    if sys.platform != "darwin":
+        assert make_reader() == (None, "none")
+
+
+def test_gpu_other_worker_of_this_mac_is_not_the_owner():
+    from guard.gpu import GpuSampler, OwnerEstimator, Raw, SiblingPids, Steps
+    me, calls = os.getpid(), [0]
+
+    def pgrep():
+        calls[0] += 1
+        return "%d\n777\n" % me if calls[0] > 1 else "%d\n" % me      # the second worker starts later
+    now = [0.0]
+
+    class R:
+        def read(self):
+            c = {1: (me, int(now[0] * 0.1e9), 1), 3: (999, int(now[0] * 0.05e9), 1)}
+            if now[0] > 2:
+                c[2] = (777, int((now[0] - 2) * 0.8e9), 1)
+            return Raw(c, 90, None, None)
+    s = GpuSampler(R(), clock=lambda: now[0])
+    s.own_pids = SiblingPids(pgrep, clock=lambda: now[0])
+    est = OwnerEstimator()
+    for _ in range(40):
+        use, dev, _f = s.sample()
+        e = est.update(now[0], use, dev, Steps(None, 0.1))
+        now[0] += 0.5
+        if use is not None:
+            assert use.others < 0.06 and abs(use.me - 0.1) < 0.01 and e.source == "clients", (now[0], use, e)
+    assert calls[0] == 2 and abs(use.own - 0.9) < 0.01, (calls, use)
+
+
+def _gpu():
+    from guard import gpu_sim
+    return gpu_sim
+
+
+ALL_SENSORS = ("clients", "device", "none", "wrong_unit", "broken")
+
+
+def test_gpu_no_owner_no_cost():
+    """Our own load, however heavy, is never taken for the owner's."""
+    G = _gpu()
+    for sensors in ALL_SENSORS:
+        for counters in ("exclusive", "wall"):
+            for gap in (0.0005, 0.0015, 0.010):
+                rows = G.run(G.none, 60, sensors=sensors, counters=counters, gap_s=gap)
+                assert min(r.share for r in rows) == 1.0 and all(r.take_work for r in rows), (sensors, counters, gap)
+    return "share 1.0 throughout with every sensor; cost 0%"
+
+
+def test_gpu_training_reaction_and_recovery():
+    G = _gpu()
+    note = []
+    for sensors in ALL_SENSORS:
+        worst, back = 0.0, 0.0
+        for gap in (0.0015, 0.010):
+            for start in (20.0, 20.13, 20.31, 20.49):
+                rows = G.run(G.training.between(start, 60), 130, sensors=sensors, gap_s=gap, seed=int(start * 100))
+                a, b = G.reaction(rows, start, 0.35), G.recovery(rows, 60)
+                assert a is not None and a <= 2.0, (sensors, gap, start, a)
+                assert b is not None and 8.0 <= b <= 65.0, (sensors, gap, start, b)
+                assert G.turns(rows) <= 3, (sensors, gap, start, G.turns(rows))
+                assert G.owner_loss(rows, 30, 60) < 0.17, G.owner_loss(rows, 30, 60)
+                worst, back = max(worst, a), max(back, b)
+        note.append("%s: %.1f s / %.0f s" % (sensors, worst, back))
+    return "slowest reaction / recovery: " + "; ".join(note)
+
+
+def test_gpu_feedback_trap():
+    """While we slow down, the owner's visible share rises and ours falls. The share must settle."""
+    G = _gpu()
+    for sensors, counters in (("clients", "exclusive"), ("clients", "wall"), ("device", "exclusive")):
+        for load in (G.training, G.steady(0.3), G.steady(0.5), G.steady(0.7)):
+            for gap in (0.0015, 0.010):
+                rows = G.run(load.between(10), 180, sensors=sensors, counters=counters, gap_s=gap)
+                late = [r.share for r in rows if r.t > 60]
+                assert max(late) - min(late) <= 0.25, (sensors, counters, gap, min(late), max(late))
+                assert G.turns([r for r in rows if r.t > 60], 0.15) <= 1, (sensors, counters, gap)
+    return "settles for steady 30/50/70% and training"
+
+
+def test_gpu_estimate_limits():
+    from guard.gpu import OwnerEstimator, Steps, Use
+    e = OwnerEstimator()
+    calm = Steps(None, 0.0)
+    assert e.update(0, Use(0.6, 0.4, 0.5, 1, 1), None, calm).demand == 0.4         # what they got: at least that
+    assert abs(e.update(1, Use(0.15, 0.85, 0.5, 1, 1), None, calm).demand - 0.85) < 1e-9
+    assert abs(e.update(2, Use(0.6, 0.4, 0.5, 1, 1), None, calm).demand - 0.85) < 1e-9   # back up: unchanged
+    assert e.update(3, Use(0.6, 0.0, 0.5, 1, 1), None, calm).demand == 0.0         # they stopped
+    e = OwnerEstimator()
+    assert e.update(0, Use(0.95, 0.05, 0.5, 1, 1), None, calm).demand == 0.05      # our own full load
+    assert e.update(1, None, None, calm).source == "stale"
+    assert e.update(200, None, None, calm).demand is None                          # says so when it no longer knows
+
+
+def test_gpu_light_and_bursty_loads():
+    G = _gpu()
+    base = G.speed(G.run(G.none, 40), 10, 40)
+    v = G.run(G.video_call.between(10), 120)
+    assert min(r.share for r in v) == 1.0
+    vs = G.speed(v, 20, 120) / base
+    b = G.run(G.bursty(2, 6).between(10), 200)
+    assert G.turns([r for r in b if r.t > 60]) <= 2, G.turns(b)        # held back between bursts, no see-saw
+    bs = G.speed(b, 30, 200) / base
+    return "our speed: video call %.0f%%, bursts 2 s on / 6 s off %.0f%%" % (100 * vs, 100 * bs)
+
+
+def test_gpu_modes():
+    G = _gpu()
+    share, loss = {}, {}
+    for m in ("owner-first", "balanced", "full-speed"):
+        rows = G.run(G.training.between(10), 60, GuardConfig(gpu_pace=m))
+        share[m], loss[m] = rows[-1].share, G.owner_loss(rows, 20, 60)
+        assert rows[-1].demand > 0.6, (m, rows[-1])                    # measured in every mode
+    assert share["owner-first"] <= 0.17 and abs(share["balanced"] - 0.4) < 0.1 and share["full-speed"] == 1.0, share
+    assert loss["owner-first"] < loss["balanced"] < loss["full-speed"], loss
+    c = GuardConfig(gpu_pace="owner_first", gpu_modes={"owner-first": {"floor": 0.3}})
+    assert c.gpu_mode()["floor"] == 0.3 and c.gpu_mode()["heavy"] == 0.6
+    for bad in (dict(gpu_pace="fast"), dict(gpu_modes={"x": {}}), dict(gpu_modes={"balanced": {"floor": 0}}),
+                dict(gpu_modes={"balanced": {"flor": 0.5}})):
+        try:
+            GuardConfig(**bad)
+        except ValueError:
+            continue
+        raise AssertionError("accepted %r" % bad)
+    return "owner loses in training: " + ", ".join("%s %.0f%%" % (k, 100 * v) for k, v in loss.items())
+
+
+def test_gpu_stop_taking_work_and_resume():
+    G = _gpu()
+    rows = G.run(G.training.between(10, 100), 220, covered=True)
+    off = next(r.t for r in rows if not r.take_work)
+    on = next(r.t for r in rows if r.t > off and r.take_work)
+    assert 68 <= off <= 75 and 158 <= on <= 168, (off, on)
+    assert rows[-1].share == 1.0
+    assert G.speed(rows, 80, 100) > 3                                  # running answers go on, slowly
+    rows = G.run(G.training.between(10, 100), 220, sensors="none", covered=True)
+    assert all(r.take_work for r in rows)                              # blind if it stopped, so it never does
+    return "stops %.0f s after the training starts, back %.0f s after it ends" % (off - 10, on - 100)
+
+
+def test_gpu_never_refuses_when_nobody_can_cover():
+    """Every answer passes every Mac: refusing without cover would stop the whole gumi."""
+    from guard.pace import PaceController, Pacer
+    G = _gpu()
+    rows = G.run(G.training.between(10, 200), 200)                     # the default: not covered
+    assert all(r.take_work for r in rows)
+    assert abs(rows[-1].share - 0.15) < 0.01 and rows[-1].reason == "owner_busy", rows[-1]
+    assert G.speed(rows, 100, 200) > 3                                 # slow, but alive
+    # cover is lost while refusing: work is taken again at once; cover is back: refused again
+    said = []
+    p = Pacer(reader=None, on_take_work=said.append)
+    assert p.covered is False and p.take_work is True
+    c = p.ctl
+    for i in range(300):
+        c.update(i * 0.5, 1.0)
+    assert c.take_work
+    p.set_covered(True)
+    c.update(150.0, 1.0)
+    assert p.take_work is False and p.reason == "stopped"
+    p.set_covered(False)
+    assert p.take_work is True and p.reason == "owner_busy" and said == [True], (p.reason, said)
+    c.update(150.5, 1.0)
+    assert p.take_work is True and abs(p.share - 0.15) < 1e-9
+    assert PaceController(covered=True).covered and not PaceController().covered
+
+
+def test_gpu_layer_move_does_not_lift_pacing():
+    """Steps only: a move during the owner's training must not make the training the new normal."""
+    G = _gpu()
+    worst = 0.0
+    for sensors in ("none", "clients", "device"):
+        for n in (10, 15, 19, 21, 30, 38):
+            for gap in (0.0015, 0.010):
+                rows = G.run(G.training.between(20, 200), 330, sensors=sensors, moves=[(80, n)], gap_s=gap, seed=n, exact=True)
+                late = [r.share for r in rows if 81 <= r.t < 200]
+                assert max(late) <= 0.35, (sensors, n, gap, max(late))
+                loss = G.owner_loss(rows, 100, 200)
+                assert loss < 0.17, (sensors, n, gap, loss)
+                worst = max(worst, loss)
+                assert rows[-1].share == 1.0, (sensors, n, gap, rows[-1])      # and it ends when they stop
+    rows = G.run(G.training.between(20), 300, sensors="none", moves=[(60, 12), (100, 6), (101, 18), (150, 30)], exact=True)
+    assert max(r.share for r in rows if r.t > 25) <= 0.35
+    return "owner loses at most %.0f%% after a move" % (100 * worst)
+
+
+def test_gpu_layer_move_with_fixed_cost():
+    """Steps only, the slice shrinks to less than half during the training and part of a step is fixed cost: the
+    pacing neither ends early nor stays for good."""
+    from guard.gpu import StepMeter
+    G = _gpu()
+    slowest = 0.0
+    for fixed in (0.0, 0.001, 0.002):                                  # of a step of 10 ms
+        for n in (3, 6, 8):
+            for at, end in ((80, 200), (190, 200)):                    # the second: they stop before we could try
+                rows = G.run(G.training.between(20, end), end + 120, sensors="none", moves=[(at, n)], fixed_s=fixed, seed=n,
+                             exact=True)
+                assert max(r.share for r in rows if at + 1 <= r.t < end) <= 0.35, (fixed, n, at)
+                back = G.recovery(rows, end)
+                assert back is not None and rows[-1].share == 1.0, (fixed, n, at, rows[-1].share)
+                slowest = max(slowest, back)
+    # once two slices were seen in quiet the fixed cost is known, and a move is scaled exactly
+    m = StepMeter()
+    cost = lambda n: 0.002 + 0.0004 * n                                # noqa: E731
+    for i in range(40):
+        m.step(i * 0.02, cost(20))
+    m.moved(20, 10, quiet=True)
+    for i in range(40, 90):
+        m.step(i * 0.02, cost(10))
+    assert abs(m.fixed() - 0.002) < 1e-6 and abs(m.baseline - cost(10)) < 1e-6
+    m.moved(10, 4)
+    assert abs(m.baseline - cost(4)) < 1e-6 and m.move is None
+    return "back at full speed at most %.0f s after the training" % slowest
+
+
+def test_gpu_hedge_threshold_follows_the_pace():
+    """A paced step is late on purpose: a standby is asked only when it is late for a paced step."""
+    from guard.pace import HEDGE_S, Pacer, hedge_after
+    p = Pacer(reader=None)
+    assert p.hedge_after_s == HEDGE_S == 0.25 == p.status()["hedge_after_s"]
+    for i in range(4):
+        p.ctl.update(i * 0.5, 1.0)
+    assert abs(p.pace_share - 0.15) < 1e-9 and abs(p.hedge_after_s - 0.25 / 0.15) < 1e-9
+    assert hedge_after(0.5, 0.030) == 0.060 and hedge_after(0.0) == hedge_after(0.01) and hedge_after(7) == 0.25
+    # four conversations queue at a slice of 10 ms steps at the floor: nothing is hedged
+    t, waited = 0.0, 0.0
+    for _ in range(100):
+        w = p.ctl.before_step(t)
+        t += w + 0.010
+        p.ctl.after_step(t, 0.010)
+        waited = max(waited, 4 * (w + 0.010))
+    assert 0.25 < waited < p.hedge_after_s, waited
+
+
+def test_gpu_two_workers_share_one_budget():
+    """The workers of a Mac are two processes and one GPU: at the floor they use 15% together, not each."""
+    from guard.pace import MacBudget, Pacer
+    path = os.path.join(tempfile.mkdtemp(), "gpu-budget")
+
+    def together(shared, seconds=30.0, second_sees=True):
+        now, used, ready = [1000.0], [0.0, 0.0], [None, None]
+        ps = [Pacer(reader=None, clock=lambda: now[0], budget=MacBudget(path) if shared else None) for _ in range(2)]
+        for i, p in enumerate(ps):
+            for k in range(4):
+                p.ctl.update(k * 0.5, 1.0 if i == 0 or second_sees else 0.0)
+        end = now[0] + seconds
+        while now[0] < end:
+            for i, p in enumerate(ps):
+                if ready[i] is None:
+                    ready[i] = now[0] + p.before_step()
+                if now[0] >= ready[i]:
+                    now[0] += 0.010
+                    p.after_step(0.010)
+                    used[i] += 0.010
+                    ready[i] = None
+            now[0] += 0.001
+        return used[0] / seconds, used[1] / seconds, ps
+    a, b, _ = together(False)
+    assert a + b > 0.25, (a, b)                                        # what it was
+    a, b, ps = together(True)
+    assert 0.12 < a + b < 0.165 and min(a, b) > 0.03, (a, b)
+    a, b, ps = together(True, second_sees=False)                       # only one of them noticed the owner
+    assert a + b < 0.17 and abs(ps[1].pace_share - 0.15) < 1e-9 and ps[1].share == 1.0, (a, b)
+    # one that no longer works does not hold the other back
+    late = MacBudget(path)
+    assert late.look(1031.0)[1] < 1.0 and late.look(1040.0) == (None, 1.0) and late.look(5.0) == (None, 1.0)
+    # real processes, real time
+    code = ("import sys, time; sys.path.insert(0, %r)\nfrom guard.pace import *\np = Pacer(reader=None, budget=MacBudget(%r))\n"
+            "for i in range(4): p.ctl.update(i * 0.5, 1.0)\nn, end = 0, time.monotonic() + 2\n"
+            "while time.monotonic() < end:\n    time.sleep(p.before_step())\n    time.sleep(0.01); p.after_step(0.01); n += 1\nprint(n)"
+            % (ROOT, path + "2"))
+    procs = [subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True) for _ in range(2)]
+    steps = [int(p.communicate(timeout=30)[0]) for p in procs]
+    assert sum(steps) * 0.01 / 2 < 0.20 and min(steps) > 0, steps
+    # a file that cannot be used: each paces by itself, nothing breaks
+    p = Pacer(reader=None, budget=MacBudget("/dev/null/x"))
+    p.before_step(), p.after_step(0.01)
+    assert p.budget.failed
+    return "together %.0f%%" % (100 * (a + b))
+
+
+def test_gpu_layer_move_when_quiet():
+    """No owner: a move costs nothing, and training that starts later is still seen."""
+    G = _gpu()
+    for n in (10, 15, 19, 21, 30, 38):
+        for fixed in (0.0, 0.001):                     # a fixed cost per step makes plain scaling wrong
+            rows = G.run(G.training.between(120), 160, sensors="none", moves=[(60, n)], fixed_s=fixed, seed=n,
+                         exact=True)
+            assert min(r.share for r in rows if r.t < 120) == 1.0, (n, fixed)
+            a = G.reaction(rows, 120, 0.35)
+            assert a is not None and a <= 3.0, (n, fixed, a)
+    rows = G.run(G.training.between(5), 60, sensors="none", moves=[(4.9, 10)])
+    return "training starting 0.1 s after a move: share %.2f" % rows[-1].share
+
+
+def test_gpu_no_first_baseline_from_a_busy_owner():
+    """The undisturbed step time is not learned while another source says the owner is at work."""
+    from guard.gpu import StepMeter
+    m = StepMeter()
+    for i in range(50):
+        m.step(i * 0.02, 0.015, learn=False)
+    assert m.baseline is None and m.read(1.0).slowdown is None
+    for i in range(50, 100):
+        m.step(i * 0.02, 0.010)
+    assert abs(m.baseline - 0.010) < 1e-9
+
+
+def test_gpu_values_for_the_optimizer():
+    G = _gpu()
+    seen = []
+    G.run(G.training.between(10, 60), 100, look=lambda p, t: seen.append((p.pace_share, p.take_work, p.status())))
+    assert all(type(a) is float and 0 < a <= 1 and type(b) is bool for a, b, _ in seen)
+    assert all(st["pace_share"] == round(a, 3) and st["take_work"] is b for a, b, st in seen)
+    assert min(a for a, _, _ in seen) < 0.2 and seen[0][0] == seen[-1][0] == 1.0
+
+
+def test_gpu_hot_step_time():
+    """Only steps without an idle gap before them count; prompts, waits and other layers do not."""
+    from guard.pace import Pacer
+    now = [100.0]
+    p = Pacer(reader=None, clock=lambda: now[0])
+    p.slice_changed(20)
+
+    def step(gap, sec, n=1):
+        now[0] += gap + sec
+        p.after_step(sec, n)
+    assert p.hot_step_s is None
+    for _ in range(20):                                    # one conversation: the GPU always rested before
+        step(0.030, 0.019)
+    assert p.hot_step_s is None and p.status()["hot_step_s"] is None
+    for _ in range(10):                                    # a convoy of four: one cold step, three hot ones
+        for k in range(4):
+            step(0.030 if k == 0 else 0.0003, 0.019 if k == 0 else 0.010)
+    assert abs(p.hot_step_s - 0.010) < 1e-9
+    for _ in range(5):
+        step(0.0003, 0.500, n=64)                          # a prompt says nothing about single steps
+    assert abs(p.hot_step_s - 0.010) < 1e-9
+    p.slice_changed(10)
+    assert p.hot_step_s is None                            # other layers, other time
+    for _ in range(4):
+        step(0.0003, 0.005)
+    assert abs(p.hot_step_s - 0.005) < 1e-9
+    now[0] += 11
+    assert p.hot_step_s is None                            # too old to be worth reporting
+
+
+def test_gpu_slow_steps_that_are_nobodys_fault():
+    """Heat or a long conversation makes steps 30% slower. With counters: no pacing, or not for long."""
+    G = _gpu()
+    hot = lambda t: 1.3 if t > 20 else 1.0                             # noqa: E731
+    rows = G.run(G.none, 120, other_slow=hot)
+    assert min(r.share for r in rows) == 1.0
+    for exact in (False, True):                                        # and however finely the pretend GPU keeps time
+        for counters in ("exclusive", "wall"):
+            for seed in (1, 2, 3, 4):
+                rows = G.run(G.steady(0.1), 240, other_slow=hot, counters=counters, gap_s=0.0015, exact=exact, seed=seed)
+                bad = sum(0.5 for r in rows if r.share < 0.8)
+                assert bad <= 60 and rows[-1].share >= 0.8, (counters, bad, rows[-1].share, exact, seed)
+    rows = G.run(G.none, 240, other_slow=hot, sensors="none")
+    return "with step times only it IS mistaken for the owner: share %.2f after 220 s (known limit)" % rows[-1].share
+
+
+def test_gpu_no_cliff_and_no_stopping_short():
+    """What slow steps prove grows with how slow they are; and a recovery goes all the way."""
+    from guard.gpu import OwnerEstimator, Steps, Use
+    from guard.pace import PaceController
+
+    def demand(slow):
+        e = OwnerEstimator()
+        for i in range(4):
+            e.update(i * 0.5, Use(0.80, 0.15, 0.5, 1, 1), 95, Steps(1.0, 0.8))
+        return e.update(2.0, Use(0.80, 0.15, 0.5, 1, 1), 95, Steps(slow, 0.8)).demand
+    assert demand(1.19) <= demand(1.21) < demand(1.19) + 0.35 and abs(demand(1.5) - 0.55) < 0.01, (demand(1.19), demand(1.21), demand(1.5))
+    c = PaceController()
+    for i in range(6):
+        c.update(i * 0.5, 0.7)
+    assert abs(c.share - 0.15) < 1e-9
+    for i in range(6, 80):
+        c.update(i * 0.5, 0.27)
+    assert abs(c.share - c.wanted(0.27)) < 1e-6, (c.share, c.wanted(0.27))
+
+
+def test_gpu_training_already_running_at_start():
+    G = _gpu()
+    rows = G.run(G.training, 60)
+    assert G.reaction(rows, 0, 0.35) <= 2.0
+    blind = G.run(G.training, 60, sensors="none")
+    return "seen by the counters; step times alone cannot see it (share stays %.1f)" % blind[-1].share
+
+
+def test_gpu_waits_are_bounded():
+    from guard.pace import PaceController
+    c = PaceController()
+    for i in range(4):
+        c.update(i * 0.5, 1.0)
+    assert abs(c.share - 0.15) < 1e-9 and c.reason == "owner_busy"
+    c.after_step(10.0, 0.010)
+    assert abs(c.before_step(10.0) - (0.010 / 0.15 - 0.010)) < 1e-6
+    assert c.before_step(10.2) == 0.0                                  # the chain's own gap counts as rest
+    c.after_step(11.0, 5.0)                                            # one very long step (a long prompt)
+    assert c.before_step(11.0) == 0.5 and c.before_step(12.9) < 0.11 and c.before_step(13.1) == 0.0
+
+
+def test_gpu_pacer_thread_and_status():
+    from guard.pace import Pacer, REASONS
+    from guard.runner import VOCAB
+    p = Pacer(GuardConfig(gpu_sample_s=0.02, gpu_idle_sample_s=0.05), reader=None).start()
+    try:
+        for _ in range(60):
+            time.sleep(p.before_step() + 0.001)
+            p.after_step(0.001)
+        time.sleep(0.1)
+        st = p.status()
+        p.slice_changed(12)
+    finally:
+        p.stop()
+    assert st["share"] == 1.0 and st["take_work"] is True and st["reason"] in REASONS and st["mode"] in VOCAB
+    assert all(v is None or isinstance(v, (bool, int, float)) or k in ("reason", "mode", "source") for k, v in st.items())
+    t0 = time.perf_counter()
+    for _ in range(1000):
+        p.before_step()
+        p.after_step(0.001)
+    us = 1e6 * (time.perf_counter() - t0) / 1000
+    assert us < 200, us
+    return "%.0f microseconds a step" % us
+
+
+def test_gpu_watch_saves_numbers_only():
+    """The command itself, on pretend Mac readings: runs, and no text from a program gets into the file."""
+    from guard import cli, gpu
+    n = [0]
+
+    class R:
+        def read(self):
+            n[0] += 1
+            return gpu.parse_ioreg(IOREG_SAMPLE.replace("123632000000", str(123632000000 + n[0] * 20000000)))
+    was = cli.platform.system, gpu.make_reader, sys.stdout
+    with tempfile.TemporaryDirectory() as d:
+        cli.platform.system, gpu.make_reader = (lambda: "Darwin"), (lambda native=True: (R(), "command"))
+        sys.stdout = open(os.devnull, "w")
+        try:
+            cli.main(["gpu-watch", "--seconds", "0.5", "--every", "0.05", "--out", d, "--label", "t"])
+        finally:
+            sys.stdout.close()
+            cli.platform.system, gpu.make_reader, sys.stdout = was
+        text = open(os.path.join(d, os.listdir(d)[0])).read()
+    assert "Secret" not in text and "pid" not in text and "4245" not in text
+
+    def numbers(o):
+        return all(numbers(v) for v in (o.values() if isinstance(o, dict) else o)) if isinstance(o, (dict, list)) \
+            else o is None or isinstance(o, (bool, int, float))
+    doc = json.loads(text)
+    assert numbers(doc) and len(doc["rows"]) >= 5 and doc["middle"]["others_pct"] > 10, doc
+
+
 # ---------------------------------------------------------------------- runner
 
 def main():

@@ -9,6 +9,14 @@ from dataclasses import dataclass, field, fields, asdict
 GiB = 1024 ** 3
 MiB = 1024 ** 2
 
+# Owner's GPU demand (0..1) up to `light`: no slow-down. From `heavy` on: the floor. Straight line
+# between. At the floor for stop_after_s: take no new work (0 = never stop).
+GPU_MODES = {
+    "owner-first": {"light": 0.15, "heavy": 0.60, "floor": 0.15, "stop_after_s": 60.0},
+    "balanced": {"light": 0.30, "heavy": 0.90, "floor": 0.40, "stop_after_s": 0.0},
+    "full-speed": {"light": 1.0, "heavy": 1.0, "floor": 1.0, "stop_after_s": 0.0},
+}
+
 
 @dataclass
 class GuardConfig:
@@ -125,6 +133,24 @@ class GuardConfig:
     awdl_recheck_s: float = 10.0          # how often to look whether macOS brought awdl0 back up
     awdl_helper_socket: str = "/var/run/gumi-awdl-helper.sock"   # the privileged helper (see awdl_helper.py)
 
+    # ------------------------------------------------------------ GPU pacing (pace.py; reasons in GPU.md)
+    gpu_pace: str = "owner-first"         # or "balanced", or "full-speed" (measure, never slow down)
+    gpu_modes: dict = field(default_factory=dict)     # overrides per mode, merged into GPU_MODES below
+    gpu_sample_s: float = 0.5             # how often to look while serving (stretched if a reading is costly)
+    gpu_idle_sample_s: float = 5.0        # ... and while no step has run for gpu_idle_after_s
+    gpu_idle_after_s: float = 10.0
+    gpu_hold_s: float = 5.0               # the owner must have eased off this long before we speed up
+    gpu_hold_max_s: float = 40.0          # ... doubled up to this when their work comes in bursts
+    gpu_flap_window_s: float = 90.0       # back within this long after a slow-down: counts as a burst
+    gpu_ramp_per_s: float = 0.08          # then the share grows by this much a second
+    gpu_deadband: float = 0.05            # smaller changes of the wanted share are ignored
+    gpu_max_wait_s: float = 0.5           # longest single wait before a step (health checks: silence < 0.8 s)
+    gpu_max_debt_s: float = 2.0           # waiting still owed after a long step is capped at this
+    gpu_resume_after_s: float = 60.0      # after "stop taking work": quiet this long before taking work again
+    gpu_probe_every_s: float = 15.0       # only step times to go by: how often to try full pace while slowed ...
+    gpu_probe_max_s: float = 60.0         # ... doubled up to this while the owner is still busy
+    gpu_probe_s: float = 1.0              # length of such a try
+
     # ------------------------------------------------------------ 5. sleep
     handoff_window_s: float = 2.0         # how long system sleep may be delayed for the goodbye
     handoff_window_hard_max_s: float = 5.0
@@ -133,6 +159,14 @@ class GuardConfig:
     def __post_init__(self):
         if self.awdl not in ("off_while_serving", "leave_on"):
             raise ValueError("awdl must be 'off_while_serving' or 'leave_on', not %r" % (self.awdl,))
+        self.gpu_pace = str(self.gpu_pace).replace("_", "-")
+        if self.gpu_pace not in GPU_MODES:
+            raise ValueError("gpu_pace must be one of %s, not %r" % (", ".join(GPU_MODES), self.gpu_pace))
+        for mode, d in self.gpu_modes.items():
+            if mode not in GPU_MODES or set(d) - set(GPU_MODES[mode]):
+                raise ValueError("gpu_modes: unknown mode or setting in %r" % (mode,))
+            if not 0.05 <= dict(GPU_MODES[mode], **d)["floor"] <= 1.0:
+                raise ValueError("gpu_modes: floor must be between 0.05 and 1")
         self.handoff_window_s = max(0.0, min(float(self.handoff_window_s), float(self.handoff_window_hard_max_s)))
         self.dwell_s = {str(k): float(v) for k, v in self.dwell_s.items()}
         for k in ("1", "2", "3", "4"):
@@ -143,6 +177,10 @@ class GuardConfig:
 
     def dwell(self, stage):
         return self.dwell_s[str(stage)]
+
+    def gpu_mode(self):
+        """The thresholds of the chosen pacing mode."""
+        return dict(GPU_MODES[self.gpu_pace], **self.gpu_modes.get(self.gpu_pace, {}))
 
     def as_dict(self):
         return asdict(self)

@@ -20,11 +20,11 @@ import time
 
 from . import core
 from .core import Guard
-from .config import GuardConfig
+from .config import GuardConfig, GPU_MODES
 
 VOCAB = set(core.EVENT_KINDS) | set(core.REASONS) | set(core.CAUSES) | set(core.WHY) | set(core.STAGE_NAMES) | {
     "start", "sample", "event", "stop", "will_sleep", "woke", "sleep_cancelled", "arm64", "x86_64",
-    "awdl", "off_while_serving", "leave_on"}
+    "awdl", "off_while_serving", "leave_on"} | set(GPU_MODES)
 KEYS = set(core.SAMPLE_KEYS) | set(core.CAUSES) | {
     "type", "kind", "s", "st", "ev", "n", "why", "reasons", "bytes", "lead_s", "confidence", "cause", "score",
     "safe_now", "level", "gap_s", "stage", "stage_why", "eligible", "budget", "avail", "risk", "causes",

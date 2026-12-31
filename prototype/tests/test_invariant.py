@@ -216,6 +216,21 @@ def one_run(farm, combo, seed, verbose=False, stress=False, direct=False, spec=N
     return ok, info
 
 
+def keep_log(title, combo, seed, direct, with_spec, info):
+    """A failure under load may not come back: keep everything about it.  -> path"""
+    import tempfile
+    fd, path = tempfile.mkstemp(prefix="invariant-seed%d-" % seed, suffix=".log")
+    with os.fdopen(fd, "w") as f:
+        f.write("%s\nagain: python3 tests/test_invariant.py --combo %s --seed %d --direct %d --spec %d\n" % (
+            title, ",".join(str(x if isinstance(x, str) else int(x)) for x in combo), seed, direct, with_spec))
+        f.write("load average: %s\n" % (os.getloadavg(),))
+        for k, v in info.items():
+            if k != "logs":
+                f.write("%s: %s\n" % (k, v))
+        f.write("\n".join(str(x) for x in info["logs"]) + "\n")
+    return path
+
+
 # ---------------------------------------------------------------------------------------------
 # Directed checks.  The random suite cannot reach every defensive check (see RESULTS.md), so two
 # scenarios are built by hand.  Both must pass on the clean build and fail under the matching bug.
@@ -664,6 +679,8 @@ def suite(seeds, first_seed, combos, verbose, stress=False, stop_on_fail=False, 
                     print("FAIL %s seed=%d slices=%d net=%s faults=%s %s\n     %s" % (
                         name(combo, direct, with_spec), seed, info["n_slices"], info["net"], info["faults"],
                         info["spec"], info["why"]), flush=True)
+                    print("     its log: %s" % keep_log(name(combo, direct, with_spec), combo, seed, direct, with_spec, info),
+                          flush=True)
                     if verbose:
                         print("\n".join("       " + l for l in info["logs"][-40:]))
                     if stop_on_fail:
