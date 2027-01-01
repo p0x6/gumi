@@ -79,6 +79,7 @@ class Slot(SV.Supervisor):
             cmd[i + 1] = str(self.port)
         self.ready.clear()
         errlog = open(os.path.join(self.agent.home.run, "worker-%d.log" % self.slot), "ab", buffering=0)
+        start = errlog.seek(0, os.SEEK_END)
         box = self.agent.sandbox
         if box:
             cmd = box.wrap(cmd)             # sandbox-exec becomes the worker: same process id
@@ -93,8 +94,11 @@ class Slot(SV.Supervisor):
         while not self.ready.wait(0.1) and time.time() < end:
             code = self.child.poll()
             if code is not None and not self.ready.wait(0.5):
-                raise RuntimeError("the worker process stopped while starting: %s (see %s/worker-%d.log)" % (
-                    home.how_it_ended(code), self.agent.home.run, self.slot))
+                log = os.path.join(self.agent.home.run, "worker-%d.log" % self.slot)
+                with open(log, "rb") as f:
+                    f.seek(start)
+                    why = f.read()[-1500:].decode(errors="replace").strip()
+                raise RuntimeError("the worker process stopped while starting: %s\n%s\n(from %s)" % (home.how_it_ended(code), why, log))
         if not self.ready.is_set():
             raise RuntimeError("the worker process did not start (see %s/worker-%d.log)" % (self.agent.home.run, self.slot))
         self.layers, self.bytes = None, 0
@@ -281,6 +285,8 @@ class Agent:
             self.home.write(lf, layout.as_dict())
             self.say("Model files arrived (%s). Starting this Mac's workers again with them." % (
                 "the whole model" if m["complete"] else m["why"]))
+            if self.sandbox and m["kind"] != "standin":
+                self.sandbox.model = m["path"]               # the new process may read the new files
             for s in self.slots:
                 drop = False
                 args = []

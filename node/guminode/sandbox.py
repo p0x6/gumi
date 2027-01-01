@@ -99,6 +99,7 @@ class Sandbox:
         self.tmp = os.path.join(hm.run, "worker-tmp")
         os.makedirs(self.tmp, mode=0o700, exist_ok=True)
         self.net = hm.net_home
+        self.layout = os.path.join(hm.run, "layout.json")            # the sizes of the layers; the agent writes it
         self.ca = os.path.join(hm.net_home, network, "ca") if network else None
 
     def profile(self):
@@ -110,7 +111,7 @@ class Sandbox:
         return PROFILE % dict(
             exec=_rule("literal", programs) + " " + _rule("subpath", _python_folders()),
             private=_rule("subpath", private),
-            read=_rule("subpath", code + _model_folders(self.model) + writes) + " " + _rule("literal", [self.home.run]),
+            read=_rule("subpath", code + _model_folders(self.model) + writes) + " " + _rule("literal", [self.home.run, self.layout]),
             write=_rule("subpath", writes),
             secret="(deny file-read* file-write* %s)\n" % _rule("subpath", [self.ca]) if self.ca else "")
 
@@ -125,13 +126,20 @@ class Sandbox:
         """-> list of problems; empty when the sandbox holds and what the model process needs works."""
         if sys.platform != "darwin" and not os.environ.get("GUMI_TEST_SANDBOX"):
             return ["the sandbox needs macOS"]
-        want = dict(home=self.home.dir, node_json=self.home.node_json, ca=self.ca, tmp=self.tmp, net=self.net, model=self.model, gpu=gpu, network=self.network)
+        want = dict(home=self.home.dir, node_json=self.home.node_json, ca=self.ca, tmp=self.tmp, net=self.net, model=self.model, gpu=gpu, network=self.network, layout=self.layout, private=os.path.join(self.home.run, "sandbox-check"))
         cmd = [self.python, "-X", "faulthandler", "-m", "guminode.sandbox", json.dumps(want)]
+        made = [want["private"]] + ([] if os.path.exists(self.layout) else [self.layout])
+        for path in made:
+            with open(path, "w") as f:
+                f.write("{}")
         try:
             p = subprocess.run(self.wrap(cmd), env=home.child_env(self.env()), cwd=self.home.run,
                                capture_output=True, text=True, timeout=120)
         except (OSError, ValueError, subprocess.TimeoutExpired) as e:
             return ["the check could not run (%s)" % e]
+        finally:
+            for path in made:
+                os.unlink(path)
         for line in p.stdout.splitlines():
             if line.startswith(MARK):
                 return json.loads(line[len(MARK):])
@@ -187,6 +195,8 @@ def _probe(want):
         if os.path.exists(key):
             bad.append("not blocked: the network's master key")
 
+    must_refuse("reading Gumi's other files", lambda: read(want["private"]))
+    must_work("reading the sizes of the layers", lambda: read(want["layout"]))
     must_work("the private temporary folder", lambda: write(os.path.join(want["tmp"], name)))
     if want["net"] and os.path.isdir(want["net"]):
         must_work("the certificate folder", lambda: write(os.path.join(want["net"], name)))

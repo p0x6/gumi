@@ -1528,6 +1528,29 @@ def fake_mlx_hybrid_multi_turn(c):
         w.close()
 
 
+RULES_IN_PYTHON = r'''
+import os, sys, traceback
+try:
+    import re
+    def rules(kind):
+        line = next(l for l in os.environ["RULES"].splitlines() if l.startswith("(%s file-read-data " % kind))
+        return re.findall('[(](subpath|literal) "([^"]*)"[)]', line)
+    no, yes = rules("deny"), rules("allow")
+    assert no and yes
+    def match(p, which):
+        return any(p == r or (k == "subpath" and p.startswith(r.rstrip("/") + "/")) for k, r in which)
+    def hook(event, args):
+        if event == "open" and isinstance(args[0], str) and not (args[2] or 0) & (os.O_WRONLY | os.O_CREAT):
+            p = os.path.realpath(args[0])
+            if match(p, no) and not match(p, yes):
+                raise PermissionError(1, "Operation not permitted", args[0])
+    sys.addaudithook(hook)
+except BaseException:                    # Python itself would only mention it and go on
+    traceback.print_exc()
+    os._exit(97)
+'''
+
+
 @test(fast=True)
 def sandbox_is_checked_and_used(c):
     """`gumi up --sandbox`: refuses to start when the sandbox does not hold; otherwise every model process runs
@@ -1559,9 +1582,14 @@ def sandbox_is_checked_and_used(c):
             leaky, tight, deadly = (os.path.join(w.root, x) for x in ("leaky", "tight", "deadly"))
             with open(leaky, "w") as f:
                 f.write('#!/bin/sh\nshift 2\nexec "$@"\n')
+            # this one keeps the rules about reading files, inside Python: so a file the model process needs and
+            # may not read fails here too, not only on a Mac
+            os.makedirs(os.path.join(w.root, "rules"))
+            with open(os.path.join(w.root, "rules", "sitecustomize.py"), "w") as f:
+                f.write(RULES_IN_PYTHON)
             with open(tight, "w") as f:
-                f.write('#!/bin/sh\nshift 2\necho "$5 tmp=$TMPDIR" >> "%s"\n'
-                        '[ "$5" = guminode.sandbox ] && { echo "SANDBOX-CHECK []"; exit 0; }\nexec "$@"\n' % log)
+                f.write('#!/bin/sh\nexport RULES="$2" PYTHONPATH="%s:$PYTHONPATH"\nshift 2\necho "$5 tmp=$TMPDIR" >> "%s"\n'
+                        '[ "$5" = guminode.sandbox ] && { echo "SANDBOX-CHECK []"; exit 0; }\nexec "$@"\n' % (os.path.join(w.root, "rules"), log))
             os.chmod(leaky, 0o755)
             os.chmod(tight, 0o755)
             p = a.run("up", "--sandbox", GUMI_TEST_SANDBOX=leaky)
