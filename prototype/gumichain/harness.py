@@ -150,13 +150,13 @@ class Coord:
         return self.proc.poll() is None
 
 
-def spawn_coord(fleet, args, home=None, network=None, stderr=None):
+def spawn_coord(fleet, args, home=None, network=None, stderr=None, env=None):
     """Start a coordinator server (primary or backup) next to a Fleet's workers; it is killed
     with the fleet.  Returns Coord."""
     cmd = [sys.executable, "-m", "gumichain", "coord", "--port", "0"] + list(args)
     if home:
         cmd += ["--net-home", home, "--network", network]
-    p = subprocess.Popen(cmd, env=fleet.env, stdout=subprocess.PIPE, stderr=stderr, cwd=HERE)
+    p = subprocess.Popen(cmd, env=dict(fleet.env, **(env or {})), stdout=subprocess.PIPE, stderr=stderr, cwd=HERE)
     line = p.stdout.readline().decode().split()
     if len(line) != 2 or line[0] != "READY":
         raise RuntimeError("coordinator failed to start: %r" % (line,))

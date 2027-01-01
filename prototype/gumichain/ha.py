@@ -261,6 +261,7 @@ class Server:
         self.serving = False
         self.co = None
         self.repl = None
+        self.test_hold = os.environ.get("GUMICHAIN_HOLD")      # TEST ONLY: see _hold
         self.lsock = socket.socket()
         self.lsock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.lsock.bind((host, port))
@@ -368,8 +369,22 @@ class Server:
                 sent += 1
             if have >= h["n"]:
                 break
+            if self.test_hold:
+                self._hold(have)
             co.generate(1)
         wire.send_msg(sock, {"t": "done"})
+
+    def _hold(self, have):
+        """TEST ONLY.  GUMICHAIN_HOLD=N:FOLDER: once, with exactly N tokens of the answer released and more asked
+        for, make the file FOLDER/held and wait for the file FOLDER/go.  A test does its damage in between, so that
+        it lands in the middle of an answer for certain, however slow the machine.  (Heartbeats go on meanwhile.)"""
+        n, folder = self.test_hold.split(":", 1)
+        if have != int(n):
+            return
+        self.test_hold = None
+        open(os.path.join(folder, "held"), "w").close()
+        while not os.path.exists(os.path.join(folder, "go")):
+            time.sleep(0.002)
 
 
 class HAClient:
