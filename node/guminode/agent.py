@@ -97,8 +97,14 @@ class Slot(SV.Supervisor):
                 log = os.path.join(self.agent.home.run, "worker-%d.log" % self.slot)
                 with open(log, "rb") as f:
                     f.seek(start)
-                    why = f.read()[-1500:].decode(errors="replace").strip()
-                raise RuntimeError("the worker process stopped while starting: %s\n%s\n(from %s)" % (home.how_it_ended(code), why, log))
+                    said = f.read()[-4000:].decode(errors="replace").strip()
+                # what it wrote can hold addresses and file names, and this message ends up in this Mac's log:
+                # only the kind of error, unless the owner asked for more
+                why = ", ".join(x for x in (home.how_it_ended(code), home.error_kind(said)) if x)
+                if getattr(self.agent.a, "debug", False):
+                    raise RuntimeError("the worker process stopped while starting: %s\n%s\n(from %s)" % (why, said[-1500:], log))
+                raise RuntimeError("the worker process stopped while starting: %s (what it wrote is in %s; "
+                                   "gumi up --debug shows it here)" % (why, log))
         if not self.ready.is_set():
             raise RuntimeError("the worker process did not start (see %s/worker-%d.log)" % (self.agent.home.run, self.slot))
         self.layers, self.bytes = None, 0
@@ -519,7 +525,7 @@ class Agent:
             from .sandbox import Sandbox
             real = usable and m["kind"] != "standin"           # the stand-in is not a file
             box = Sandbox(hm, model=m["path"] if real else None, network=node.get("network") if not a.insecure else None)
-            bad = box.check(gpu=real)
+            bad = box.check(gpu=real, debug=getattr(a, "debug", False))
             if bad:
                 self.say("The sandbox does not work on this Mac, so nothing was started:\n%s\n"
                          "Leave out --sandbox to run without it." % "\n".join(bad))
@@ -543,6 +549,9 @@ class Agent:
             self.say("This Mac does not know where the coordinator is. Run gumi join <invite> first"
                      + (" (or pass --coordinator HOST:PORT)." if a.insecure else "."))
             return 2
+        if getattr(a, "debug", False):
+            self.say("DEBUGGING MODE: when a model process fails, what it wrote is shown and kept in this Mac's log. "
+                     "That can include network addresses and file names. For debugging only.")
         if a.insecure:
             self.say("INSECURE MODE: no encryption, no authentication. Anyone on this network can read the "
                      "conversation and use these Macs. For debugging only.")

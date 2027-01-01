@@ -202,6 +202,19 @@ def how_it_ended(code):
         return "killed by signal %d" % -code
 
 
+def error_kind(text):
+    """The kind of error a process's last words name, such as "PermissionError"; "" if they name none.
+    Only the name, and only of an error Python itself has: the message beside it can hold addresses and file
+    names, and any other name could be made to carry them."""
+    import builtins
+    for line in reversed(text.splitlines()[-40:]):
+        m = re.match(r"(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w*)(?::|$)", line)
+        kind = getattr(builtins, m.group(1), None) if m else None
+        if isinstance(kind, type) and issubclass(kind, BaseException):
+            return m.group(1)
+    return ""
+
+
 def rss_bytes(pid=None):
     """Resident memory of a process now, in bytes (None if it cannot be read).
     Linux: /proc.  macOS: `ps -o rss=` (kilobytes) -- macOS path UNTESTED ON A MAC."""

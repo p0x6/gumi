@@ -5,7 +5,8 @@
 - `gumi` is now an installed command: run `./install.sh` once, then `gumi` from any folder. New: `gumi update`, `gumi reset`,
   `gumi info`. The old `./gumi` in the project folder is gone; developer tools are in `scripts/dev`.
 - Starting no longer waits for a name server, which could take half a minute offline.
-- A model process that dies while starting is reported at once, with the reason.
+- A model process that dies while starting is reported at once, with how it ended and the kind of error. What it wrote
+  stays in its own log, because it can include network addresses; `gumi up --debug` shows it.
 - Messages appear at once when the output goes to a file or another program.
 - `gumi up --sandbox` lets macOS confine the process that runs the model. Not yet tried on a real Mac.
 - Control codes in answers, names and messages are no longer passed to the Terminal.

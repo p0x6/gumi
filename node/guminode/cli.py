@@ -855,6 +855,8 @@ def up_options(s, name):
     s.add_argument("--grace-ms", type=float, default=3000, help=argparse.SUPPRESS)
     s.add_argument("--no-native", action="store_true", help="macOS guard: command-line readings only (if the guard crashes)")
     s.add_argument("--insecure", action="store_true", help="DEBUGGING ONLY: no encryption and no authentication")
+    s.add_argument("--debug", action="store_true",
+                   help="DEBUGGING ONLY: when a model process fails, show what it wrote (may hold addresses and file names)")
     s.add_argument("--name", help=argparse.SUPPRESS)
     s.add_argument("--control-port", type=int, default=None, help="local control server port (default 8377, or the next free one)")
     s.add_argument("--enrol-port", type=int, default=None, help=argparse.SUPPRESS)

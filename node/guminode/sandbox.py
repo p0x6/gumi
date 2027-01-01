@@ -122,8 +122,9 @@ class Sandbox:
     def env(self):
         return {"TMPDIR": self.tmp}
 
-    def check(self, gpu=False):
-        """-> list of problems; empty when the sandbox holds and what the model process needs works."""
+    def check(self, gpu=False, debug=False):
+        """-> list of problems; empty when the sandbox holds and what the model process needs works.
+        debug: if the check dies, include what it wrote (it can hold file names), not only the kind of error."""
         if sys.platform != "darwin" and not os.environ.get("GUMI_TEST_SANDBOX"):
             return ["the sandbox needs macOS"]
         want = dict(home=self.home.dir, node_json=self.home.node_json, ca=self.ca, tmp=self.tmp, net=self.net, model=self.model, gpu=gpu, network=self.network, layout=self.layout, private=os.path.join(self.home.run, "sandbox-check"))
@@ -143,7 +144,10 @@ class Sandbox:
         for line in p.stdout.splitlines():
             if line.startswith(MARK):
                 return json.loads(line[len(MARK):])
-        return ["the check did not finish: %s" % " ".join([home.how_it_ended(p.returncode), p.stderr.strip()[:1500]]).strip()]
+        why = ", ".join(x for x in (home.how_it_ended(p.returncode), home.error_kind(p.stderr)) if x)
+        if debug:
+            return ["the check did not finish: %s\n%s" % (why, p.stderr.strip()[-1500:])]     # the end names the error
+        return ["the check did not finish: %s (gumi up --sandbox --debug shows what it wrote)" % why]
 
 
 # ------------------------------------------------------------------ runs inside the sandbox

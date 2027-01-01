@@ -1606,6 +1606,21 @@ def sandbox_is_checked_and_used(c):
             out = p.stdout + p.stderr
             c.ok(p.returncode != 0 and time.time() - t < 15 and "stopped while starting: killed by SIGKILL" in out,
                  "a model process that dies while starting is reported at once, with the reason", out)
+            # ... or dies with a message: what it wrote may hold an address, so only the kind of error is passed on
+            chatty, said = os.path.join(w.root, "chatty"), "no-such-place-7341"
+            with open(chatty, "w") as f:
+                f.write('#!/bin/sh\nshift 2\n[ "$5" = guminode.sandbox ] && { echo "SANDBOX-CHECK []"; exit 0; }\n'
+                        'echo "Traceback (most recent call last):" >&2\necho "ValueError: expected host:port, got %s" >&2\nexit 3\n' % said)
+            os.chmod(chatty, 0o755)
+            p = a.run("up", "--sandbox", GUMI_TEST_SANDBOX=chatty)
+            out = p.stdout + p.stderr
+            logs = "".join(open(x, errors="replace").read() for x in (hm.node_log,) if os.path.exists(x))
+            c.ok(p.returncode != 0 and "stopped while starting: exit code 3, ValueError (" in out and said not in out + logs,
+                 "what a dying model process wrote stays in its own log: only the kind of error is reported", out)
+            p = a.run("up", "--sandbox", "--debug", GUMI_TEST_SANDBOX=chatty)
+            out = p.stdout + p.stderr
+            c.ok(p.returncode != 0 and "DEBUGGING MODE" in out and "got %s" % said in out,
+                 "with --debug it is shown, and gumi says that this is debugging", out)
             env = dict(GUMI_TEST_SANDBOX=tight)
         a.up("--sandbox", **env)
         w.wait_status(a, serving(1, 1), what="serving in the sandbox")
