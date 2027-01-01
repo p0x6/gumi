@@ -296,6 +296,7 @@ def three_macs_plan_and_spare(c):
         b = w.join(a, "mac-b", 7000)
         cc = w.join(a, "mac-c", 7000)
         b.up()
+        w.wait_connected(a, 2)                 # in this order, or mac-c may get mac-b's layers
         cc.up()
         st = w.wait_status(a, lambda s: serving(3, 2)(s) and layers_of(s, "mac-c", "spare"), what="two slices and a spare")
         c.ok(layers_of(st, "mac-a") == [0, 6] and layers_of(st, "mac-b") == [6, 12] and layers_of(st, "mac-c", "spare") == [6, 12],
@@ -1175,6 +1176,7 @@ def three(w, redundancy=None):
     b = w.join(a, "mac-b", 7000)
     cc = w.join(a, "mac-c", 7000)
     b.up()
+    w.wait_connected(a, 2)                 # in this order, or mac-c may get mac-b's layers
     cc.up()
     return a, b, cc
 
@@ -1337,6 +1339,7 @@ def revoke_and_awdl(c):
         b = w.join(a, "mac-b", 7000, GUMI_TEST_AWDL="up")
         cc = w.join(a, "mac-c", 7000)
         b.up()
+        w.wait_connected(a, 2)                 # in this order, or mac-c may get mac-b's layers
         cc.up()
         st = w.wait_status(a, lambda s: serving(3, 2)(s) and layers_of(s, "mac-c", "spare")
                            and [n for n in s["nodes"] if n["name"] == "mac-b"][0]["awdl"] == "up", what="two slices and a spare")
@@ -1501,6 +1504,7 @@ def fake_mlx_hybrid_multi_turn(c):
         cc = w.mac("mac-c", 30000)
         cc.run("join", w.invite(a), "--name", "mac-c", "--port", cc.port, "--model", good, check=True)
         b.up()
+        w.wait_connected(a, 2)                 # in this order, or mac-c may get mac-b's layers
         cc.up()
         w.wait_status(a, lambda s: serving(3, 2)(s) and any(h["role"] == "spare" for n in s["nodes"] for h in n["held"]),
                       what="two slices and a spare")
@@ -1522,6 +1526,29 @@ def fake_mlx_hybrid_multi_turn(c):
     finally:
         os.environ.pop("GUMI_FAKE_MLX", None)
         w.close()
+
+
+RULES_IN_PYTHON = r'''
+import os, sys, traceback
+try:
+    import re
+    def rules(kind):
+        line = next(l for l in os.environ["RULES"].splitlines() if l.startswith("(%s file-read-data " % kind))
+        return re.findall('[(](subpath|literal) "([^"]*)"[)]', line)
+    no, yes = rules("deny"), rules("allow")
+    assert no and yes
+    def match(p, which):
+        return any(p == r or (k == "subpath" and p.startswith(r.rstrip("/") + "/")) for k, r in which)
+    def hook(event, args):
+        if event == "open" and isinstance(args[0], str) and not (args[2] or 0) & (os.O_WRONLY | os.O_CREAT):
+            p = os.path.realpath(args[0])
+            if match(p, no) and not match(p, yes):
+                raise PermissionError(1, "Operation not permitted", args[0])
+    sys.addaudithook(hook)
+except BaseException:                    # Python itself would only mention it and go on
+    traceback.print_exc()
+    os._exit(97)
+'''
 
 
 @test(fast=True)
@@ -1552,12 +1579,17 @@ def sandbox_is_checked_and_used(c):
         env = {}
         if not mac:
             log = os.path.join(w.root, "wrapped")
-            leaky, tight = os.path.join(w.root, "leaky"), os.path.join(w.root, "tight")
+            leaky, tight, deadly = (os.path.join(w.root, x) for x in ("leaky", "tight", "deadly"))
             with open(leaky, "w") as f:
                 f.write('#!/bin/sh\nshift 2\nexec "$@"\n')
+            # this one keeps the rules about reading files, inside Python: so a file the model process needs and
+            # may not read fails here too, not only on a Mac
+            os.makedirs(os.path.join(w.root, "rules"))
+            with open(os.path.join(w.root, "rules", "sitecustomize.py"), "w") as f:
+                f.write(RULES_IN_PYTHON)
             with open(tight, "w") as f:
-                f.write('#!/bin/sh\nshift 2\necho "$3 tmp=$TMPDIR" >> "%s"\n'
-                        '[ "$3" = guminode.sandbox ] && { echo "SANDBOX-CHECK []"; exit 0; }\nexec "$@"\n' % log)
+                f.write('#!/bin/sh\nexport RULES="$2" PYTHONPATH="%s:$PYTHONPATH"\nshift 2\necho "$5 tmp=$TMPDIR" >> "%s"\n'
+                        '[ "$5" = guminode.sandbox ] && { echo "SANDBOX-CHECK []"; exit 0; }\nexec "$@"\n' % (os.path.join(w.root, "rules"), log))
             os.chmod(leaky, 0o755)
             os.chmod(tight, 0o755)
             p = a.run("up", "--sandbox", GUMI_TEST_SANDBOX=leaky)
@@ -1566,6 +1598,29 @@ def sandbox_is_checked_and_used(c):
                  and "master key" in out, "a sandbox that lets things through is noticed, and nothing starts", out)
             p = a.run("up", "--sandbox")
             c.ok(p.returncode == 6 and "needs macOS" in p.stdout + p.stderr, "elsewhere it says it needs macOS", p.stdout + p.stderr)
+            with open(deadly, "w") as f:                # the check passes, then the model process dies
+                f.write('#!/bin/sh\nshift 2\n[ "$5" = guminode.sandbox ] && { echo "SANDBOX-CHECK []"; exit 0; }\nkill -9 $$\n')
+            os.chmod(deadly, 0o755)
+            t = time.time()
+            p = a.run("up", "--sandbox", GUMI_TEST_SANDBOX=deadly)
+            out = p.stdout + p.stderr
+            c.ok(p.returncode != 0 and time.time() - t < 15 and "stopped while starting: killed by SIGKILL" in out,
+                 "a model process that dies while starting is reported at once, with the reason", out)
+            # ... or dies with a message: what it wrote may hold an address, so only the kind of error is passed on
+            chatty, said = os.path.join(w.root, "chatty"), "no-such-place-7341"
+            with open(chatty, "w") as f:
+                f.write('#!/bin/sh\nshift 2\n[ "$5" = guminode.sandbox ] && { echo "SANDBOX-CHECK []"; exit 0; }\n'
+                        'echo "Traceback (most recent call last):" >&2\necho "ValueError: expected host:port, got %s" >&2\nexit 3\n' % said)
+            os.chmod(chatty, 0o755)
+            p = a.run("up", "--sandbox", GUMI_TEST_SANDBOX=chatty)
+            out = p.stdout + p.stderr
+            logs = "".join(open(x, errors="replace").read() for x in (hm.node_log,) if os.path.exists(x))
+            c.ok(p.returncode != 0 and "stopped while starting: exit code 3, ValueError (" in out and said not in out + logs,
+                 "what a dying model process wrote stays in its own log: only the kind of error is reported", out)
+            p = a.run("up", "--sandbox", "--debug", GUMI_TEST_SANDBOX=chatty)
+            out = p.stdout + p.stderr
+            c.ok(p.returncode != 0 and "DEBUGGING MODE" in out and "got %s" % said in out,
+                 "with --debug it is shown, and gumi says that this is debugging", out)
             env = dict(GUMI_TEST_SANDBOX=tight)
         a.up("--sandbox", **env)
         w.wait_status(a, serving(1, 1), what="serving in the sandbox")
@@ -1611,6 +1666,24 @@ def answers_cannot_control_the_terminal(c):
     ag.say("mac " + evil)
     ag.show("status " + evil)
     c.ok(not terminal._BAD.search(said.getvalue()) and "fake" in said.getvalue(), "names and messages from other Macs are clean too")
+
+
+@test(fast=True)
+def starting_does_not_wait_for_a_name_server(c):
+    """Offline, looking up this Mac's own name can take half a minute.  Starting must not do it."""
+    import socket
+    from http.server import BaseHTTPRequestHandler
+    from guminode import api, control, webserver
+    real = socket.getfqdn
+    asked = []
+    socket.getfqdn = lambda *a: asked.append(a) or "name"
+    try:
+        webserver.Server(("127.0.0.1", 0), BaseHTTPRequestHandler).server_close()
+    finally:
+        socket.getfqdn = real
+    c.ok(not asked, "no name is looked up")
+    c.ok(all(m.Server is webserver.Server and not hasattr(m, "ThreadingHTTPServer") for m in (api, control)),
+         "the API and the dashboard both use that server")
 
 
 @test(fast=True)

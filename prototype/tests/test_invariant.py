@@ -70,6 +70,12 @@ class Farm:
         self.fleet.reap()
 
 
+def differ(got, want):
+    """Where two answers part, without the tokens themselves: those do not belong in a log."""
+    at = next((i for i, (a, b) in enumerate(zip(got, want)) if a != b), min(len(got), len(want)))
+    return "first difference at token %d; %d tokens, expected %d" % (at, len(got), len(want))
+
+
 def one_run(farm, combo, seed, verbose=False, stress=False, direct=False, spec=None):
     """Returns (ok, info).  Never raises for a test failure: reports it.
     spec: None, or True to run the same scenario with pipelined speculation switched on
@@ -180,7 +186,7 @@ def one_run(farm, combo, seed, verbose=False, stress=False, direct=False, spec=N
                 want = want[:n]
             got = co.generate(n, on_token)
             if got != want:
-                ok, why = False, "MISMATCH in segment %d: got %s want %s" % (si, got, want)
+                ok, why = False, "MISMATCH in segment %d: %s" % (si, differ(got, want))
                 break
             if sp and co.tokens != tokens + got:
                 ok, why = False, "the released log holds something else than what was handed out"
@@ -325,7 +331,7 @@ def directed_stale_reply(farm):
         timer.start()
         got = co.generate(4)
         if got != want:
-            ok, why = False, "MISMATCH after edit: got %s want %s (stale answer would be %d)" % (got, want, g)
+            ok, why = False, "MISMATCH after edit: %s" % differ(got, want)
     except Exception as e:      # noqa
         ok, why = False, "EXCEPTION %r" % e
     finally:
@@ -386,7 +392,7 @@ def directed_neighbour_only(farm):
                 farm.fleet.kill(ws[2])
         got = co.generate(30, on_token)
         if got != want:
-            ok, why = False, "MISMATCH got %s want %s" % (got, want)
+            ok, why = False, "MISMATCH: %s" % differ(got, want)
         elif co.stats["pulled"] < 2 * 49 or co.stats["replayed"] != 0:
             ok, why = False, "expected both replacements to pull >= 49 positions and nothing replayed from the coordinator: %s" % co.stats
         else:
@@ -436,7 +442,7 @@ def directed_stale_rejoin(farm):
         got = co.generate(10)
         want = reference_generate(tokens, 10)
         if got != want:
-            ok, why = False, "MISMATCH got %s want %s" % (got, want)
+            ok, why = False, "MISMATCH: %s" % differ(got, want)
         elif {(i, r): a for i, r, a in co.layout()}.get((1, "primary")) != S.addr:
             ok, why = False, "the rejoined worker did not become primary"
         else:

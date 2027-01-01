@@ -21,6 +21,7 @@ import json
 import os
 import platform
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -189,6 +190,29 @@ def sh(cmd, timeout=3.0):
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout
     except Exception:
         return ""
+
+
+def how_it_ended(code):
+    """A process's exit status in words."""
+    if code >= 0:
+        return "exit code %d" % code
+    try:
+        return "killed by " + signal.Signals(-code).name
+    except ValueError:
+        return "killed by signal %d" % -code
+
+
+def error_kind(text):
+    """The kind of error a process's last words name, such as "PermissionError"; "" if they name none.
+    Only the name, and only of an error Python itself has: the message beside it can hold addresses and file
+    names, and any other name could be made to carry them."""
+    import builtins
+    for line in reversed(text.splitlines()[-40:]):
+        m = re.match(r"(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w*)(?::|$)", line)
+        kind = getattr(builtins, m.group(1), None) if m else None
+        if isinstance(kind, type) and issubclass(kind, BaseException):
+            return m.group(1)
+    return ""
 
 
 def rss_bytes(pid=None):

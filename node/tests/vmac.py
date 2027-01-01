@@ -6,6 +6,7 @@ Mac) and the firewall (GUMI_TEST_INBOUND).  Every connection is real TCP with re
 import http.client
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -101,6 +102,7 @@ class VMac:
         if self.faults:
             e.update(GUMI_TEST_NET=os.path.join(self.home, "test-net"), GUMI_TEST_HANG_FILE=os.path.join(self.home, "test-hang"))
         e.pop("GUMI_FAKE_MLX", None)
+        e.pop("PYTHONUNBUFFERED", None)          # users do not have it: it hides output that is held back
         e.update(self.world.env)
         e.update({k: str(v) for k, v in self.extra_env.items()})
         e.update({k: str(v) for k, v in kw.items()})
@@ -261,6 +263,10 @@ class VMac:
             except OSError:
                 pass
         time.sleep(0.7)
+        if sys.platform == "darwin" and "--sandbox" in self.proc.args:       # what did macOS refuse?
+            r = subprocess.run(["/usr/bin/log", "show", "--last", "2m", "--style", "compact", "--predicate",
+                                'eventMessage CONTAINS "deny" AND sender == "Sandbox"'], capture_output=True, text=True)
+            out.append("---- refused by the sandbox\n" + "\n".join(own_denials(r.stdout, [self.proc.pid] + kids, self.world.root)[-40:]))
         try:
             with open(os.path.join(self.home, "run", "stacks.log")) as f:
                 out.append("---- agent stacks (children: %s)\n%s" % (kids, f.read()[-6000:]))
@@ -373,6 +379,14 @@ class VMac:
         return r.status, chunks, "".join(raw)
 
 
+def own_denials(text, pids, root):
+    """Of everything the sandbox refused on this Mac lately, only what these processes did or what concerns
+    the test's own folder: the rest is other programs' business and names them."""
+    mine = re.compile(r"\((%s)\) deny\b" % "|".join(str(int(p)) for p in pids))
+    said = {line.split("Sandbox:")[-1].strip() for line in text.splitlines() if "Sandbox:" in line}
+    return sorted(x for x in said if mine.search(x) or root in x)
+
+
 class World:
     """A set of virtual Macs in one temporary folder; kills everything it started on close()."""
 
@@ -401,6 +415,9 @@ class World:
         b = self.mac(name, budget, firewall, **env)
         b.run("join", self.invite(a), "--name", name, "--port", b.port, check=True)
         return b
+
+    def wait_connected(self, mac, n):
+        return self.wait_status(mac, lambda s: sum(bool(x.get("connected")) for x in s["nodes"]) >= n, what="%d Macs connected" % n)
 
     def wait_status(self, mac, cond, timeout=20, what="condition"):
         end = time.time() + timeout

@@ -855,6 +855,8 @@ def up_options(s, name):
     s.add_argument("--grace-ms", type=float, default=3000, help=argparse.SUPPRESS)
     s.add_argument("--no-native", action="store_true", help="macOS guard: command-line readings only (if the guard crashes)")
     s.add_argument("--insecure", action="store_true", help="DEBUGGING ONLY: no encryption and no authentication")
+    s.add_argument("--debug", action="store_true",
+                   help="DEBUGGING ONLY: when a model process fails, show what it wrote (may hold addresses and file names)")
     s.add_argument("--name", help=argparse.SUPPRESS)
     s.add_argument("--control-port", type=int, default=None, help="local control server port (default 8377, or the next free one)")
     s.add_argument("--enrol-port", type=int, default=None, help=argparse.SUPPRESS)
@@ -870,6 +872,9 @@ def up_options(s, name):
 def main(argv=None):
     from . import VERSION, selfcare
     home.prepare_env()
+    for stream in (sys.stdout, sys.stderr):      # show each line at once, also when piped into a file or another program
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(line_buffering=True)
     ap = argparse.ArgumentParser(prog="gumi", description="Run a model that is too big for one Mac on several together.",
                                  epilog="First Mac: gumi get-model, gumi init, gumi up.  Other Macs: gumi join, gumi up.  "
                                         "Then: gumi chat.  Options of a command: gumi COMMAND --help")

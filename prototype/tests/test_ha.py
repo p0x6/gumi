@@ -12,8 +12,10 @@ coordinator sends token i while it holds a different count).
 import argparse
 import os
 import random
+import shutil
 import signal
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -30,7 +32,9 @@ VERBOSE = False
 
 
 class Cluster:
-    def __init__(self, direct=True, warm=True, takeover_ms=400, testnet=None, extra=(), backup=True):
+    def __init__(self, direct=True, warm=True, takeover_ms=400, testnet=None, extra=(), backup=True, hold=None):
+        """hold=N: the primary coordinator waits with exactly N tokens released until run_with_fault has done its
+        damage (GUMICHAIN_HOLD in gumichain/ha.py)."""
         self.tn = testnet
         self.fleet = Fleet(worker_args=["--grace-ms", "250"], testnet=testnet)
         self.ws = self.fleet.spawn_many(L + L)
@@ -47,19 +51,49 @@ class Cluster:
         pargs = ["--chain", a(self.ws[:3]), "--standby", a(self.ws[3:])] + flags
         if backup:
             pargs += ["--backup", "127.0.0.1:%d" % self.backup.port]
-        self.primary = spawn_coord(self.fleet, pargs, stderr=err, **ident("primary"))
+        self.hold = tempfile.mkdtemp(prefix="gumi-hold-") if hold is not None else None
+        env = {"GUMICHAIN_HOLD": "%d:%s" % (hold, self.hold)} if self.hold else None
+        self.primary = spawn_coord(self.fleet, pargs, stderr=err, env=env, **ident("primary"))
         sec = testnet.identity("client") if testnet else None
         self.client = HAClient([self.primary.addr] + ([self.backup.addr] if backup else []), sec=sec, silence_s=1.0,
                                give_up_s=30)
 
     def close(self):
         self.fleet.close()
+        if self.hold:
+            shutil.rmtree(self.hold, ignore_errors=True)
 
 
 def run_with_fault(c, prompt, n, at, fault, more=0):
-    """Generate n tokens; when token `at` arrives, call fault() from a timer a random few ms later
-    (so it lands anywhere in a token interval).  Returns (tokens, longest gap after the fault in ms)."""
+    """Generate n tokens with fault() called on the way.  Returns (tokens, longest gap after the fault in ms).
+
+    A Cluster made with hold=at: the primary coordinator waits with exactly `at` tokens released until fault() has
+    returned.  The fault is then in the middle of the answer for certain; tests that claim that must use this.
+
+    Otherwise fault() is called from a timer a random few ms after the client has seen token `at`, so it lands
+    anywhere in a token interval -- or, when the client is slow, after the whole answer was sent.  Only for a test
+    that holds wherever the fault lands."""
     info = {}
+    if c.hold:
+        def watch():
+            held, end = os.path.join(c.hold, "held"), time.time() + 60
+            while not os.path.exists(held) and time.time() < end:
+                time.sleep(0.002)
+            try:
+                if os.path.exists(held):
+                    info["t"] = time.time()
+                    fault()
+            finally:
+                open(os.path.join(c.hold, "go"), "w").close()
+        th = threading.Thread(target=watch, daemon=True)
+        th.start()
+        try:
+            out = c.client.generate(prompt, n)
+        finally:
+            th.join()
+        assert "t" in info, "the primary coordinator never reached the hold at token %d" % at
+        st = [info["t"]] + [x for x in c.client.stamps if x > info["t"]]
+        return out, max([b - a for a, b in zip(st, st[1:])] or [0]) * 1e3
 
     def on_token(tok, i, now):
         if i == at:
@@ -80,21 +114,30 @@ def kill_primary(c):
 
 def test_kill_primary_coordinator_at_random_points(tn=None):
     """kill -9 the primary coordinator at a random moment of the answer (the first token, the
-    last one and the prompt included), relayed and direct, warm and cold standbys."""
+    last one and the prompt included) and between two answers, relayed and direct, warm and cold standbys.
+    The moment is random on purpose, so nothing here may depend on it: whenever the kill lands, the answer is
+    right, and what is asked for afterwards can only come from the backup."""
     rng = random.Random(5)
-    n, runs, pauses, switched = 30, 0, [], 0
+    n, more, runs, pauses, switched = 30, 4, 0, [], 0
     for direct in (True, False):
         for warm in (True, False):
-            for at in (0, n - 2, rng.randrange(2, n - 3), rng.randrange(2, n - 3)):
+            for at in (0, n - 2, rng.randrange(2, n - 3), rng.randrange(2, n - 3), n):
                 prompt = [rng.randrange(512) for _ in range(rng.randint(1, 20))]
                 c = Cluster(direct=direct, warm=warm)
                 try:
-                    out, pause = run_with_fault(c, prompt, n, at, lambda: kill_primary(c))
-                    assert out == reference_generate(prompt, n), "MISMATCH direct=%s warm=%s at=%d" % (direct, warm, at)
-                    # (a kill right after the last-but-one token can come too late to matter)
-                    assert c.backup.alive() and (c.client.switches >= 1 or at == n - 2)
-                    switched += c.client.switches >= 1
-                    pauses.append(pause)
+                    want = reference_generate(prompt, n + more)
+                    if at == n:                                 # between two answers, on purpose
+                        out, pause = c.client.generate(prompt, n), 0
+                        kill_primary(c)
+                    else:
+                        out, pause = run_with_fault(c, prompt, n, at, lambda: kill_primary(c))
+                    assert out == want[:n], "MISMATCH direct=%s warm=%s at=%d" % (direct, warm, at)
+                    switched += c.client.switches >= 1          # the kill came before the end of the answer
+                    out = c.client.generate(prompt, n + more, out=out)
+                    assert out == want, "MISMATCH after the kill direct=%s warm=%s at=%d" % (direct, warm, at)
+                    assert c.backup.alive() and c.client.switches >= 1
+                    if at != n:
+                        pauses.append(pause)
                     runs += 1
                 finally:
                     c.close()
@@ -110,27 +153,37 @@ def test_stale_coordinator_is_fenced(tn=None):
     and stop (exit status 7).  The conversation then continues correctly on the backup."""
     notes = []
     for direct in (True, False):
-        prompt, n = [3, 1, 4, 1, 5], 24
-        c = Cluster(direct=direct, takeover_ms=300)
-        try:
-            old = c.fleet.by_addr(c.primary.addr)
-            out, pause = run_with_fault(c, prompt, n, 8, lambda: c.fleet.signal(old, signal.SIGSTOP))
-            want = reference_generate(prompt, n + 12)
-            assert out == want[:n], "MISMATCH before the old coordinator came back"
-            held = len(out)
-            c.fleet.signal(old, signal.SIGCONT)
-            end = time.time() + 10
-            while old.alive() and time.time() < end:
-                time.sleep(0.05)
-            assert not old.alive(), "the superseded coordinator kept running"
-            assert old.proc.returncode == FENCED, "exit status %r, expected %d (fenced)" % (old.proc.returncode, FENCED)
-            out = c.client.generate(prompt, n + 12, out=out)
-            assert out == want, "MISMATCH after the old coordinator came back"
-            assert len(out) == held + 12
-            notes.append("%s: pause %.0f ms" % ("direct" if direct else "relayed", pause))
-        finally:
-            c.close()
-    return "; ".join(notes) + " (take-over timer 300 ms + client silence timer 1000 ms)"
+        for mid in (True, False):
+            prompt, n = [3, 1, 4, 1, 5], 24
+            c = Cluster(direct=direct, takeover_ms=300, hold=8 if mid else None)
+            try:
+                old = c.fleet.by_addr(c.primary.addr)
+                want = reference_generate(prompt, n + 12)
+                if mid:             # frozen with 8 of the 24 tokens released: the rest must come from the backup
+                    out, pause = run_with_fault(c, prompt, n, 8, lambda: c.fleet.signal(old, signal.SIGSTOP))
+                    assert out == want[:n], "MISMATCH before the old coordinator came back"
+                else:               # frozen between two answers, with nothing to do
+                    out, pause = c.client.generate(prompt, n), 0
+                    assert out == want[:n] and c.client.switches == 0, "MISMATCH before the freeze"
+                    c.fleet.signal(old, signal.SIGSTOP)
+                    out = c.client.generate(prompt, n + 4, out=out)
+                    assert out == want[:n + 4], "MISMATCH on the backup"
+                # it is woken only now that the backup has taken over: before that it would rightly carry on
+                assert c.client.switches >= 1, "the backup did not take over"
+                c.fleet.signal(old, signal.SIGCONT)
+                end = time.time() + 10
+                while old.alive() and time.time() < end:
+                    time.sleep(0.05)
+                assert not old.alive(), "the superseded coordinator kept running"
+                assert old.proc.returncode == FENCED, "exit status %r, expected %d (fenced)" % (old.proc.returncode, FENCED)
+                out = c.client.generate(prompt, n + 12, out=out)
+                assert out == want, "MISMATCH after the old coordinator came back"
+                assert len(out) == n + 12
+                if mid:
+                    notes.append("%s: pause %.0f ms" % ("direct" if direct else "relayed", pause))
+            finally:
+                c.close()
+    return "; ".join(notes) + " (take-over timer 300 ms + client silence timer 1000 ms); also frozen between two answers"
 
 
 def test_worker_and_coordinator_killed_together(tn=None):
@@ -141,7 +194,7 @@ def test_worker_and_coordinator_killed_together(tn=None):
         for warm in (True, False):
             for idx in range(3):
                 prompt, n = [40 + idx, 2, 9], 28
-                c = Cluster(direct=direct, warm=warm)
+                c = Cluster(direct=direct, warm=warm, hold=10 + idx)
                 try:
                     def both():
                         kill_primary(c)
@@ -160,7 +213,7 @@ def test_backup_dies_first(tn=None):
     """The backup coordinator is killed mid-answer: the primary sees the connection close, carries
     on unprotected and the answer is still right."""
     prompt, n = [7, 7, 7], 30
-    c = Cluster(direct=True)
+    c = Cluster(direct=True, hold=9)
     try:
         out, _ = run_with_fault(c, prompt, n, 9, lambda: c.fleet.kill(c.fleet.by_addr(c.backup.addr)))
         assert out == reference_generate(prompt, n), "MISMATCH"
@@ -175,7 +228,7 @@ def test_frozen_backup_stops_primary(tn=None):
     coordinators releasing tokens.  With --on-backup-silence continue it carries on."""
     prompt, n = [2, 4, 6], 20
     for mode, expect_alive in (("stop", False), ("continue", True)):
-        c = Cluster(direct=True, extra=["--repl-timeout-ms", "400", "--on-backup-silence", mode], takeover_ms=60000)
+        c = Cluster(direct=True, extra=["--repl-timeout-ms", "400", "--on-backup-silence", mode], takeover_ms=60000, hold=5)
         c.client.give_up = 4
         try:
             b = c.fleet.by_addr(c.backup.addr)
@@ -186,7 +239,9 @@ def test_frozen_backup_stops_primary(tn=None):
             if expect_alive:
                 assert out == reference_generate(prompt, n), "MISMATCH with --on-backup-silence continue"
             else:
-                time.sleep(0.3)
+                end = time.time() + 10                      # stopping takes a moment on a busy machine
+                while c.primary.alive() and time.time() < end:
+                    time.sleep(0.05)
                 assert out is None and not c.primary.alive() and c.primary.proc.returncode == 8, \
                     "primary should have stopped (status 8), got %r" % (c.primary.proc.poll(),)
         finally:
@@ -201,7 +256,7 @@ def test_failover_secure(tn=None):
     try:
         for direct in (True, False):
             prompt, n = [11, 22, 33], 26
-            c = Cluster(direct=direct, testnet=tn)
+            c = Cluster(direct=direct, testnet=tn, hold=12)
             try:
                 out, pause = run_with_fault(c, prompt, n, 12, lambda: kill_primary(c))
                 assert out == reference_generate(prompt, n), "MISMATCH direct=%s" % direct
@@ -222,7 +277,7 @@ def test_backup_listens_only_to_the_designated_primary(tn=None):
     tn = TestNet()
     try:
         prompt, n = [11, 22, 33], 26
-        c = Cluster(direct=True, testnet=tn)
+        c = Cluster(direct=True, testnet=tn, hold=12)
         try:
             pleb = tn.identity("laptop")                       # worker-only
             rival = tn.identity("rival", roles=("coordinator",))   # may coordinate, but is not this backup's primary

@@ -31,9 +31,10 @@ import subprocess
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 from . import home, model as M
+from .webserver import Server
 from .agent import Agent, STAGE_WORDS
 
 DEFAULT_PORT = 8377
@@ -771,13 +772,9 @@ class Control:
                 finally:
                     gen.close()                         # the page went away: stop generating for it
 
-        class Srv(ThreadingHTTPServer):
-            daemon_threads = True
-            allow_reuse_address = True
-
         for p in list(range(want, want + 50)) + [0]:
             try:
-                self.httpd = Srv(("127.0.0.1", p), H)
+                self.httpd = Server(("127.0.0.1", p), H)
                 break
             except OSError:
                 continue

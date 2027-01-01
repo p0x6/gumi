@@ -95,10 +95,11 @@ def _model_folders(path):
 
 class Sandbox:
     def __init__(self, hm, model=None, network=None, python=None):
-        self.home, self.model, self.python = hm, model, python or sys.executable
+        self.home, self.model, self.python, self.network = hm, model, python or sys.executable, network
         self.tmp = os.path.join(hm.run, "worker-tmp")
         os.makedirs(self.tmp, mode=0o700, exist_ok=True)
         self.net = hm.net_home
+        self.layout = os.path.join(hm.run, "layout.json")            # the sizes of the layers; the agent writes it
         self.ca = os.path.join(hm.net_home, network, "ca") if network else None
 
     def profile(self):
@@ -110,7 +111,7 @@ class Sandbox:
         return PROFILE % dict(
             exec=_rule("literal", programs) + " " + _rule("subpath", _python_folders()),
             private=_rule("subpath", private),
-            read=_rule("subpath", code + _model_folders(self.model) + writes) + " " + _rule("literal", [self.home.run]),
+            read=_rule("subpath", code + _model_folders(self.model) + writes) + " " + _rule("literal", [self.home.run, self.layout]),
             write=_rule("subpath", writes),
             secret="(deny file-read* file-write* %s)\n" % _rule("subpath", [self.ca]) if self.ca else "")
 
@@ -121,21 +122,32 @@ class Sandbox:
     def env(self):
         return {"TMPDIR": self.tmp}
 
-    def check(self, gpu=False):
-        """-> list of problems; empty when the sandbox holds and what the model process needs works."""
+    def check(self, gpu=False, debug=False):
+        """-> list of problems; empty when the sandbox holds and what the model process needs works.
+        debug: if the check dies, include what it wrote (it can hold file names), not only the kind of error."""
         if sys.platform != "darwin" and not os.environ.get("GUMI_TEST_SANDBOX"):
             return ["the sandbox needs macOS"]
-        want = dict(home=self.home.dir, node_json=self.home.node_json, ca=self.ca, tmp=self.tmp, net=self.net, model=self.model, gpu=gpu)
-        cmd = [self.python, "-m", "guminode.sandbox", json.dumps(want)]
+        want = dict(home=self.home.dir, node_json=self.home.node_json, ca=self.ca, tmp=self.tmp, net=self.net, model=self.model, gpu=gpu, network=self.network, layout=self.layout, private=os.path.join(self.home.run, "sandbox-check"))
+        cmd = [self.python, "-X", "faulthandler", "-m", "guminode.sandbox", json.dumps(want)]
+        made = [want["private"]] + ([] if os.path.exists(self.layout) else [self.layout])
+        for path in made:
+            with open(path, "w") as f:
+                f.write("{}")
         try:
             p = subprocess.run(self.wrap(cmd), env=home.child_env(self.env()), cwd=self.home.run,
                                capture_output=True, text=True, timeout=120)
         except (OSError, ValueError, subprocess.TimeoutExpired) as e:
             return ["the check could not run (%s)" % e]
+        finally:
+            for path in made:
+                os.unlink(path)
         for line in p.stdout.splitlines():
             if line.startswith(MARK):
                 return json.loads(line[len(MARK):])
-        return ["the check did not finish: %s" % (p.stderr.strip()[-600:] or "exit code %s" % p.returncode)]
+        why = ", ".join(x for x in (home.how_it_ended(p.returncode), home.error_kind(p.stderr)) if x)
+        if debug:
+            return ["the check did not finish: %s\n%s" % (why, p.stderr.strip()[-1500:])]     # the end names the error
+        return ["the check did not finish: %s (gumi up --sandbox --debug shows what it wrote)" % why]
 
 
 # ------------------------------------------------------------------ runs inside the sandbox
@@ -187,12 +199,24 @@ def _probe(want):
         if os.path.exists(key):
             bad.append("not blocked: the network's master key")
 
+    must_refuse("reading Gumi's other files", lambda: read(want["private"]))
+    must_work("reading the sizes of the layers", lambda: read(want["layout"]))
     must_work("the private temporary folder", lambda: write(os.path.join(want["tmp"], name)))
     if want["net"] and os.path.isdir(want["net"]):
         must_work("the certificate folder", lambda: write(os.path.join(want["net"], name)))
     exe = shutil.which(os.environ.get("GUMINET_OPENSSL") or "openssl")
     if exe:
         must_work("openssl", lambda: subprocess.run([exe, "version"], capture_output=True, timeout=20, check=True))
+
+    def start():                                     # what the model process does first; a crash here ends the check
+        import numpy as np
+        from . import netio, worker                  # noqa: F401
+        np.linalg.norm(np.ones((64, 64), np.float32) @ np.ones((64, 64), np.float32))
+        netio.listener(0)[0].close()
+        if want["network"] and os.path.exists(os.path.join(want["net"], want["network"], "config.json")):
+            from gumichain.secure import Sec
+            Sec(want["net"], want["network"])
+    must_work("starting the model process", start)
     if want["model"]:
         cfg = os.path.join(want["model"], "config.json") if os.path.isdir(want["model"]) else want["model"]
         must_work("reading the model", lambda: read(cfg))

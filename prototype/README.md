@@ -65,7 +65,7 @@ Results, measured numbers, bugs found and the list of what is not finished are i
 | `gumichain/__main__.py` | CLI: `python3 -m gumichain worker ...`, `run ...`, `coord ...` (coordinator as a replaceable server), `mknet ...` (throw-away network). |
 | `tests/test_invariant.py` | Randomized invariant test (relayed and direct), directed scenarios, injected-bug self-check. |
 | `tests/test_secure.py` | Secure mode: outsiders, revoked devices, impostors, and the invariant runs over TLS. |
-| `tests/test_ha.py` | Coordinator killed / frozen / killed together with a worker; stale coordinator fenced. |
+| `tests/test_ha.py` | Coordinator killed / frozen / killed together with a worker; stale coordinator fenced. A fault meant for the middle of an answer is made while the primary waits at a chosen token (`GUMICHAIN_HOLD=N:FOLDER`, test only, in `ha.py`), so it does not depend on how fast the machine is; each is also tried between two answers. |
 | `measure.py` | Wall-clock measurements (pause after a failure, tokens per second). Relayed mode only. |
 | `measure_direct.py` | Gap between tokens, relayed against direct, with artificial link delay; `--secure` adds TLS. |
 | `measure_tls.py` | Cost of mutual TLS per hop and per new connection, without the model. |

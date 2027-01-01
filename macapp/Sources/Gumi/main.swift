@@ -3,7 +3,12 @@ import Cocoa
 // A closed pipe must never kill the app (the service's stdin is a pipe).
 signal(SIGPIPE, SIG_IGN)
 
-let gumiApplication: NSApplication = NSApplication.shared
-let gumiDelegate: AppDelegate = AppDelegate()   // top-level constant: stays alive for the whole run
-gumiApplication.delegate = gumiDelegate
-gumiApplication.run()
+// This file runs on the main thread; assumeIsolated tells the compiler so.
+MainActor.assumeIsolated {
+    let gumiApplication: NSApplication = NSApplication.shared
+    let gumiDelegate: AppDelegate = AppDelegate()
+    gumiApplication.delegate = gumiDelegate
+    withExtendedLifetime(gumiDelegate) {        // the application does not keep its delegate alive
+        gumiApplication.run()
+    }
+}
